@@ -1,21 +1,27 @@
 pub mod gfx;
+pub mod hotkeys;
 pub mod layout;
+pub mod menu;
 pub mod model;
 pub mod paint;
 pub mod strings;
 pub mod text;
 pub mod text_input;
 pub mod theme;
+pub mod tray;
+pub mod window;
 
 pub use gfx::{
     blit_premultiplied_rgba, blit_rgba_rounded, fill_circle, fill_rect, fill_rounded_rect,
     rounded_rect, set_dwm_dark_mode, stroke_rounded_rect, stroke_rounded_rect_inset,
     style_acrylic_popup, style_mica_alt_window, swap_rgba_bgra_inplace, DibSurface,
 };
+pub use hotkeys::{parse_hotkey_chord, HotkeyAction, HotkeyConflict, HotkeyManager};
 pub use layout::{
     compute_control_center_layout, compute_pill_layout, compute_pip_layout,
     compute_switcher_layout, hit_test, nav_logical_width, LayoutRect,
 };
+pub use menu::{clamp_popup_origin, AcrylicMenu, MenuAction, MenuItem};
 pub use model::{
     ControlCenterTab, DialogState, HotkeyRecorderState, PickerWindowEntry, Target, UiCommand,
     UiEvent, UiModel, HOTKEY_ACTION_IDS,
@@ -29,3 +35,5 @@ pub use text::{
 };
 pub use text_input::TextInputState;
 pub use theme::{Palette, Rgba, Theme};
+pub use tray::{TrayController, WM_APP_TRAY};
+pub use window::{HudWindowSet, CONTROL_CENTER_CLASS};

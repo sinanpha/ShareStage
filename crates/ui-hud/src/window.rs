@@ -1,0 +1,2183 @@
+use std::cell::{Cell, RefCell, UnsafeCell};
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::rc::Rc;
+
+use core_domain::{StageEvent, StageState, WindowId};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, HDC,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+use windows::Win32::UI::Input::Ime::{
+    ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR, GCS_RESULTSTR, HIMC,
+    IME_COMPOSITION_STRING,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA,
+    HICON, HTCAPTION, HTCLIENT, HWND_TOPMOST, ICON_BIG, ICON_SMALL, MA_NOACTIVATE, MINMAXINFO,
+    NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR,
+    WM_SYSKEYDOWN, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
+};
+
+use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
+use crate::layout::{
+    compute_control_center_layout, compute_pill_layout, compute_pip_layout,
+    compute_switcher_layout, hit_test, LayoutRect,
+};
+use crate::menu::{
+    app_hinstance, clamp_popup_origin, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
+    monitor_work_and_scale_for_hwnd, primary_monitor_work_and_scale, register_class_once,
+    to_wide_nul, AcrylicMenu, MenuAction, MenuItem,
+};
+use crate::model::{ControlCenterTab, DialogState, Target, UiCommand, UiEvent, UiModel};
+use crate::paint::{
+    paint_control_center, paint_floating_pill, paint_pip_flyout, paint_quick_switcher, PipFrameRef,
+};
+use crate::strings;
+use crate::theme::Theme;
+use crate::tray::create_sharestage_hicon;
+
+/// Registered Win32 class name for ShareStage Control Center (used for single-instance focus).
+pub const CONTROL_CENTER_CLASS: &str = "ShareStage.ControlCenter";
+
+const PILL_CLASS: &str = "ShareStage.FloatingPill";
+const PIP_CLASS: &str = "ShareStage.PipFlyout";
+const SWITCHER_CLASS: &str = "ShareStage.QuickSwitcher";
+
+const WM_APP_MENU_ACTION: u32 = WM_APP + 11;
+
+const CC_INITIAL_LOGICAL_W: f32 = 960.0;
+const CC_INITIAL_LOGICAL_H: f32 = 640.0;
+const CC_MIN_LOGICAL_W: f32 = 480.0;
+const CC_MIN_LOGICAL_H: f32 = 400.0;
+const TITLEBAR_HEIGHT: f32 = 32.0;
+const PILL_DRAG_THRESHOLD_PX: i32 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SurfaceKind {
+    ControlCenter,
+    FloatingPill,
+    PipFlyout,
+    QuickSwitcher,
+}
+
+struct WindowSlot {
+    hwnd: HWND,
+    scale: f32,
+    has_backdrop: bool,
+    tracking: bool,
+    high_surrogate: Option<u16>,
+    dib: Option<DibSurface>,
+}
+
+impl WindowSlot {
+    fn new(scale: f32) -> Self {
+        Self {
+            hwnd: HWND::default(),
+            scale,
+            has_backdrop: false,
+            tracking: false,
+            high_surrogate: None,
+            dib: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PillDrag {
+    start_cursor_x: i32,
+    start_cursor_y: i32,
+    start_win_x: i32,
+    start_win_y: i32,
+    active: bool,
+}
+
+struct HudShared {
+    model: UiModel,
+    theme: Theme,
+    pip_rgba: Option<Vec<u8>>,
+    pending_commands: Vec<UiCommand>,
+    queued_menu_actions: Rc<RefCell<VecDeque<MenuAction>>>,
+    active_menu: Option<AcrylicMenu>,
+    cc: WindowSlot,
+    pill: WindowSlot,
+    pip: WindowSlot,
+    switcher: WindowSlot,
+    pill_logical_pos: [i32; 2],
+    pill_drag: Option<PillDrag>,
+    app_icons: Vec<HICON>,
+    suppress_syschar: bool,
+}
+
+struct HudStorage {
+    inner: UnsafeCell<HudShared>,
+    in_mut: Cell<bool>,
+}
+
+struct WindowTag {
+    storage: Rc<HudStorage>,
+    kind: SurfaceKind,
+}
+
+#[derive(Default)]
+struct PostActions {
+    invalidate_cc: bool,
+    invalidate_pill: bool,
+    invalidate_pip: bool,
+    invalidate_switcher: bool,
+    close_control_center: bool,
+    minimize_control_center: bool,
+    toggle_maximize_cc: bool,
+    open_control_center: bool,
+    open_switcher: bool,
+    close_switcher: bool,
+    sync_pill_size: bool,
+    sync_pip_flyout: bool,
+    sync_switcher_size: bool,
+    reload_icons: bool,
+    reapply_theme_dwm: bool,
+    set_capture: Option<HWND>,
+    release_capture: bool,
+    track_leave: Option<HWND>,
+}
+
+impl PostActions {
+    fn apply_commands(&mut self, cmds: &[UiCommand]) {
+        for cmd in cmds {
+            match cmd {
+                UiCommand::CloseWindow => self.close_control_center = true,
+                UiCommand::MinimizeWindow => self.minimize_control_center = true,
+                UiCommand::MaximizeOrRestore => self.toggle_maximize_cc = true,
+                UiCommand::OpenSwitcher => self.open_switcher = true,
+                UiCommand::CloseSwitcher => self.close_switcher = true,
+                UiCommand::OpenControlCenter => self.open_control_center = true,
+                _ => {}
+            }
+        }
+    }
+}
+
+impl HudStorage {
+    fn with_mut<R>(&self, f: impl FnOnce(&mut HudShared) -> R) -> Option<R> {
+        if self.in_mut.get() {
+            return None;
+        }
+        self.in_mut.set(true);
+        struct Reset<'a>(&'a Cell<bool>);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _reset = Reset(&self.in_mut);
+        let shared = unsafe { &mut *self.inner.get() };
+        Some(f(shared))
+    }
+}
+
+impl HudShared {
+    fn slot(&self, kind: SurfaceKind) -> &WindowSlot {
+        match kind {
+            SurfaceKind::ControlCenter => &self.cc,
+            SurfaceKind::FloatingPill => &self.pill,
+            SurfaceKind::PipFlyout => &self.pip,
+            SurfaceKind::QuickSwitcher => &self.switcher,
+        }
+    }
+
+    fn slot_mut(&mut self, kind: SurfaceKind) -> &mut WindowSlot {
+        match kind {
+            SurfaceKind::ControlCenter => &mut self.cc,
+            SurfaceKind::FloatingPill => &mut self.pill,
+            SurfaceKind::PipFlyout => &mut self.pip,
+            SurfaceKind::QuickSwitcher => &mut self.switcher,
+        }
+    }
+
+    fn layout_rects_for(&self, kind: SurfaceKind, client_w: f32, client_h: f32) -> Vec<LayoutRect> {
+        let scale = self.slot(kind).scale;
+        match kind {
+            SurfaceKind::ControlCenter => {
+                compute_control_center_layout(&self.model, client_w, client_h, scale)
+            }
+            SurfaceKind::FloatingPill => compute_pill_layout(&self.model, scale).2,
+            SurfaceKind::QuickSwitcher => compute_switcher_layout(&self.model, scale).2,
+            SurfaceKind::PipFlyout => Vec::new(),
+        }
+    }
+
+    fn layout_rects_for_hwnd(&self, kind: SurfaceKind) -> Vec<LayoutRect> {
+        let hwnd = self.slot(kind).hwnd;
+        let (w, h) = client_size_f32(hwnd);
+        self.layout_rects_for(kind, w, h)
+    }
+
+    fn paint_surface(&mut self, kind: SurfaceKind, hdc: HDC) {
+        let hwnd = self.slot(kind).hwnd;
+        let (w, h) = client_size_i32(hwnd);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let scale = self.slot(kind).scale;
+        let has_backdrop = self.slot(kind).has_backdrop;
+        let rects = if kind != SurfaceKind::PipFlyout {
+            self.layout_rects_for(kind, w as f32, h as f32)
+        } else {
+            Vec::new()
+        };
+
+        // Ensure DIB matches current client pixel dimensions.
+        {
+            let slot = self.slot_mut(kind);
+            if slot
+                .dib
+                .as_ref()
+                .is_none_or(|d| d.width() != w || d.height() != h)
+            {
+                slot.dib = DibSurface::new(w, h);
+            }
+        }
+
+        // Borrow dib and read-only state fields separately so we never clone UiModel.
+        let (model, theme, pip_bytes, slot) = match kind {
+            SurfaceKind::ControlCenter => (
+                &self.model,
+                &self.theme,
+                self.pip_rgba.as_deref(),
+                &mut self.cc,
+            ),
+            SurfaceKind::FloatingPill => (
+                &self.model,
+                &self.theme,
+                self.pip_rgba.as_deref(),
+                &mut self.pill,
+            ),
+            SurfaceKind::PipFlyout => (
+                &self.model,
+                &self.theme,
+                self.pip_rgba.as_deref(),
+                &mut self.pip,
+            ),
+            SurfaceKind::QuickSwitcher => (
+                &self.model,
+                &self.theme,
+                self.pip_rgba.as_deref(),
+                &mut self.switcher,
+            ),
+        };
+        let Some(dib) = slot.dib.as_mut() else {
+            return;
+        };
+
+        // Rule #3: ALWAYS clear_transparent() + full redraw before blit_to_hdc() (which swaps R<->B).
+        dib.clear_transparent();
+        let Some(mut pm) = dib.pixmap_mut() else {
+            return;
+        };
+
+        let pip_ref = pip_bytes
+            .filter(|b| b.len() == 240 * 135 * 4)
+            .map(|rgba| PipFrameRef {
+                width: 240,
+                height: 135,
+                rgba,
+            });
+
+        match kind {
+            SurfaceKind::ControlCenter => {
+                paint_control_center(&mut pm, model, &rects, theme, pip_ref, has_backdrop, scale);
+            }
+            SurfaceKind::FloatingPill => {
+                paint_floating_pill(&mut pm, model, &rects, theme, has_backdrop, scale);
+            }
+            SurfaceKind::PipFlyout => {
+                let status = match (model.hdmi_enabled, model.teams_enabled) {
+                    (true, true) => strings::PIP_OUTPUT_BOTH,
+                    (true, false) => strings::PIP_OUTPUT_HDMI,
+                    (false, true) => strings::PIP_OUTPUT_TEAMS,
+                    (false, false) => strings::PIP_OUTPUT_NONE,
+                };
+                paint_pip_flyout(&mut pm, status, pip_ref, theme, has_backdrop, scale);
+            }
+            SurfaceKind::QuickSwitcher => {
+                paint_quick_switcher(&mut pm, model, &rects, theme, has_backdrop, scale);
+            }
+        }
+
+        dib.blit_to_hdc(hdc);
+    }
+
+    fn drain_queued_menu_actions(&mut self, post: &mut PostActions) {
+        let actions: Vec<MenuAction> = self.queued_menu_actions.borrow_mut().drain(..).collect();
+        for action in actions {
+            match action {
+                MenuAction::OpenControlCenter => {
+                    post.open_control_center = true;
+                    self.pending_commands.push(UiCommand::OpenControlCenter);
+                }
+                MenuAction::OpenSwitcher => {
+                    post.open_switcher = true;
+                    self.pending_commands.push(UiCommand::OpenSwitcher);
+                }
+                MenuAction::ToggleFreeze => {
+                    self.pending_commands
+                        .push(UiCommand::Stage(StageEvent::ToggleFreeze));
+                }
+                MenuAction::ToggleCurtain => {
+                    self.pending_commands
+                        .push(UiCommand::Stage(StageEvent::ToggleCurtain));
+                }
+                MenuAction::ToggleHdmi => {
+                    self.pending_commands.push(UiCommand::ToggleHdmi);
+                }
+                MenuAction::ToggleTeams => {
+                    let is_live = matches!(self.model.stage_state, StageState::Live(_));
+                    if self.model.teams_enabled && is_live {
+                        let cmds = self
+                            .model
+                            .handle(UiEvent::TeamsStageCloseRequested { is_live: true }, &[]);
+                        post.open_control_center = true;
+                        post.invalidate_cc = true;
+                        post.apply_commands(&cmds);
+                        self.pending_commands.extend(cmds);
+                    } else {
+                        self.pending_commands.push(UiCommand::ToggleTeams);
+                    }
+                }
+                MenuAction::Exit => {
+                    self.pending_commands.push(UiCommand::ExitApp);
+                }
+            }
+        }
+    }
+
+    fn dispatch_ui_event(&mut self, kind: SurfaceKind, ev: UiEvent, post: &mut PostActions) {
+        let prev_pip = self.model.pip_hovered;
+        let rects = self.layout_rects_for_hwnd(kind);
+        let cmds = self.model.handle(ev, &rects);
+        post.apply_commands(&cmds);
+        self.pending_commands.extend(cmds);
+
+        match kind {
+            SurfaceKind::ControlCenter => post.invalidate_cc = true,
+            SurfaceKind::FloatingPill => {
+                post.invalidate_pill = true;
+                post.sync_pill_size = true;
+                if self.model.pip_hovered != prev_pip {
+                    post.sync_pip_flyout = true;
+                    post.invalidate_pip = true;
+                }
+            }
+            SurfaceKind::QuickSwitcher => {
+                post.invalidate_switcher = true;
+                post.sync_switcher_size = true;
+            }
+            SurfaceKind::PipFlyout => post.invalidate_pip = true,
+        }
+    }
+}
+
+/// Owns the four ShareStage Win32 HUD windows:
+/// Control Center (Mica Alt), Floating Control Pill (Acrylic),
+/// Live PiP Flyout (Acrylic), and Spotlight Quick Switcher (Acrylic).
+pub struct HudWindowSet {
+    storage: Rc<HudStorage>,
+}
+
+impl HudWindowSet {
+    /// Creates all four ShareStage HUD windows (initially hidden) with `WDA_EXCLUDEFROMCAPTURE`
+    /// and Windows 11 DWM Mica Alt / Acrylic attributes applied.
+    pub fn create(model: UiModel, theme: Theme) -> windows::core::Result<Self> {
+        register_class_once(CONTROL_CENTER_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
+        register_class_once(PILL_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
+        register_class_once(PIP_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
+        register_class_once(SWITCHER_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
+
+        let (work, scale) = primary_monitor_work_and_scale();
+        let pill_logical_pos = model.config.general.pill_position;
+        let queued_menu_actions = Rc::new(RefCell::new(VecDeque::new()));
+
+        let storage = Rc::new(HudStorage {
+            inner: UnsafeCell::new(HudShared {
+                model,
+                theme,
+                pip_rgba: None,
+                pending_commands: Vec::new(),
+                queued_menu_actions,
+                active_menu: None,
+                cc: WindowSlot::new(scale),
+                pill: WindowSlot::new(scale),
+                pip: WindowSlot::new(scale),
+                switcher: WindowSlot::new(scale),
+                pill_logical_pos,
+                pill_drag: None,
+                app_icons: Vec::new(),
+                suppress_syschar: false,
+            }),
+            in_mut: Cell::new(false),
+        });
+
+        let mut created_hwnds: Vec<HWND> = Vec::with_capacity(4);
+        let setup_res = (|| -> windows::core::Result<()> {
+            let hinst = app_hinstance();
+            let empty_title = to_wide_nul("");
+
+            // 1. Control Center: custom 32 px titlebar, MUST NOT have WS_SYSMENU.
+            let work_w = (work.2 - work.0).max(1);
+            let work_h = (work.3 - work.1).max(1);
+            let cc_w = ((CC_INITIAL_LOGICAL_W * scale).round() as i32).min(work_w);
+            let cc_h = ((CC_INITIAL_LOGICAL_H * scale).round() as i32).min(work_h);
+            let cc_x = work.0 + (work_w - cc_w) / 2;
+            let cc_y = work.1 + (work_h - cc_h) / 2;
+
+            let cc_class_w = to_wide_nul(CONTROL_CENTER_CLASS);
+            let cc_title_w = to_wide_nul(strings::APP_NAME);
+            let cc_style =
+                WS_OVERLAPPED | WS_CAPTION | WS_MINIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZEBOX;
+            let cc_hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    PCWSTR(cc_class_w.as_ptr()),
+                    PCWSTR(cc_title_w.as_ptr()),
+                    cc_style,
+                    cc_x,
+                    cc_y,
+                    cc_w,
+                    cc_h,
+                    None,
+                    None,
+                    Some(hinst),
+                    None,
+                )?
+            };
+            created_hwnds.push(cc_hwnd);
+            attach_tag(cc_hwnd, Rc::clone(&storage), SurfaceKind::ControlCenter);
+            win_platform::apply_exclude_from_capture(cc_hwnd.0 as isize)?;
+            let cc_scale = dpi_scale_for_hwnd(cc_hwnd);
+            let cc_has_mica = style_mica_alt_window(cc_hwnd, theme.is_dark);
+
+            // 2. Floating Control Pill: Acrylic, topmost, toolwindow, no-activate.
+            let (pill_w, pill_h, raw_pill_x, raw_pill_y) = {
+                let s = unsafe { &*storage.inner.get() };
+                let (pw, ph, _) = compute_pill_layout(&s.model, scale);
+                (
+                    pw.round() as i32,
+                    ph.round() as i32,
+                    (pill_logical_pos[0] as f32 * scale).round() as i32,
+                    (pill_logical_pos[1] as f32 * scale).round() as i32,
+                )
+            };
+            let (pill_x, pill_y) = clamp_popup_origin(raw_pill_x, raw_pill_y, pill_w, pill_h, work);
+            let pill_class_w = to_wide_nul(PILL_CLASS);
+            let pill_hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    PCWSTR(pill_class_w.as_ptr()),
+                    PCWSTR(empty_title.as_ptr()),
+                    WS_POPUP,
+                    pill_x,
+                    pill_y,
+                    pill_w,
+                    pill_h,
+                    Some(cc_hwnd),
+                    None,
+                    Some(hinst),
+                    None,
+                )?
+            };
+            created_hwnds.push(pill_hwnd);
+            attach_tag(pill_hwnd, Rc::clone(&storage), SurfaceKind::FloatingPill);
+            win_platform::apply_exclude_from_capture(pill_hwnd.0 as isize)?;
+            let pill_has_acrylic = style_acrylic_popup(pill_hwnd, theme.is_dark);
+
+            // 3. PiP Flyout: Acrylic, topmost, toolwindow, no-activate.
+            let (pip_wf, pip_hf, _) = compute_pip_layout(scale);
+            let pip_w = pip_wf.round() as i32;
+            let pip_h = pip_hf.round() as i32;
+            let (pip_x, pip_y) =
+                clamp_popup_origin(pill_x, pill_y + pill_h + 6, pip_w, pip_h, work);
+            let pip_class_w = to_wide_nul(PIP_CLASS);
+            let pip_hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    PCWSTR(pip_class_w.as_ptr()),
+                    PCWSTR(empty_title.as_ptr()),
+                    WS_POPUP,
+                    pip_x,
+                    pip_y,
+                    pip_w,
+                    pip_h,
+                    Some(pill_hwnd),
+                    None,
+                    Some(hinst),
+                    None,
+                )?
+            };
+            created_hwnds.push(pip_hwnd);
+            attach_tag(pip_hwnd, Rc::clone(&storage), SurfaceKind::PipFlyout);
+            win_platform::apply_exclude_from_capture(pip_hwnd.0 as isize)?;
+            let pip_has_acrylic = style_acrylic_popup(pip_hwnd, theme.is_dark);
+
+            // 4. Spotlight Quick Switcher: Acrylic, topmost, toolwindow (activatable for IME/typing).
+            let (sw_w, sw_h) = {
+                let s = unsafe { &*storage.inner.get() };
+                let (w, h, _) = compute_switcher_layout(&s.model, scale);
+                (w.round() as i32, h.round() as i32)
+            };
+            let sw_x = work.0 + (work_w - sw_w) / 2;
+            let sw_y = work.1 + (work_h - sw_h) / 2;
+            let sw_class_w = to_wide_nul(SWITCHER_CLASS);
+            let sw_hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                    PCWSTR(sw_class_w.as_ptr()),
+                    PCWSTR(empty_title.as_ptr()),
+                    WS_POPUP,
+                    sw_x,
+                    sw_y,
+                    sw_w,
+                    sw_h,
+                    Some(cc_hwnd),
+                    None,
+                    Some(hinst),
+                    None,
+                )?
+            };
+            created_hwnds.push(sw_hwnd);
+            attach_tag(sw_hwnd, Rc::clone(&storage), SurfaceKind::QuickSwitcher);
+            win_platform::apply_exclude_from_capture(sw_hwnd.0 as isize)?;
+            let sw_has_acrylic = style_acrylic_popup(sw_hwnd, theme.is_dark);
+
+            storage.with_mut(|s| {
+                s.cc.hwnd = cc_hwnd;
+                s.cc.scale = cc_scale;
+                s.cc.has_backdrop = cc_has_mica;
+
+                s.pill.hwnd = pill_hwnd;
+                s.pill.scale = dpi_scale_for_hwnd(pill_hwnd);
+                s.pill.has_backdrop = pill_has_acrylic;
+                s.pill_logical_pos = [
+                    (pill_x as f32 / s.pill.scale).round() as i32,
+                    (pill_y as f32 / s.pill.scale).round() as i32,
+                ];
+
+                s.pip.hwnd = pip_hwnd;
+                s.pip.scale = s.pill.scale;
+                s.pip.has_backdrop = pip_has_acrylic;
+
+                s.switcher.hwnd = sw_hwnd;
+                s.switcher.scale = dpi_scale_for_hwnd(sw_hwnd);
+                s.switcher.has_backdrop = sw_has_acrylic;
+            });
+
+            reload_control_center_icons(&storage);
+            Ok(())
+        })();
+
+        if let Err(err) = setup_res {
+            for hwnd in created_hwnds.into_iter().rev() {
+                if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                }
+            }
+            return Err(err);
+        }
+
+        Ok(Self { storage })
+    }
+
+    /// Returns the Control Center `HWND` (owner for tray icon, hotkeys, and single-instance wake).
+    pub fn main_hwnd(&self) -> HWND {
+        unsafe { (*self.storage.inner.get()).cc.hwnd }
+    }
+
+    /// Returns all HUD window IDs so `enumerate_shareable_windows` excludes ShareStage surfaces.
+    pub fn all_hwnds(&self) -> Vec<WindowId> {
+        let s = unsafe { &*self.storage.inner.get() };
+        let mut out = Vec::with_capacity(5);
+        for hwnd in [
+            s.cc.hwnd,
+            s.pill.hwnd,
+            s.pip.hwnd,
+            s.switcher.hwnd,
+            s.active_menu.as_ref().map_or(HWND::default(), |m| m.hwnd()),
+        ] {
+            if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                out.push(WindowId(hwnd.0 as usize as u64));
+            }
+        }
+        out
+    }
+
+    /// Processes any queued tray menu selections and returns all pending [`UiCommand`]s.
+    pub fn drain_commands(&mut self) -> Vec<UiCommand> {
+        let mut post = PostActions::default();
+        let cmds = self
+            .storage
+            .with_mut(|s| {
+                s.drain_queued_menu_actions(&mut post);
+                std::mem::take(&mut s.pending_commands)
+            })
+            .unwrap_or_default();
+        apply_post_actions(&self.storage, post);
+        cmds
+    }
+
+    /// Mutably borrows the underlying [`UiModel`].
+    pub fn model_mut(&mut self) -> &mut UiModel {
+        unsafe { &mut (*self.storage.inner.get()).model }
+    }
+
+    /// Immutably borrows the underlying [`UiModel`].
+    pub fn model(&self) -> &UiModel {
+        unsafe { &(*self.storage.inner.get()).model }
+    }
+
+    /// Shows (or restores and focuses) the Control Center window.
+    pub fn show_control_center(&mut self) {
+        let hwnd = self.main_hwnd();
+        show_cc_window(hwnd);
+    }
+
+    /// Hides the Control Center window without exiting the app.
+    pub fn hide_control_center(&mut self) {
+        let hwnd = self.main_hwnd();
+        if !hwnd.is_invalid() {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    /// Shows the Floating Control Pill without stealing foreground focus.
+    pub fn show_pill(&mut self) {
+        let (pill_hwnd, scale, logical_pos) = {
+            let s = unsafe { &*self.storage.inner.get() };
+            (s.pill.hwnd, s.pill.scale, s.pill_logical_pos)
+        };
+        if pill_hwnd.is_invalid() {
+            return;
+        }
+        sync_pill_size(&self.storage);
+        let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
+        let (w, h, _) = {
+            let s = unsafe { &*self.storage.inner.get() };
+            compute_pill_layout(&s.model, scale)
+        };
+        let (x, y) = clamp_popup_origin(
+            (logical_pos[0] as f32 * scale).round() as i32,
+            (logical_pos[1] as f32 * scale).round() as i32,
+            w.round() as i32,
+            h.round() as i32,
+            work,
+        );
+        unsafe {
+            let _ = SetWindowPos(
+                pill_hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                w.round() as i32,
+                h.round() as i32,
+                SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
+            let _ = InvalidateRect(Some(pill_hwnd), None, false);
+        }
+    }
+
+    /// Returns the remembered logical `[x, y]` screen position of the Floating Control Pill.
+    pub fn pill_logical_position(&self) -> [i32; 2] {
+        unsafe { (*self.storage.inner.get()).pill_logical_pos }
+    }
+
+    /// Opens and focuses the Spotlight Quick Switcher centered on the primary monitor work area.
+    pub fn open_switcher(&mut self) {
+        open_switcher_window(&self.storage);
+    }
+
+    /// Closes the Spotlight Quick Switcher and clears its search focus and IME buffer.
+    pub fn close_switcher(&mut self) {
+        close_switcher_window(&self.storage);
+    }
+
+    /// Returns `true` when either the PiP Flyout is visible or Control Center is visible on `Present`.
+    pub fn is_pip_visible(&self) -> bool {
+        let s = unsafe { &*self.storage.inner.get() };
+        let pip_open = !s.pip.hwnd.is_invalid() && unsafe { IsWindowVisible(s.pip.hwnd).as_bool() };
+        let cc_present = !s.cc.hwnd.is_invalid()
+            && unsafe { IsWindowVisible(s.cc.hwnd).as_bool() }
+            && s.model.tab == ControlCenterTab::Present;
+        pip_open || cc_present
+    }
+
+    /// Updates the live `240x135` RGBA PiP frame and repaints visible PiP surfaces.
+    pub fn set_pip_frame(&mut self, rgba: Option<Vec<u8>>) {
+        let (cc_hwnd, pip_hwnd, tab_is_present) = {
+            let mut cc_h = HWND::default();
+            let mut pip_h = HWND::default();
+            let mut present = false;
+            self.storage.with_mut(|s| {
+                s.pip_rgba = rgba;
+                cc_h = s.cc.hwnd;
+                pip_h = s.pip.hwnd;
+                present = s.model.tab == ControlCenterTab::Present;
+            });
+            (cc_h, pip_h, present)
+        };
+        unsafe {
+            if !pip_hwnd.is_invalid() && IsWindowVisible(pip_hwnd).as_bool() {
+                let _ = InvalidateRect(Some(pip_hwnd), None, false);
+            }
+            if tab_is_present && !cc_hwnd.is_invalid() && IsWindowVisible(cc_hwnd).as_bool() {
+                let _ = InvalidateRect(Some(cc_hwnd), None, false);
+            }
+        }
+    }
+
+    /// Invalidates all HUD surfaces so the next `WM_PAINT` redraws from the latest `UiModel`.
+    pub fn invalidate_all(&self) {
+        let (hwnds, need_pill_resize, pip_hovered) = {
+            let s = unsafe { &*self.storage.inner.get() };
+            (
+                [s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd],
+                !s.pill.hwnd.is_invalid(),
+                s.model.pip_hovered,
+            )
+        };
+        if need_pill_resize {
+            sync_pill_size(&self.storage);
+        }
+        if pip_hovered {
+            sync_pip_flyout(&self.storage);
+        } else if !hwnds[2].is_invalid() && unsafe { IsWindowVisible(hwnds[2]).as_bool() } {
+            unsafe {
+                let _ = ShowWindow(hwnds[2], SW_HIDE);
+            }
+        }
+        for hwnd in hwnds {
+            if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+        }
+    }
+
+    /// Handles `WM_APP_TRAY` callbacks: left-click toggles Control Center, right-click opens `AcrylicMenu`.
+    pub fn handle_tray_event(&mut self, lparam: isize, menu_items: Vec<MenuItem>) {
+        let msg = (lparam as usize & 0xFFFF) as u32;
+        match msg {
+            WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                let prev_menu = self.storage.with_mut(|s| s.active_menu.take()).flatten();
+                drop(prev_menu);
+
+                let cc_hwnd = self.main_hwnd();
+                let visible_and_unminimized = !cc_hwnd.is_invalid()
+                    && unsafe { IsWindowVisible(cc_hwnd).as_bool() }
+                    && !unsafe { IsIconic(cc_hwnd).as_bool() };
+
+                if visible_and_unminimized {
+                    self.hide_control_center();
+                } else {
+                    self.show_control_center();
+                    self.storage.with_mut(|s| {
+                        s.pending_commands.push(UiCommand::OpenControlCenter);
+                    });
+                }
+            }
+            WM_RBUTTONUP | WM_CONTEXTMENU => {
+                let prev_menu = self.storage.with_mut(|s| s.active_menu.take()).flatten();
+                drop(prev_menu);
+
+                let mut pt = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut pt);
+                }
+                let (_, scale) = monitor_work_and_scale_at(pt);
+                let (cc_hwnd, theme, queue_rc) = {
+                    let s = unsafe { &*self.storage.inner.get() };
+                    (s.cc.hwnd, s.theme, Rc::clone(&s.queued_menu_actions))
+                };
+                if !cc_hwnd.is_invalid() {
+                    unsafe {
+                        let _ = SetForegroundWindow(cc_hwnd);
+                    }
+                }
+                let target_hwnd = cc_hwnd.0 as isize;
+                let on_select: Box<dyn FnOnce(MenuAction)> = Box::new(move |action| {
+                    queue_rc.borrow_mut().push_back(action);
+                    if target_hwnd != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(target_hwnd as *mut c_void)),
+                                WM_APP_MENU_ACTION,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                });
+                if let Ok(menu) =
+                    AcrylicMenu::show_at(cc_hwnd, pt.x, pt.y, menu_items, theme, scale, on_select)
+                {
+                    self.storage.with_mut(|s| {
+                        s.active_menu = Some(menu);
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Drop for HudWindowSet {
+    fn drop(&mut self) {
+        let (active_menu, hwnds, icons) = self
+            .storage
+            .with_mut(|s| {
+                (
+                    s.active_menu.take(),
+                    [s.pip.hwnd, s.switcher.hwnd, s.pill.hwnd, s.cc.hwnd],
+                    std::mem::take(&mut s.app_icons),
+                )
+            })
+            .unwrap_or((None, [HWND::default(); 4], Vec::new()));
+
+        drop(active_menu);
+        for hwnd in hwnds {
+            if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+        for icon in icons {
+            if !icon.is_invalid() {
+                unsafe {
+                    let _ = DestroyIcon(icon);
+                }
+            }
+        }
+    }
+}
+
+fn attach_tag(hwnd: HWND, storage: Rc<HudStorage>, kind: SurfaceKind) {
+    let tag = Box::new(WindowTag { storage, kind });
+    let ptr = Box::into_raw(tag);
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+    }
+}
+
+fn clone_tag(hwnd: HWND) -> Option<(Rc<HudStorage>, SurfaceKind)> {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowTag;
+    if ptr.is_null() {
+        return None;
+    }
+    let tag = unsafe { &*ptr };
+    Some((Rc::clone(&tag.storage), tag.kind))
+}
+
+fn client_size_i32(hwnd: HWND) -> (i32, i32) {
+    let mut rc = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rc) }.is_err() {
+        return (0, 0);
+    }
+    ((rc.right - rc.left).max(0), (rc.bottom - rc.top).max(0))
+}
+
+fn client_size_f32(hwnd: HWND) -> (f32, f32) {
+    let (w, h) = client_size_i32(hwnd);
+    (w as f32, h as f32)
+}
+
+fn show_cc_window(hwnd: HWND) {
+    if hwnd.is_invalid() {
+        return;
+    }
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+fn open_switcher_window(storage: &Rc<HudStorage>) {
+    let (work, mon_scale) = primary_monitor_work_and_scale();
+    let (sw_hwnd, sw_w, sw_h) = {
+        let mut out = (HWND::default(), 680, 240);
+        storage.with_mut(|s| {
+            s.switcher.scale = mon_scale;
+            s.model.switcher_search.focused = true;
+            s.model.privacy_add_input.focused = false;
+            s.model.curtain_msg_input.focused = false;
+            s.model.keyboard_focus = Some(Target::SwitcherSearchInput);
+            s.model.hover = None;
+            s.model.pressed = None;
+            let (wf, hf, _) = compute_switcher_layout(&s.model, mon_scale);
+            out = (s.switcher.hwnd, wf.round() as i32, hf.round() as i32);
+        });
+        out
+    };
+    if sw_hwnd.is_invalid() {
+        return;
+    }
+    let work_w = (work.2 - work.0).max(1);
+    let work_h = (work.3 - work.1).max(1);
+    let x = work.0 + (work_w - sw_w) / 2;
+    let y = work.1 + (work_h - sw_h) / 2;
+    unsafe {
+        let _ = SetWindowPos(
+            sw_hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            sw_w,
+            sw_h,
+            SWP_SHOWWINDOW,
+        );
+        let _ = SetForegroundWindow(sw_hwnd);
+        let _ = SetFocus(Some(sw_hwnd));
+        let _ = InvalidateRect(Some(sw_hwnd), None, false);
+    }
+}
+
+fn close_switcher_window(storage: &Rc<HudStorage>) {
+    let sw_hwnd = storage
+        .with_mut(|s| {
+            s.model.switcher_search.focused = false;
+            s.model.switcher_search.clear_ime_composition();
+            s.model.keyboard_focus = None;
+            s.model.dialog = DialogState::None;
+            s.model.hover = None;
+            s.model.pressed = None;
+            s.switcher.hwnd
+        })
+        .unwrap_or_default();
+    if !sw_hwnd.is_invalid() && unsafe { IsWindowVisible(sw_hwnd).as_bool() } {
+        unsafe {
+            let _ = ShowWindow(sw_hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn sync_pill_size(storage: &Rc<HudStorage>) {
+    let (hwnd, target_w, target_h) = {
+        let s = unsafe { &*storage.inner.get() };
+        let (w, h, _) = compute_pill_layout(&s.model, s.pill.scale);
+        (s.pill.hwnd, w.round() as i32, h.round() as i32)
+    };
+    if hwnd.is_invalid() {
+        return;
+    }
+    let (cur_w, cur_h) = client_size_i32(hwnd);
+    if cur_w != target_w || cur_h != target_h {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                target_w,
+                target_h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+fn sync_switcher_size(storage: &Rc<HudStorage>) {
+    let (hwnd, target_w, target_h) = {
+        let s = unsafe { &*storage.inner.get() };
+        let (w, h, _) = compute_switcher_layout(&s.model, s.switcher.scale);
+        (s.switcher.hwnd, w.round() as i32, h.round() as i32)
+    };
+    if hwnd.is_invalid() {
+        return;
+    }
+    let (cur_w, cur_h) = client_size_i32(hwnd);
+    if cur_w != target_w || cur_h != target_h {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                target_w,
+                target_h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+fn sync_pip_flyout(storage: &Rc<HudStorage>) {
+    let (pill_hwnd, pip_hwnd, pip_hovered, scale) = {
+        let s = unsafe { &*storage.inner.get() };
+        (s.pill.hwnd, s.pip.hwnd, s.model.pip_hovered, s.pill.scale)
+    };
+    if pip_hwnd.is_invalid() {
+        return;
+    }
+    let pill_visible = !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() };
+    if !pip_hovered || !pill_visible {
+        if unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
+            unsafe {
+                let _ = ShowWindow(pip_hwnd, SW_HIDE);
+            }
+        }
+        return;
+    }
+
+    let mut pill_rc = RECT::default();
+    if unsafe { GetWindowRect(pill_hwnd, &mut pill_rc) }.is_err() {
+        return;
+    }
+    let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
+    let (wf, hf, _) = compute_pip_layout(scale);
+    let pip_w = wf.round() as i32;
+    let pip_h = hf.round() as i32;
+    let gap = (6.0 * scale).round() as i32;
+
+    let raw_y = if pill_rc.bottom + gap + pip_h <= work.3 {
+        pill_rc.bottom + gap
+    } else if pill_rc.top - gap - pip_h >= work.1 {
+        pill_rc.top - gap - pip_h
+    } else {
+        pill_rc.bottom + gap
+    };
+    let (x, y) = clamp_popup_origin(pill_rc.left, raw_y, pip_w, pip_h, work);
+
+    storage.with_mut(|s| {
+        s.pip.scale = scale;
+    });
+    unsafe {
+        let _ = SetWindowPos(
+            pip_hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            pip_w,
+            pip_h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        let _ = InvalidateRect(Some(pip_hwnd), None, false);
+    }
+}
+
+fn reload_control_center_icons(storage: &Rc<HudStorage>) {
+    let (hwnd, scale, accent, on_accent) = {
+        let s = unsafe { &*storage.inner.get() };
+        (
+            s.cc.hwnd,
+            s.cc.scale,
+            s.theme.accent,
+            s.theme.palette.text_on_accent,
+        )
+    };
+    if hwnd.is_invalid() {
+        return;
+    }
+    let dpi = (scale * 96.0).round().max(96.0) as u32;
+    let mut fresh = Vec::with_capacity(2);
+    for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+        let sz = unsafe { GetSystemMetricsForDpi(metric, dpi) }.max(16) as u32;
+        if let Some(icon) = create_sharestage_hicon(sz, accent, on_accent) {
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(which as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+            }
+            fresh.push(icon);
+        }
+    }
+    let old = storage
+        .with_mut(|s| std::mem::replace(&mut s.app_icons, fresh))
+        .unwrap_or_default();
+    for icon in old {
+        if !icon.is_invalid() {
+            unsafe {
+                let _ = DestroyIcon(icon);
+            }
+        }
+    }
+}
+
+fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
+    let new_theme = Theme::from_system();
+    let (cc, pill, pip, switcher) = {
+        let mut out = (
+            HWND::default(),
+            HWND::default(),
+            HWND::default(),
+            HWND::default(),
+        );
+        storage.with_mut(|s| {
+            s.theme = new_theme;
+            out = (s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd);
+        });
+        out
+    };
+    let cc_mica = (!cc.is_invalid()).then(|| style_mica_alt_window(cc, new_theme.is_dark));
+    let pill_ac = (!pill.is_invalid()).then(|| style_acrylic_popup(pill, new_theme.is_dark));
+    let pip_ac = (!pip.is_invalid()).then(|| style_acrylic_popup(pip, new_theme.is_dark));
+    let sw_ac = (!switcher.is_invalid()).then(|| style_acrylic_popup(switcher, new_theme.is_dark));
+
+    storage.with_mut(|s| {
+        if let Some(v) = cc_mica {
+            s.cc.has_backdrop = v;
+        }
+        if let Some(v) = pill_ac {
+            s.pill.has_backdrop = v;
+        }
+        if let Some(v) = pip_ac {
+            s.pip.has_backdrop = v;
+        }
+        if let Some(v) = sw_ac {
+            s.switcher.has_backdrop = v;
+        }
+    });
+    reload_control_center_icons(storage);
+
+    for hwnd in [cc, pill, pip, switcher] {
+        if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        }
+    }
+}
+
+fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
+    if let Some(hwnd) = post.track_leave {
+        let mut tme = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
+        unsafe {
+            let _ = TrackMouseEvent(&mut tme);
+        }
+    }
+    if let Some(hwnd) = post.set_capture {
+        unsafe {
+            SetCapture(hwnd);
+        }
+    }
+    if post.release_capture {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+    }
+
+    if post.close_control_center {
+        let cc = unsafe { (*storage.inner.get()).cc.hwnd };
+        if !cc.is_invalid() {
+            unsafe {
+                let _ = ShowWindow(cc, SW_HIDE);
+            }
+        }
+    }
+    if post.minimize_control_center {
+        let cc = unsafe { (*storage.inner.get()).cc.hwnd };
+        if !cc.is_invalid() {
+            unsafe {
+                let _ = ShowWindow(cc, SW_MINIMIZE);
+            }
+        }
+    }
+    if post.toggle_maximize_cc {
+        let cc = unsafe { (*storage.inner.get()).cc.hwnd };
+        if !cc.is_invalid() {
+            unsafe {
+                let cmd = if IsZoomed(cc).as_bool() {
+                    SW_RESTORE
+                } else {
+                    SW_MAXIMIZE
+                };
+                let _ = ShowWindow(cc, cmd);
+            }
+        }
+    }
+    if post.open_control_center {
+        let cc = unsafe { (*storage.inner.get()).cc.hwnd };
+        show_cc_window(cc);
+    }
+    if post.open_switcher {
+        open_switcher_window(storage);
+    }
+    if post.close_switcher {
+        close_switcher_window(storage);
+    }
+    if post.sync_pill_size {
+        sync_pill_size(storage);
+    }
+    if post.sync_pip_flyout {
+        sync_pip_flyout(storage);
+    }
+    if post.sync_switcher_size {
+        sync_switcher_size(storage);
+    }
+    if post.reload_icons {
+        reload_control_center_icons(storage);
+    }
+    if post.reapply_theme_dwm {
+        reapply_theme_to_all_windows(storage);
+    }
+
+    let (cc, pill, pip, switcher) = {
+        let s = unsafe { &*storage.inner.get() };
+        (s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd)
+    };
+    for (flag, hwnd) in [
+        (post.invalidate_cc, cc),
+        (post.invalidate_pill, pill),
+        (post.invalidate_pip, pip),
+        (post.invalidate_switcher, switcher),
+    ] {
+        if flag && !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        }
+    }
+}
+
+/// Formats a recorded hotkey chord including `Alt` (`VK_MENU`) for Control Center's recorder.
+pub(crate) fn format_recorded_chord_with_alt(
+    vk: u16,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+) -> Option<String> {
+    // Ignore bare modifier keys.
+    if matches!(vk, 0x10..=0x12 | 0x5B..=0x5C | 0xA0..=0xA5) {
+        return None;
+    }
+    let key_name = match vk {
+        0x20 => "Space".to_string(), // VK_SPACE
+        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x70..=0x7B => format!("F{}", vk - 0x70 + 1),
+        _ => return None,
+    };
+    let is_fn_key = (0x70..=0x7B).contains(&vk);
+    if !ctrl && !alt && !shift && !is_fn_key {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(4);
+    if ctrl {
+        parts.push("Ctrl".to_string());
+    }
+    if alt {
+        parts.push("Alt".to_string());
+    }
+    if shift {
+        parts.push("Shift".to_string());
+    }
+    parts.push(key_name);
+    Some(parts.join("+"))
+}
+
+struct ImcGuard(HWND, HIMC);
+
+impl Drop for ImcGuard {
+    fn drop(&mut self) {
+        if !self.1.is_invalid() {
+            unsafe {
+                let _ = ImmReleaseContext(self.0, self.1);
+            }
+        }
+    }
+}
+
+fn read_ime_composition_string(himc: HIMC, flag: IME_COMPOSITION_STRING) -> Option<String> {
+    let byte_len = unsafe { ImmGetCompositionStringW(himc, flag, None, 0) };
+    if byte_len < 0 {
+        return None;
+    }
+    if byte_len == 0 {
+        return Some(String::new());
+    }
+    let u16_len = (byte_len as usize) / 2;
+    let mut buf = vec![0u16; u16_len];
+    let copied = unsafe {
+        ImmGetCompositionStringW(
+            himc,
+            flag,
+            Some(buf.as_mut_ptr().cast()),
+            (u16_len * 2) as u32,
+        )
+    };
+    if copied <= 0 {
+        return Some(String::new());
+    }
+    let actual_units = ((copied as usize) / 2).min(buf.len());
+    Some(String::from_utf16_lossy(&buf[..actual_units]))
+}
+
+fn read_clipboard_unicode(hwnd: HWND) -> Option<String> {
+    const CF_UNICODETEXT_ID: u32 = 13;
+
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return None;
+        }
+        struct ClipGuard;
+        impl Drop for ClipGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = CloseClipboard();
+                }
+            }
+        }
+        let _clip = ClipGuard;
+
+        let handle = GetClipboardData(CF_UNICODETEXT_ID).ok()?;
+        let hglobal = HGLOBAL(handle.0);
+        let ptr = GlobalLock(hglobal) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        struct LockGuard(HGLOBAL);
+        impl Drop for LockGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = GlobalUnlock(self.0);
+                }
+            }
+        }
+        let _lock = LockGuard(hglobal);
+
+        let mut len = 0usize;
+        while len < 32_768 && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        Some(String::from_utf16_lossy(slice))
+    }
+}
+
+fn decode_wm_char(slot: &mut WindowSlot, code_unit: u16) -> Option<char> {
+    if (0xD800..=0xDBFF).contains(&code_unit) {
+        slot.high_surrogate = Some(code_unit);
+        return None;
+    }
+    if (0xDC00..=0xDFFF).contains(&code_unit) {
+        if let Some(hi) = slot.high_surrogate.take() {
+            return char::decode_utf16([hi, code_unit]).next()?.ok();
+        }
+        return None;
+    }
+    slot.high_surrogate = None;
+    char::from_u32(code_unit as u32)
+}
+
+unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut WindowTag;
+        if !ptr.is_null() {
+            drop(Box::from_raw(ptr));
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    let Some((storage, kind)) = clone_tag(hwnd) else {
+        if msg == WM_GETMINMAXINFO {
+            let scale = dpi_scale_for_hwnd(hwnd);
+            let mmi = &mut *(lp.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize.x = mmi
+                .ptMinTrackSize
+                .x
+                .max((CC_MIN_LOGICAL_W * scale).round() as i32);
+            mmi.ptMinTrackSize.y = mmi
+                .ptMinTrackSize
+                .y
+                .max((CC_MIN_LOGICAL_H * scale).round() as i32);
+            return LRESULT(0);
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    };
+
+    match msg {
+        WM_NCCALCSIZE if kind == SurfaceKind::ControlCenter && wp.0 != 0 => {
+            if IsZoomed(hwnd).as_bool() {
+                let hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hm, &mut mi).as_bool() {
+                    let params = &mut *(lp.0 as *mut NCCALCSIZE_PARAMS);
+                    params.rgrc[0] = mi.rcWork;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST if kind == SurfaceKind::ControlCenter => {
+            let def = DefWindowProcW(hwnd, msg, wp, lp);
+            if def.0 != HTCLIENT as isize {
+                return def;
+            }
+            let (sx, sy) = lparam_xy(lp);
+            let mut pt = POINT { x: sx, y: sy };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let is_caption = storage
+                .with_mut(|s| {
+                    if !matches!(s.model.dialog, DialogState::None) {
+                        return false;
+                    }
+                    let title_h = (TITLEBAR_HEIGHT * s.cc.scale).round();
+                    if (pt.y as f32) >= title_h {
+                        return false;
+                    }
+                    let rects = s.layout_rects_for_hwnd(SurfaceKind::ControlCenter);
+                    !matches!(
+                        hit_test(&rects, pt.x as f32, pt.y as f32),
+                        Some(Target::Minimize | Target::Maximize | Target::Close)
+                    )
+                })
+                .unwrap_or(false);
+            LRESULT(if is_caption { HTCAPTION } else { HTCLIENT } as isize)
+        }
+        WM_GETMINMAXINFO if kind == SurfaceKind::ControlCenter => {
+            let scale = storage
+                .with_mut(|s| s.cc.scale)
+                .unwrap_or_else(|| dpi_scale_for_hwnd(hwnd));
+            let mmi = &mut *(lp.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize.x = mmi
+                .ptMinTrackSize
+                .x
+                .max((CC_MIN_LOGICAL_W * scale).round() as i32);
+            mmi.ptMinTrackSize.y = mmi
+                .ptMinTrackSize
+                .y
+                .max((CC_MIN_LOGICAL_H * scale).round() as i32);
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE if matches!(kind, SurfaceKind::FloatingPill | SurfaceKind::PipFlyout) => {
+            LRESULT(MA_NOACTIVATE as isize)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            storage.with_mut(|s| s.paint_surface(kind, hdc));
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_SIZE if kind == SurfaceKind::ControlCenter => {
+            let max_flag = wp.0 as u32 == SIZE_MAXIMIZED;
+            storage.with_mut(|s| {
+                s.model.maximized = max_flag;
+            });
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_DPICHANGED => {
+            let dpi = (wp.0 & 0xFFFF) as u32;
+            let new_scale = (dpi as f32 / 96.0).max(1.0);
+            let suggested = *(lp.0 as *const RECT);
+            match kind {
+                SurfaceKind::ControlCenter => {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    storage.with_mut(|s| {
+                        s.cc.scale = new_scale;
+                        s.cc.dib = None;
+                    });
+                    reload_control_center_icons(&storage);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                SurfaceKind::FloatingPill => {
+                    let (w, h) = storage
+                        .with_mut(|s| {
+                            s.pill.scale = new_scale;
+                            s.pill.dib = None;
+                            s.pip.scale = new_scale;
+                            s.pip.dib = None;
+                            let (wf, hf, _) = compute_pill_layout(&s.model, new_scale);
+                            s.pill_logical_pos = [
+                                (suggested.left as f32 / new_scale).round() as i32,
+                                (suggested.top as f32 / new_scale).round() as i32,
+                            ];
+                            (wf.round() as i32, hf.round() as i32)
+                        })
+                        .unwrap_or((320, 44));
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                SurfaceKind::QuickSwitcher => {
+                    let (w, h) = storage
+                        .with_mut(|s| {
+                            s.switcher.scale = new_scale;
+                            s.switcher.dib = None;
+                            let (wf, hf, _) = compute_switcher_layout(&s.model, new_scale);
+                            (wf.round() as i32, hf.round() as i32)
+                        })
+                        .unwrap_or((680, 240));
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                SurfaceKind::PipFlyout => {
+                    storage.with_mut(|s| {
+                        s.pip.scale = new_scale;
+                        s.pip.dib = None;
+                    });
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            let what = PCWSTR(lp.0 as *const u16);
+            if !what.is_null() && what.to_string().is_ok_and(|s| s == "ImmersiveColorSet") {
+                reapply_theme_to_all_windows(&storage);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_DWMCOLORIZATIONCOLORCHANGED => {
+            reapply_theme_to_all_windows(&storage);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_APP_MENU_ACTION if kind == SurfaceKind::ControlCenter => {
+            let mut post = PostActions::default();
+            storage.with_mut(|s| s.drain_queued_menu_actions(&mut post));
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            let state = (wp.0 & 0xFFFF) as u32;
+            let mut post = PostActions::default();
+            if kind == SurfaceKind::ControlCenter && state != WA_INACTIVE {
+                storage.with_mut(|s| {
+                    s.dispatch_ui_event(
+                        SurfaceKind::ControlCenter,
+                        UiEvent::WindowActivated,
+                        &mut post,
+                    );
+                });
+            } else if kind == SurfaceKind::QuickSwitcher && state == WA_INACTIVE {
+                post.close_switcher = true;
+                storage.with_mut(|s| {
+                    if IsWindowVisible(hwnd).as_bool() {
+                        s.pending_commands.push(UiCommand::CloseSwitcher);
+                    }
+                });
+            }
+            apply_post_actions(&storage, post);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_CLOSE if kind == SurfaceKind::ControlCenter => {
+            let mut post = PostActions::default();
+            storage.with_mut(|s| {
+                s.dispatch_ui_event(
+                    SurfaceKind::ControlCenter,
+                    UiEvent::WindowCloseRequested,
+                    &mut post,
+                );
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if kind == SurfaceKind::PipFlyout {
+                return LRESULT(0);
+            }
+            let (x, y) = lparam_xy(lp);
+            let mut move_pill_to: Option<(i32, i32)> = None;
+            let mut post = PostActions::default();
+
+            if kind == SurfaceKind::FloatingPill {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                storage.with_mut(|s| {
+                    if let Some(mut drag) = s.pill_drag {
+                        let dx = pt.x - drag.start_cursor_x;
+                        let dy = pt.y - drag.start_cursor_y;
+                        if !drag.active
+                            && (dx.abs() >= PILL_DRAG_THRESHOLD_PX
+                                || dy.abs() >= PILL_DRAG_THRESHOLD_PX)
+                        {
+                            drag.active = true;
+                            s.pill_drag = Some(drag);
+                            s.model.pressed = None;
+                            if s.model.pip_hovered {
+                                s.model.pip_hovered = false;
+                                post.sync_pip_flyout = true;
+                            }
+                            post.set_capture = Some(hwnd);
+                        }
+                        if drag.active {
+                            let (work, scale) = monitor_work_and_scale_for_hwnd(hwnd);
+                            let (cw, ch) = client_size_i32(hwnd);
+                            let (nx, ny) = clamp_popup_origin(
+                                drag.start_win_x + dx,
+                                drag.start_win_y + dy,
+                                cw,
+                                ch,
+                                work,
+                            );
+                            let lx = (nx as f32 / scale).round() as i32;
+                            let ly = (ny as f32 / scale).round() as i32;
+                            s.pill_logical_pos = [lx, ly];
+                            s.model.config.general.pill_position = [lx, ly];
+                            move_pill_to = Some((nx, ny));
+                            return;
+                        }
+                    }
+
+                    if !s.pill.tracking {
+                        s.pill.tracking = true;
+                        post.track_leave = Some(hwnd);
+                    }
+                    s.dispatch_ui_event(
+                        SurfaceKind::FloatingPill,
+                        UiEvent::MouseMove(x as f32, y as f32),
+                        &mut post,
+                    );
+                });
+            } else {
+                storage.with_mut(|s| {
+                    let slot = s.slot_mut(kind);
+                    if !slot.tracking {
+                        slot.tracking = true;
+                        post.track_leave = Some(hwnd);
+                    }
+                    s.dispatch_ui_event(kind, UiEvent::MouseMove(x as f32, y as f32), &mut post);
+                });
+            }
+
+            if let Some((nx, ny)) = move_pill_to {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    nx,
+                    ny,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            let mut post = PostActions::default();
+            storage.with_mut(|s| {
+                s.slot_mut(kind).tracking = false;
+                s.dispatch_ui_event(kind, UiEvent::MouseLeave, &mut post);
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            if kind == SurfaceKind::PipFlyout {
+                return LRESULT(0);
+            }
+            let (x, y) = lparam_xy(lp);
+            let mut post = PostActions::default();
+            let mut pt = POINT::default();
+            let mut win_rc = RECT::default();
+            if kind == SurfaceKind::FloatingPill {
+                let _ = GetCursorPos(&mut pt);
+                let _ = GetWindowRect(hwnd, &mut win_rc);
+            }
+
+            storage.with_mut(|s| {
+                if kind == SurfaceKind::FloatingPill {
+                    let rects = s.layout_rects_for_hwnd(SurfaceKind::FloatingPill);
+                    let hit = hit_test(&rects, x as f32, y as f32);
+                    if hit.is_none() || hit == Some(Target::PillStatusDot) {
+                        let immediate = hit.is_none();
+                        s.pill_drag = Some(PillDrag {
+                            start_cursor_x: pt.x,
+                            start_cursor_y: pt.y,
+                            start_win_x: win_rc.left,
+                            start_win_y: win_rc.top,
+                            active: immediate,
+                        });
+                        if immediate {
+                            post.set_capture = Some(hwnd);
+                            return;
+                        }
+                    }
+                }
+                s.dispatch_ui_event(kind, UiEvent::MouseDown(x as f32, y as f32), &mut post);
+                if s.model.pressed.is_some() {
+                    post.set_capture = Some(hwnd);
+                }
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if kind == SurfaceKind::PipFlyout {
+                return LRESULT(0);
+            }
+            let (x, y) = lparam_xy(lp);
+            let mut post = PostActions {
+                release_capture: true,
+                ..Default::default()
+            };
+            storage.with_mut(|s| {
+                if kind == SurfaceKind::FloatingPill {
+                    if let Some(drag) = s.pill_drag.take() {
+                        if drag.active {
+                            s.model.pressed = None;
+                            post.invalidate_pill = true;
+                            return;
+                        }
+                    }
+                }
+                s.dispatch_ui_event(kind, UiEvent::MouseUp(x as f32, y as f32), &mut post);
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            let mut post = PostActions::default();
+            storage.with_mut(|s| {
+                if kind == SurfaceKind::FloatingPill {
+                    s.pill_drag = None;
+                }
+                s.dispatch_ui_event(kind, UiEvent::CaptureChanged, &mut post);
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL if kind == SurfaceKind::ControlCenter => {
+            let raw_delta = ((wp.0 >> 16) as u16 as i16) as f32;
+            let mut post = PostActions::default();
+            storage.with_mut(|s| {
+                let delta = (raw_delta / 120.0) * 48.0 * s.cc.scale;
+                s.dispatch_ui_event(kind, UiEvent::Scroll(delta), &mut post);
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_SYSKEYDOWN => {
+            let vk = wp.0 as u16;
+            let is_repeat = ((lp.0 >> 30) & 1) != 0;
+            let recording = storage
+                .with_mut(|s| s.model.recorder.action_id.is_some())
+                .unwrap_or(false);
+            if !recording {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            if is_repeat {
+                return LRESULT(0);
+            }
+            let mut post = PostActions::default();
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0 || ((lp.0 >> 29) & 1) != 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+
+            storage.with_mut(|s| {
+                s.suppress_syschar = true;
+                if vk == VK_ESCAPE.0 {
+                    s.model.recorder.action_id = None;
+                    post.invalidate_cc = true;
+                    return;
+                }
+                if let Some(chord) = format_recorded_chord_with_alt(vk, ctrl, alt, shift) {
+                    if let Some(action) = s.model.recorder.action_id.take() {
+                        s.model.busy_keys.insert("rebind_hotkey".to_string());
+                        s.pending_commands
+                            .push(UiCommand::RebindHotkey { action, chord });
+                    }
+                    post.invalidate_cc = true;
+                }
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_SYSCHAR => {
+            let suppress = storage
+                .with_mut(|s| {
+                    let was = s.suppress_syschar;
+                    s.suppress_syschar = false;
+                    was || s.model.recorder.action_id.is_some()
+                })
+                .unwrap_or(false);
+            if suppress {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+        }
+        WM_KEYDOWN => {
+            if kind == SurfaceKind::PipFlyout {
+                return LRESULT(0);
+            }
+            let vk = wp.0 as u16;
+            let is_repeat = ((lp.0 >> 30) & 1) != 0;
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+
+            // Rule #9: Alt/Ctrl/Shift hotkey recording when recorder is active.
+            let handled_recorder = storage
+                .with_mut(|s| {
+                    if s.model.recorder.action_id.is_none() {
+                        return false;
+                    }
+                    if is_repeat {
+                        return true;
+                    }
+                    if vk == VK_ESCAPE.0 {
+                        s.model.recorder.action_id = None;
+                        return true;
+                    }
+                    if let Some(chord) = format_recorded_chord_with_alt(vk, ctrl, alt, shift) {
+                        if let Some(action) = s.model.recorder.action_id.take() {
+                            s.model.busy_keys.insert("rebind_hotkey".to_string());
+                            s.pending_commands
+                                .push(UiCommand::RebindHotkey { action, chord });
+                        }
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if handled_recorder {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+
+            // Ctrl+V Unicode clipboard paste.
+            if ctrl && !alt && !shift && vk == b'V' as u16 && !is_repeat {
+                if let Some(text) = read_clipboard_unicode(hwnd) {
+                    let mut post = PostActions::default();
+                    storage.with_mut(|s| {
+                        s.dispatch_ui_event(kind, UiEvent::Paste(text), &mut post);
+                    });
+                    apply_post_actions(&storage, post);
+                    return LRESULT(0);
+                }
+            }
+
+            let mut post = PostActions::default();
+            storage.with_mut(|s| {
+                s.dispatch_ui_event(
+                    kind,
+                    UiEvent::KeyDown {
+                        vk,
+                        shift,
+                        ctrl,
+                        is_repeat,
+                    },
+                    &mut post,
+                );
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if kind == SurfaceKind::PipFlyout {
+                return LRESULT(0);
+            }
+            let code_unit = (wp.0 & 0xFFFF) as u16;
+            let mut post = PostActions::default();
+            storage.with_mut(|s| {
+                if let Some(ch) = decode_wm_char(s.slot_mut(kind), code_unit) {
+                    if !ch.is_control() {
+                        s.dispatch_ui_event(kind, UiEvent::Char(ch), &mut post);
+                    }
+                }
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_IME_STARTCOMPOSITION => LRESULT(0),
+        WM_IME_COMPOSITION => {
+            if kind == SurfaceKind::PipFlyout {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            let flags = lp.0 as u32;
+            let himc = ImmGetContext(hwnd);
+            if himc.is_invalid() {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            let _imc_guard = ImcGuard(hwnd, himc);
+
+            let result_text = if (flags & GCS_RESULTSTR.0) != 0 {
+                read_ime_composition_string(himc, GCS_RESULTSTR).filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+            let comp_text = if (flags & GCS_COMPSTR.0) != 0 {
+                read_ime_composition_string(himc, GCS_COMPSTR)
+            } else {
+                None
+            };
+
+            let mut post = PostActions::default();
+            storage.with_mut(|s| {
+                if let Some(text) = result_text {
+                    s.dispatch_ui_event(kind, UiEvent::ImeCommit(text), &mut post);
+                }
+                if let Some(comp) = comp_text {
+                    s.dispatch_ui_event(kind, UiEvent::ImeComposition(comp), &mut post);
+                }
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_IME_ENDCOMPOSITION => {
+            let mut post = PostActions::default();
+            storage.with_mut(|s| {
+                s.dispatch_ui_event(kind, UiEvent::ImeEnd, &mut post);
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alt_chord_formatter_formats_ctrl_alt_and_rejects_bare_modifiers() {
+        assert_eq!(
+            format_recorded_chord_with_alt(b'F' as u16, true, true, false).as_deref(),
+            Some("Ctrl+Alt+F")
+        );
+        assert_eq!(
+            format_recorded_chord_with_alt(0x20, true, true, false).as_deref(),
+            Some("Ctrl+Alt+Space")
+        );
+        assert_eq!(
+            format_recorded_chord_with_alt(b'B' as u16, false, true, true).as_deref(),
+            Some("Alt+Shift+B")
+        );
+        assert_eq!(
+            format_recorded_chord_with_alt(0x78, false, false, false).as_deref(),
+            Some("F9")
+        );
+        // Bare modifiers and unmodified non-function keys must be ignored.
+        assert!(format_recorded_chord_with_alt(VK_MENU.0, false, true, false).is_none());
+        assert!(format_recorded_chord_with_alt(b'A' as u16, false, false, false).is_none());
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn hud_windows_enable_dwm_and_exclude_from_capture() {
+        use windows::Win32::Graphics::Dwm::{
+            DwmGetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+            DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowDisplayAffinity, GetWindowLongW, IsWindow, GWL_STYLE, WDA_EXCLUDEFROMCAPTURE,
+            WS_SYSMENU,
+        };
+
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+
+        let cc_hwnd = hud.main_hwnd();
+        let hwnds: Vec<HWND> = hud
+            .all_hwnds()
+            .into_iter()
+            .map(|id| HWND(id.0 as usize as *mut c_void))
+            .collect();
+        assert!(hwnds.len() >= 4, "expected at least 4 HUD windows");
+        assert!(hwnds.contains(&cc_hwnd));
+
+        // Every HUD window must enforce WDA_EXCLUDEFROMCAPTURE.
+        for &hwnd in &hwnds {
+            let mut affinity = 0u32;
+            unsafe {
+                GetWindowDisplayAffinity(hwnd, &mut affinity).expect("GetWindowDisplayAffinity");
+            }
+            assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+        }
+
+        // Control Center must NOT have WS_SYSMENU.
+        let style = unsafe { GetWindowLongW(cc_hwnd, GWL_STYLE) as u32 };
+        assert_eq!(style & WS_SYSMENU.0, 0);
+
+        // Verify DWM corner preference and backdrop attributes.
+        let mut corner = DWM_WINDOW_CORNER_PREFERENCE::default();
+        unsafe {
+            DwmGetWindowAttribute(
+                cc_hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw mut corner).cast(),
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            )
+            .expect("DWMWA_WINDOW_CORNER_PREFERENCE");
+        }
+        assert_eq!(corner, DWMWCP_ROUND);
+
+        let mut sb = DWM_SYSTEMBACKDROP_TYPE::default();
+        if unsafe {
+            DwmGetWindowAttribute(
+                cc_hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw mut sb).cast(),
+                std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+            )
+        }
+        .is_ok()
+        {
+            assert!(sb == DWMSBT_TABBEDWINDOW || sb == DWMSBT_MAINWINDOW);
+        }
+
+        for &hwnd in &hwnds {
+            if hwnd != cc_hwnd {
+                let mut popup_sb = DWM_SYSTEMBACKDROP_TYPE::default();
+                if unsafe {
+                    DwmGetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        (&raw mut popup_sb).cast(),
+                        std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                    )
+                }
+                .is_ok()
+                {
+                    assert_eq!(popup_sb, DWMSBT_TRANSIENTWINDOW);
+                }
+            }
+        }
+
+        // Exercise PiP visibility, pill position, show/hide, and real WM_PAINT + WM_GETMINMAXINFO + Alt-chord recording.
+        assert!(!hud.is_pip_visible());
+        let pos = hud.pill_logical_position();
+        assert!(pos[0] >= 0 && pos[1] >= 0);
+        hud.show_pill();
+        hud.show_control_center();
+        assert!(hud.is_pip_visible());
+        hud.set_pip_frame(Some(vec![128u8; 240 * 135 * 4]));
+
+        // Trigger real WM_PAINT on Control Center & Pill (verifies DibSurface clear + redraw + blit).
+        unsafe {
+            use windows::Win32::Graphics::Gdi::UpdateWindow;
+            let _ = UpdateWindow(cc_hwnd);
+            let pill_hwnd = hwnds.iter().copied().find(|&h| h != cc_hwnd).unwrap();
+            let _ = UpdateWindow(pill_hwnd);
+        }
+
+        // Verify WM_GETMINMAXINFO enforces at least 480x400 logical px scaled by DPI.
+        let mut mmi = MINMAXINFO::default();
+        unsafe {
+            SendMessageW(
+                cc_hwnd,
+                WM_GETMINMAXINFO,
+                None,
+                Some(LPARAM(&raw mut mmi as isize)),
+            );
+        }
+        let scale = dpi_scale_for_hwnd(cc_hwnd);
+        assert!(mmi.ptMinTrackSize.x >= (480.0 * scale).round() as i32);
+        assert!(mmi.ptMinTrackSize.y >= (400.0 * scale).round() as i32);
+
+        // Verify WM_NCHITTEST returns HTCAPTION in titlebar drag region and HTCLIENT on Close button.
+        let mut cc_rc = RECT::default();
+        unsafe {
+            GetWindowRect(cc_hwnd, &mut cc_rc).expect("GetWindowRect");
+        }
+        let drag_lparam = LPARAM(
+            (((cc_rc.top + 10) & 0xFFFF) << 16) as isize | ((cc_rc.left + 80) & 0xFFFF) as isize,
+        );
+        let drag_hit = unsafe { SendMessageW(cc_hwnd, WM_NCHITTEST, None, Some(drag_lparam)) };
+        assert_eq!(drag_hit.0, HTCAPTION as isize);
+        let close_lparam = LPARAM(
+            (((cc_rc.top + 10) & 0xFFFF) << 16) as isize | ((cc_rc.right - 10) & 0xFFFF) as isize,
+        );
+        let close_hit = unsafe { SendMessageW(cc_hwnd, WM_NCHITTEST, None, Some(close_lparam)) };
+        assert_eq!(close_hit.0, HTCLIENT as isize);
+
+        // Verify Alt-chord recording via WM_SYSKEYDOWN emits UiCommand::RebindHotkey.
+        let _ = hud.drain_commands();
+        hud.model_mut().recorder.action_id = Some("toggle_freeze".to_string());
+        let syskey_lp = LPARAM(1 << 29); // Alt context bit
+        unsafe {
+            SendMessageW(
+                cc_hwnd,
+                WM_SYSKEYDOWN,
+                Some(WPARAM(b'F' as usize)),
+                Some(syskey_lp),
+            );
+        }
+        let cmds = hud.drain_commands();
+        assert_eq!(
+            cmds,
+            vec![UiCommand::RebindHotkey {
+                action: "toggle_freeze".to_string(),
+                chord: "Alt+F".to_string(),
+            }]
+        );
+        assert!(hud.model().recorder.action_id.is_none());
+
+        hud.open_switcher();
+        hud.close_switcher();
+        hud.hide_control_center();
+        assert!(!hud.is_pip_visible());
+
+        // Dropping HudWindowSet must cleanly destroy every HWND with zero leaks.
+        drop(hud);
+        for hwnd in hwnds {
+            assert!(!unsafe { IsWindow(Some(hwnd)).as_bool() });
+        }
+    }
+}

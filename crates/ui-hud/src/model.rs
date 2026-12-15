@@ -553,7 +553,9 @@ impl UiModel {
                     .iter()
                     .any(|r| matches!(r.target, Target::SwitcherSearchInput));
             if is_switcher {
-                return vec![UiCommand::CloseSwitcher];
+                let mut cmds = Vec::with_capacity(1);
+                self.close_switcher(&mut cmds);
+                return cmds;
             }
             return Vec::new();
         }
@@ -702,6 +704,13 @@ impl UiModel {
         self.switcher_search.focused = matches!(target, Some(Target::SwitcherSearchInput));
         self.privacy_add_input.focused = matches!(target, Some(Target::PrivacyAddInput));
         self.curtain_msg_input.focused = matches!(target, Some(Target::DisplayCurtainMsgInput));
+    }
+
+    fn close_switcher(&mut self, cmds: &mut Vec<UiCommand>) {
+        self.switcher_search.focused = false;
+        self.switcher_search.clear_ime_composition();
+        self.keyboard_focus = None;
+        cmds.push(UiCommand::CloseSwitcher);
     }
 
     fn active_input_kind(&self) -> Option<ActiveInput> {
@@ -977,14 +986,13 @@ impl UiModel {
                 let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
                     return Vec::new();
                 };
-                vec![
-                    UiCommand::Stage(StageEvent::SelectPrimary {
-                        hwnd: entry.info.id,
-                        process_name: entry.info.process_name,
-                        title: entry.info.title,
-                    }),
-                    UiCommand::CloseSwitcher,
-                ]
+                let mut cmds = vec![UiCommand::Stage(StageEvent::SelectPrimary {
+                    hwnd: entry.info.id,
+                    process_name: entry.info.process_name,
+                    title: entry.info.title,
+                })];
+                self.close_switcher(&mut cmds);
+                cmds
             }
             Target::SwitcherSplitSafe(idx) => {
                 let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
@@ -1003,7 +1011,9 @@ impl UiModel {
                         title: entry.info.title,
                     }
                 };
-                vec![UiCommand::Stage(stage_event), UiCommand::CloseSwitcher]
+                let mut cmds = vec![UiCommand::Stage(stage_event)];
+                self.close_switcher(&mut cmds);
+                cmds
             }
             Target::SwitcherToggleBlocked => {
                 self.privacy_show_blocked_in_switcher = !self.privacy_show_blocked_in_switcher;
@@ -1050,7 +1060,7 @@ impl UiModel {
                                 process_name: entry.info.process_name.clone(),
                                 title: entry.info.title.clone(),
                             }));
-                            cmds.push(UiCommand::CloseSwitcher);
+                            self.close_switcher(&mut cmds);
                         }
                         cmds
                     }
@@ -1477,5 +1487,83 @@ mod tests {
         );
         assert_eq!(sw.keyboard_focus, Some(Target::SwitcherSelectSafe(0)));
         assert!(!sw.switcher_search.focused);
+    }
+
+    #[test]
+    fn closing_switcher_clears_search_focus_and_ime_so_control_center_is_not_hijacked() {
+        // 1. Closing Quick Switcher via Esc clears switcher_search.focused and keyboard_focus.
+        let mut m = UiModel::new_for_test();
+        let (_, _, sw_rects) = compute_switcher_layout(&m, 1.0);
+        let cc_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        m.switcher_search.focused = true;
+        m.keyboard_focus = Some(Target::SwitcherSearchInput);
+        m.handle(UiEvent::Char('s'), &sw_rects);
+        assert_eq!(m.switcher_search.value, "s");
+
+        let esc_cmds = m.handle(
+            UiEvent::KeyDown {
+                vk: VK_ESCAPE,
+                shift: false,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &sw_rects,
+        );
+        assert_eq!(esc_cmds, vec![UiCommand::CloseSwitcher]);
+        assert!(!m.switcher_search.focused);
+        assert!(m.keyboard_focus.is_none());
+
+        // Subsequent Esc / Char in Control Center must NOT mutate switcher_search or emit CloseSwitcher.
+        assert!(m
+            .handle(
+                UiEvent::KeyDown {
+                    vk: VK_ESCAPE,
+                    shift: false,
+                    ctrl: false,
+                    is_repeat: false,
+                },
+                &cc_rects
+            )
+            .is_empty());
+        assert!(m.handle(UiEvent::Char('z'), &cc_rects).is_empty());
+        assert_eq!(m.switcher_search.value, "s");
+
+        // 2. Closing via Enter on SwitcherSearchInput clears focus and active IME composition.
+        m.switcher_search.focused = true;
+        m.keyboard_focus = Some(Target::SwitcherSearchInput);
+        m.handle(UiEvent::ImeComposition("baos".to_string()), &sw_rects);
+        let enter_cmds = m.handle(
+            UiEvent::KeyDown {
+                vk: VK_RETURN,
+                shift: false,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &sw_rects,
+        );
+        assert!(matches!(
+            enter_cmds.as_slice(),
+            [
+                UiCommand::Stage(StageEvent::SelectPrimary { .. }),
+                UiCommand::CloseSwitcher
+            ]
+        ));
+        assert!(!m.switcher_search.focused);
+        assert!(m.switcher_search.ime_composition.is_none());
+        assert!(m.keyboard_focus.is_none());
+
+        assert!(m
+            .handle(
+                UiEvent::KeyDown {
+                    vk: VK_ESCAPE,
+                    shift: false,
+                    ctrl: false,
+                    is_repeat: false,
+                },
+                &cc_rects
+            )
+            .is_empty());
+        assert!(m.handle(UiEvent::Char('q'), &cc_rects).is_empty());
+        assert_eq!(m.switcher_search.value, "s");
     }
 }

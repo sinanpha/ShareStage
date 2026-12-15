@@ -1,0 +1,27 @@
+[package]
+name = "render-d3d11"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = []
+win-integration = []
+
+[dependencies]
+core-domain = { path = "../core-domain" }
+capture-wgc = { path = "../capture-wgc" }
+thiserror = "2"
+tracing = "0.1"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+]

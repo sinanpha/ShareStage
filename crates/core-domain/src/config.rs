@@ -1,0 +1,354 @@
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// A user-defined regular expression rule with a display label for privacy blocking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedRegexRule {
+    pub label: String,
+    pub pattern: String,
+}
+
+/// General application behavior and output defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    pub start_with_windows: bool,
+    pub auto_attach_hdmi: bool,
+    pub preferred_hdmi_device: String,
+    pub teams_stage_resolution: String,
+    pub pill_position: [i32; 2],
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            start_with_windows: false,
+            auto_attach_hdmi: true,
+            preferred_hdmi_device: String::new(),
+            teams_stage_resolution: "1280x720".to_string(),
+            pill_position: [760, 12],
+        }
+    }
+}
+
+/// Stage presentation and curtain defaults.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StageConfig {
+    pub default_split_ratio: f32,
+    pub show_cursor_when_live: bool,
+    pub smart_cursor_privacy: bool,
+    pub curtain_style: String,
+    pub curtain_message: String,
+}
+
+impl Default for StageConfig {
+    fn default() -> Self {
+        Self {
+            default_split_ratio: 0.5,
+            show_cursor_when_live: true,
+            smart_cursor_privacy: true,
+            curtain_style: "slate_text".to_string(),
+            curtain_message: "Đang chuẩn bị nội dung trình chiếu".to_string(),
+        }
+    }
+}
+
+/// Privacy shield behavior and fail-closed blocklists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    pub auto_shield_on_title_change: bool,
+    pub auto_resume_after_shield: bool,
+    pub auto_resume_delay_ms: u64,
+    pub blocked_processes: Vec<String>,
+    pub blocked_title_keywords: Vec<String>,
+    pub blocked_title_regexes: Vec<NamedRegexRule>,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            auto_shield_on_title_change: true,
+            auto_resume_after_shield: false,
+            auto_resume_delay_ms: 1500,
+            blocked_processes: vec![
+                "zalo.exe".to_string(),
+                "telegram.exe".to_string(),
+                "whatsapp.exe".to_string(),
+                "signal.exe".to_string(),
+                "viber.exe".to_string(),
+                "1password.exe".to_string(),
+                "keepassxc.exe".to_string(),
+                "bitwarden.exe".to_string(),
+                "enpass.exe".to_string(),
+                "olk.exe".to_string(),
+                "outlook.exe".to_string(),
+                "thunderbird.exe".to_string(),
+            ],
+            blocked_title_keywords: vec![
+                "Gmail".to_string(),
+                "Messenger".to_string(),
+                "Zalo".to_string(),
+                "InPrivate".to_string(),
+                "Incognito".to_string(),
+                "Ẩn danh".to_string(),
+                "OTP".to_string(),
+                "Mật khẩu".to_string(),
+                "Password".to_string(),
+                "Ngân hàng".to_string(),
+                "Banking".to_string(),
+                "Vietcombank".to_string(),
+                "Techcombank".to_string(),
+                "MB Bank".to_string(),
+                "VPBank".to_string(),
+            ],
+            blocked_title_regexes: Vec::new(),
+        }
+    }
+}
+
+/// Global keyboard shortcut bindings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeysConfig {
+    pub quick_switcher: String,
+    pub toggle_freeze: String,
+    pub toggle_curtain: String,
+    pub toggle_hdmi: String,
+    pub toggle_teams_stage: String,
+    pub toggle_split: String,
+    pub resume_shield: String,
+}
+
+impl Default for HotkeysConfig {
+    fn default() -> Self {
+        Self {
+            quick_switcher: "Ctrl+Alt+Space".to_string(),
+            toggle_freeze: "Ctrl+Alt+F".to_string(),
+            toggle_curtain: "Ctrl+Alt+B".to_string(),
+            toggle_hdmi: "Ctrl+Alt+P".to_string(),
+            toggle_teams_stage: "Ctrl+Alt+T".to_string(),
+            toggle_split: "Ctrl+Alt+S".to_string(),
+            resume_shield: "Ctrl+Alt+R".to_string(),
+        }
+    }
+}
+
+/// Top-level ShareStage application configuration (`config.toml`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub schema_version: u32,
+    pub general: GeneralConfig,
+    pub stage: StageConfig,
+    pub privacy: PrivacyConfig,
+    pub hotkeys: HotkeysConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            general: GeneralConfig::default(),
+            stage: StageConfig::default(),
+            privacy: PrivacyConfig::default(),
+            hotkeys: HotkeysConfig::default(),
+        }
+    }
+}
+
+/// Errors returned when serializing or atomically saving configuration.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("failed to serialize config to TOML: {0}")]
+    Serialize(#[from] toml::ser::Error),
+    #[error("failed to {action} config path {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Loads `config.toml` from `path`, returning `(AppConfig::default(), None)` when missing
+/// or `(AppConfig::default(), Some(reason))` when unreadable or malformed.
+pub fn load_config_or_default(path: &Path) -> (AppConfig, Option<String>) {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (AppConfig::default(), None);
+        }
+        Err(err) => {
+            return (
+                AppConfig::default(),
+                Some(format!("failed to read config {}: {err}", path.display())),
+            );
+        }
+    };
+
+    match toml::from_str::<AppConfig>(&contents) {
+        Ok(cfg) => (cfg, None),
+        Err(err) => (
+            AppConfig::default(),
+            Some(format!("failed to parse config {}: {err}", path.display())),
+        ),
+    }
+}
+
+/// Serializes `cfg` to pretty TOML and atomically writes it to `path` via `<path>.tmp`.
+pub fn save_config_atomic(path: &Path, cfg: &AppConfig) -> Result<(), ConfigError> {
+    use std::io::Write;
+
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        return Err(ConfigError::Io {
+            action: "validate path for",
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "config path must include a file name",
+            ),
+        });
+    }
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+                action: "create parent directory for",
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+    }
+
+    let serialized = toml::to_string_pretty(cfg)?;
+
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp_path = PathBuf::from(tmp_os);
+
+    {
+        let mut file = std::fs::File::create(&tmp_path).map_err(|source| ConfigError::Io {
+            action: "create temp file",
+            path: tmp_path.clone(),
+            source,
+        })?;
+        file.write_all(serialized.as_bytes())
+            .map_err(|source| ConfigError::Io {
+                action: "write temp file",
+                path: tmp_path.clone(),
+                source,
+            })?;
+        file.sync_all().map_err(|source| ConfigError::Io {
+            action: "sync temp file",
+            path: tmp_path.clone(),
+            source,
+        })?;
+    }
+
+    if let Err(source) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(ConfigError::Io {
+            action: "replace",
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let unique = format!(
+                "sharestage_{prefix}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            let dir = std::env::temp_dir().join(unique);
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn corrupt_toml_falls_back_to_defaults_and_atomic_save_roundtrips() {
+        let dir = TempDirGuard::new("config_test");
+        let cfg_path = dir.path().join("nested").join("config.toml");
+
+        let (missing_cfg, missing_warn) = load_config_or_default(&cfg_path);
+        assert!(missing_warn.is_none());
+        assert_eq!(missing_cfg.privacy.blocked_processes.len(), 12);
+        assert_eq!(missing_cfg.privacy.blocked_title_keywords.len(), 15);
+        assert_eq!(missing_cfg.general.teams_stage_resolution, "1280x720");
+
+        std::fs::create_dir_all(cfg_path.parent().expect("parent")).expect("create parent");
+        std::fs::write(&cfg_path, "this is = [not valid toml").expect("write corrupt toml");
+
+        let (corrupt_cfg, corrupt_warn) = load_config_or_default(&cfg_path);
+        assert!(corrupt_warn.is_some());
+        assert_eq!(corrupt_cfg.privacy.blocked_processes.len(), 12);
+        assert_eq!(corrupt_cfg.privacy.blocked_title_keywords.len(), 15);
+        assert_eq!(corrupt_cfg.general.teams_stage_resolution, "1280x720");
+
+        let mut custom = AppConfig::default();
+        custom.general.teams_stage_resolution = "1920x1080".to_string();
+        custom.privacy.blocked_title_regexes.push(NamedRegexRule {
+            label: "Internal".to_string(),
+            pattern: r"(?i)\bconfidential\b".to_string(),
+        });
+
+        save_config_atomic(&cfg_path, &custom).expect("first atomic save");
+        // Second save verifies clean atomic overwrite on Windows when destination exists.
+        custom.general.pill_position = [120, 24];
+        save_config_atomic(&cfg_path, &custom).expect("overwrite atomic save");
+
+        let (loaded, loaded_warn) = load_config_or_default(&cfg_path);
+        assert!(loaded_warn.is_none());
+        assert_eq!(loaded, custom);
+
+        let mut tmp_os = cfg_path.as_os_str().to_os_string();
+        tmp_os.push(".tmp");
+        assert!(!PathBuf::from(tmp_os).exists());
+    }
+
+    #[test]
+    fn partial_toml_uses_defaults_for_omitted_fields_and_sections() {
+        let dir = TempDirGuard::new("partial_config");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "[general]\nteams_stage_resolution = \"1920x1080\"\n",
+        )
+        .expect("write partial toml");
+
+        let (cfg, warn) = load_config_or_default(&cfg_path);
+        assert!(warn.is_none());
+        assert_eq!(cfg.schema_version, 1);
+        assert_eq!(cfg.general.teams_stage_resolution, "1920x1080");
+        assert_eq!(cfg.general.pill_position, [760, 12]);
+        assert_eq!(cfg.privacy.blocked_processes.len(), 12);
+        assert_eq!(cfg.privacy.blocked_title_keywords.len(), 15);
+        assert_eq!(cfg.hotkeys.quick_switcher, "Ctrl+Alt+Space");
+    }
+}

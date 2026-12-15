@@ -31,8 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
     SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
     WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED,
-    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
     WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR,
     WM_SYSKEYDOWN, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -41,8 +41,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
 use crate::layout::{
-    compute_control_center_layout, compute_pill_layout, compute_pip_layout,
-    compute_switcher_layout, hit_test, LayoutRect,
+    compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
+    compute_pip_layout, compute_switcher_layout, hit_test, LayoutRect,
 };
 use crate::menu::{
     app_hinstance, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
@@ -379,7 +379,13 @@ impl HudShared {
         self.pending_commands.extend(cmds);
 
         match kind {
-            SurfaceKind::ControlCenter => post.invalidate_cc = true,
+            SurfaceKind::ControlCenter => {
+                let (cw, ch) = client_size_f32(self.cc.hwnd);
+                let max_scroll =
+                    compute_control_center_max_scroll(&self.model, cw, ch, self.cc.scale);
+                self.model.clamp_scroll_y(max_scroll);
+                post.invalidate_cc = true;
+            }
             SurfaceKind::FloatingPill => {
                 post.invalidate_pill = true;
                 post.sync_pill_size = true;
@@ -759,7 +765,10 @@ impl HudWindowSet {
     /// Invalidates all HUD surfaces so the next `WM_PAINT` redraws from the latest `UiModel`.
     pub fn invalidate_all(&self) {
         let (hwnds, need_pill_resize, pip_hovered) = {
-            let s = unsafe { &*self.storage.inner.get() };
+            let s = unsafe { &mut *self.storage.inner.get() };
+            let (cw, ch) = client_size_f32(s.cc.hwnd);
+            let max_scroll = compute_control_center_max_scroll(&s.model, cw, ch, s.cc.scale);
+            s.model.clamp_scroll_y(max_scroll);
             (
                 [s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd],
                 !s.pill.hwnd.is_invalid(),
@@ -768,6 +777,9 @@ impl HudWindowSet {
         };
         if need_pill_resize {
             sync_pill_size(&self.storage);
+        }
+        if !hwnds[3].is_invalid() && unsafe { IsWindowVisible(hwnds[3]).as_bool() } {
+            sync_switcher_size(&self.storage);
         }
         if pip_hovered {
             sync_pip_flyout(&self.storage);
@@ -789,7 +801,7 @@ impl HudWindowSet {
     pub fn handle_tray_event(&mut self, lparam: isize, menu_items: Vec<MenuItem>) {
         let msg = (lparam as usize & 0xFFFF) as u32;
         match msg {
-            WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+            WM_LBUTTONUP => {
                 let prev_menu = self.storage.with_mut(|s| s.active_menu.take()).flatten();
                 drop(prev_menu);
 
@@ -934,6 +946,7 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
         let mut out = (HWND::default(), 680, 240);
         storage.with_mut(|s| {
             s.switcher.scale = mon_scale;
+            s.model.dialog = DialogState::None;
             s.model.switcher_search.focused = true;
             s.model.privacy_add_input.focused = false;
             s.model.curtain_msg_input.focused = false;
@@ -950,16 +963,23 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
     }
     let work_w = (work.2 - work.0).max(1);
     let work_h = (work.3 - work.1).max(1);
-    let x = work.0 + (work_w - sw_w) / 2;
-    let y = work.1 + (work_h - sw_h) / 2;
+    let clamped_w = sw_w.min(work_w);
+    let clamped_h = sw_h.min(work_h);
+    let (x, y) = clamp_rect_origin(
+        work.0 + (work_w - clamped_w) / 2,
+        work.1 + (work_h - clamped_h) / 2,
+        clamped_w,
+        clamped_h,
+        work,
+    );
     unsafe {
         let _ = SetWindowPos(
             sw_hwnd,
             Some(HWND_TOPMOST),
             x,
             y,
-            sw_w,
-            sw_h,
+            clamped_w,
+            clamped_h,
             SWP_SHOWWINDOW,
         );
         let _ = SetForegroundWindow(sw_hwnd);
@@ -1013,7 +1033,7 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
 }
 
 fn sync_switcher_size(storage: &Rc<HudStorage>) {
-    let (hwnd, target_w, target_h) = {
+    let (hwnd, raw_w, raw_h) = {
         let s = unsafe { &*storage.inner.get() };
         let (w, h, _) = compute_switcher_layout(&s.model, s.switcher.scale);
         (s.switcher.hwnd, w.round() as i32, h.round() as i32)
@@ -1021,17 +1041,29 @@ fn sync_switcher_size(storage: &Rc<HudStorage>) {
     if hwnd.is_invalid() {
         return;
     }
-    let (cur_w, cur_h) = client_size_i32(hwnd);
-    if cur_w != target_w || cur_h != target_h {
+    let (work, _) = monitor_work_and_scale_for_hwnd(hwnd);
+    let work_w = (work.2 - work.0).max(1);
+    let work_h = (work.3 - work.1).max(1);
+    let target_w = raw_w.min(work_w);
+    let target_h = raw_h.min(work_h);
+
+    let mut cur_rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut cur_rc) }.is_err() {
+        return;
+    }
+    let cur_w = cur_rc.right - cur_rc.left;
+    let cur_h = cur_rc.bottom - cur_rc.top;
+    let (nx, ny) = clamp_rect_origin(cur_rc.left, cur_rc.top, target_w, target_h, work);
+    if cur_rc.left != nx || cur_rc.top != ny || cur_w != target_w || cur_h != target_h {
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
                 None,
-                0,
-                0,
+                nx,
+                ny,
                 target_w,
                 target_h,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
     }
@@ -1507,10 +1539,19 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_SIZE if kind == SurfaceKind::ControlCenter => {
             let max_flag = wp.0 as u32 == SIZE_MAXIMIZED;
+            let (cw, ch) = client_size_f32(hwnd);
             storage.with_mut(|s| {
                 s.model.maximized = max_flag;
+                let max_scroll = compute_control_center_max_scroll(&s.model, cw, ch, s.cc.scale);
+                s.model.clamp_scroll_y(max_scroll);
             });
             let _ = InvalidateRect(Some(hwnd), None, false);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_EXITSIZEMOVE if kind == SurfaceKind::ControlCenter => {
+            storage.with_mut(|s| {
+                s.pending_commands.push(UiCommand::ReloadRealState);
+            });
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_DPICHANGED => {
@@ -1528,9 +1569,13 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         suggested.bottom - suggested.top,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
+                    let (cw, ch) = client_size_f32(hwnd);
                     storage.with_mut(|s| {
                         s.cc.scale = new_scale;
                         s.cc.dib = None;
+                        let max_scroll =
+                            compute_control_center_max_scroll(&s.model, cw, ch, new_scale);
+                        s.model.clamp_scroll_y(max_scroll);
                     });
                     reload_control_center_icons(&storage);
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1592,9 +1637,11 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            let what = PCWSTR(lp.0 as *const u16);
-            if !what.is_null() && what.to_string().is_ok_and(|s| s == "ImmersiveColorSet") {
-                reapply_theme_to_all_windows(&storage);
+            if wp.0 == 0 && lp.0 > 0xFFFF {
+                let what = PCWSTR(lp.0 as *const u16);
+                if !what.is_null() && what.to_string().is_ok_and(|s| s == "ImmersiveColorSet") {
+                    reapply_theme_to_all_windows(&storage);
+                }
             }
             DefWindowProcW(hwnd, msg, wp, lp)
         }
@@ -1810,10 +1857,19 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_MOUSEWHEEL if kind == SurfaceKind::ControlCenter => {
             let raw_delta = ((wp.0 >> 16) as u16 as i16) as f32;
+            let (cw, ch) = client_size_f32(hwnd);
             let mut post = PostActions::default();
             storage.with_mut(|s| {
+                let max_scroll_y = compute_control_center_max_scroll(&s.model, cw, ch, s.cc.scale);
                 let delta = (raw_delta / 120.0) * 48.0 * s.cc.scale;
-                s.dispatch_ui_event(kind, UiEvent::Scroll(delta), &mut post);
+                s.dispatch_ui_event(
+                    kind,
+                    UiEvent::Scroll {
+                        delta,
+                        max_scroll_y,
+                    },
+                    &mut post,
+                );
             });
             apply_post_actions(&storage, post);
             LRESULT(0)
@@ -2203,7 +2259,10 @@ mod tests {
         );
         assert!(hud.model().recorder.action_id.is_none());
 
+        hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
         hud.open_switcher();
+        assert!(matches!(hud.model().dialog, DialogState::None));
+        hud.invalidate_all();
         hud.close_switcher();
         hud.hide_control_center();
         assert!(!hud.is_pip_visible());

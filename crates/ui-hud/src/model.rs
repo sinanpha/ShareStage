@@ -51,6 +51,7 @@ pub enum DialogState {
         rule_id: RuleId,
         app_name: String,
         rule_label: String,
+        resume_shield: bool,
     },
     CloseTeamsConfirm,
 }
@@ -108,7 +109,10 @@ pub enum UiEvent {
     MouseDown(f32, f32),
     MouseUp(f32, f32),
     CaptureChanged,
-    Scroll(f32),
+    Scroll {
+        delta: f32,
+        max_scroll_y: f32,
+    },
     KeyDown {
         vk: u16,
         shift: bool,
@@ -411,9 +415,21 @@ impl UiModel {
                 self.pressed = None;
                 Vec::new()
             }
-            UiEvent::Scroll(delta) => {
+            UiEvent::Scroll {
+                delta,
+                max_scroll_y,
+            } => {
                 if !self.is_busy() && matches!(self.dialog, DialogState::None) {
-                    self.scroll_y = (self.scroll_y - delta).max(0.0);
+                    let max_s = if max_scroll_y.is_finite() {
+                        max_scroll_y.max(0.0)
+                    } else {
+                        0.0
+                    };
+                    self.scroll_y = if max_s <= 0.0 {
+                        0.0
+                    } else {
+                        (self.scroll_y - delta).clamp(0.0, max_s)
+                    };
                 }
                 Vec::new()
             }
@@ -744,6 +760,20 @@ impl UiModel {
         Some(self.input_by_kind_mut(kind))
     }
 
+    /// Clamps `scroll_y` to `[0.0, max_scroll_y]` (resetting to `0.0` when `max_scroll_y <= 0.0`).
+    pub fn clamp_scroll_y(&mut self, max_scroll_y: f32) {
+        let max_s = if max_scroll_y.is_finite() {
+            max_scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        if max_s <= 0.0 {
+            self.scroll_y = 0.0;
+        } else {
+            self.scroll_y = self.scroll_y.clamp(0.0, max_s);
+        }
+    }
+
     fn first_minimized_stage_hwnd(&self) -> Option<WindowId> {
         match &self.stage_state {
             StageState::Frozen {
@@ -945,10 +975,13 @@ impl UiModel {
                 vec![UiCommand::SetHdmiTopmost(self.hdmi_topmost)]
             }
             Target::DisplayCycleCurtainStyle => self.save_config_with(|cfg| {
-                cfg.stage.curtain_style = if cfg.stage.curtain_style == "solid_black" {
+                cfg.stage.curtain_style = if matches!(
+                    cfg.stage.curtain_style.as_str(),
+                    "pure_black" | "solid_black"
+                ) {
                     "slate_text".to_string()
                 } else {
-                    "solid_black".to_string()
+                    "pure_black".to_string()
                 };
             }),
             Target::DisplayCurtainMsgInput => {
@@ -1030,6 +1063,7 @@ impl UiModel {
                         rule_id,
                         app_name: entry.info.process_name,
                         rule_label: label,
+                        resume_shield: false,
                     };
                     self.keyboard_focus = None;
                     self.hover = None;
@@ -1049,20 +1083,32 @@ impl UiModel {
                 match dialog {
                     DialogState::None => Vec::new(),
                     DialogState::CloseTeamsConfirm => vec![UiCommand::ToggleTeams],
-                    DialogState::UnlockConfirm { hwnd, rule_id, .. } => {
-                        let mut cmds = vec![UiCommand::Stage(StageEvent::GrantTemporaryUnlock {
-                            hwnd,
-                            rule_id,
-                        })];
-                        if let Some(entry) = self.windows.iter().find(|w| w.info.id == hwnd) {
-                            cmds.push(UiCommand::Stage(StageEvent::SelectPrimary {
-                                hwnd,
-                                process_name: entry.info.process_name.clone(),
-                                title: entry.info.title.clone(),
-                            }));
-                            self.close_switcher(&mut cmds);
+                    DialogState::UnlockConfirm {
+                        hwnd,
+                        rule_id,
+                        resume_shield,
+                        ..
+                    } => {
+                        if resume_shield {
+                            vec![UiCommand::Stage(StageEvent::RequestResume {
+                                allow_temporary_grant: true,
+                            })]
+                        } else {
+                            let mut cmds =
+                                vec![UiCommand::Stage(StageEvent::GrantTemporaryUnlock {
+                                    hwnd,
+                                    rule_id,
+                                })];
+                            if let Some(entry) = self.windows.iter().find(|w| w.info.id == hwnd) {
+                                cmds.push(UiCommand::Stage(StageEvent::SelectPrimary {
+                                    hwnd,
+                                    process_name: entry.info.process_name.clone(),
+                                    title: entry.info.title.clone(),
+                                }));
+                                self.close_switcher(&mut cmds);
+                            }
+                            cmds
                         }
-                        cmds
                     }
                 }
             }
@@ -1565,5 +1611,115 @@ mod tests {
             .is_empty());
         assert!(m.handle(UiEvent::Char('q'), &cc_rects).is_empty());
         assert_eq!(m.switcher_search.value, "s");
+    }
+
+    #[test]
+    fn unlock_confirm_from_auto_shielded_emits_request_resume_instead_of_select_primary() {
+        let mut m = UiModel::new_for_test();
+        m.dialog = DialogState::UnlockConfirm {
+            hwnd: WindowId(777),
+            rule_id: RuleId::TitleKeyword(0),
+            app_name: "chrome.exe".to_string(),
+            rule_label: "Gmail".to_string(),
+            resume_shield: true,
+        };
+        let cc_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        let ok_btn = cc_rects
+            .iter()
+            .find(|r| r.target == Target::DialogPrimary)
+            .expect("dialog primary button")
+            .rect;
+
+        m.handle(
+            UiEvent::MouseDown(ok_btn.x + 4.0, ok_btn.y + 4.0),
+            &cc_rects,
+        );
+        let cmds = m.handle(UiEvent::MouseUp(ok_btn.x + 4.0, ok_btn.y + 4.0), &cc_rects);
+        assert_eq!(
+            cmds,
+            vec![UiCommand::Stage(StageEvent::RequestResume {
+                allow_temporary_grant: true,
+            })]
+        );
+        assert!(matches!(m.dialog, DialogState::None));
+    }
+
+    #[test]
+    fn scroll_y_clamps_to_zero_on_short_tabs_and_max_scroll_on_tall_privacy_list() {
+        use crate::layout::compute_control_center_max_scroll;
+
+        let mut m = UiModel::new_for_test();
+        // Present tab fits comfortably in 960x640 -> scrolling down must keep scroll_y == 0.0.
+        m.tab = ControlCenterTab::Present;
+        let max_present = compute_control_center_max_scroll(&m, 960.0, 640.0, 1.0);
+        assert_eq!(max_present, 0.0);
+        m.handle(
+            UiEvent::Scroll {
+                delta: -240.0,
+                max_scroll_y: max_present,
+            },
+            &[],
+        );
+        assert_eq!(m.scroll_y, 0.0);
+
+        // Tall Privacy manage list exceeds 640px height -> scroll stops at max_scroll_y.
+        m.tab = ControlCenterTab::Privacy;
+        m.privacy_manage_open = true;
+        let max_privacy = compute_control_center_max_scroll(&m, 960.0, 640.0, 1.0);
+        assert!(
+            max_privacy > 100.0,
+            "expected default blocklist to exceed 640px viewport"
+        );
+        m.handle(
+            UiEvent::Scroll {
+                delta: -10_000.0,
+                max_scroll_y: max_privacy,
+            },
+            &[],
+        );
+        assert_eq!(m.scroll_y, max_privacy);
+
+        // Scrolling back up clamps at 0.0.
+        m.handle(
+            UiEvent::Scroll {
+                delta: 10_000.0,
+                max_scroll_y: max_privacy,
+            },
+            &[],
+        );
+        assert_eq!(m.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn curtain_style_cycles_with_canonical_pure_black_and_solid_black_alias() {
+        let mut m = UiModel::new_for_test();
+        m.tab = ControlCenterTab::Display;
+        let rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        let btn = rects
+            .iter()
+            .find(|r| r.target == Target::DisplayCycleCurtainStyle)
+            .expect("curtain style button")
+            .rect;
+
+        m.handle(UiEvent::MouseDown(btn.x + 4.0, btn.y + 4.0), &rects);
+        let cmds = m.handle(UiEvent::MouseUp(btn.x + 4.0, btn.y + 4.0), &rects);
+        match cmds.as_slice() {
+            [UiCommand::SaveConfig(cfg)] => {
+                assert_eq!(cfg.stage.curtain_style, "pure_black");
+            }
+            other => panic!("expected SaveConfig with pure_black, got {other:?}"),
+        }
+
+        // Backward-compatible alias "solid_black" cycles back to "slate_text".
+        m.busy_keys.clear();
+        m.config.stage.curtain_style = "solid_black".to_string();
+        m.handle(UiEvent::MouseDown(btn.x + 4.0, btn.y + 4.0), &rects);
+        let cmds2 = m.handle(UiEvent::MouseUp(btn.x + 4.0, btn.y + 4.0), &rects);
+        match cmds2.as_slice() {
+            [UiCommand::SaveConfig(cfg)] => {
+                assert_eq!(cfg.stage.curtain_style, "slate_text");
+            }
+            other => panic!("expected SaveConfig with slate_text, got {other:?}"),
+        }
     }
 }

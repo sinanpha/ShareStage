@@ -195,6 +195,9 @@ impl WgcCaptureManager {
             Height: raw_size.Height.max(1),
         };
 
+        let d3d_device_ref = AgileReference::new(&self.d3d_device)
+            .map_err(|e| WgcError::SessionFailed(format!("AgileReference IDirect3DDevice: {e}")))?;
+
         let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &self.d3d_device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -223,8 +226,6 @@ impl WgcCaptureManager {
         let publish_lock = Arc::clone(&entry.publish_lock);
         let alive = Arc::new(AtomicBool::new(true));
         let pool_size = Arc::new(AtomicU64::new(pack_size(initial_size)));
-        let d3d_device_ref = AgileReference::new(&self.d3d_device)
-            .map_err(|e| WgcError::SessionFailed(format!("AgileReference IDirect3DDevice: {e}")))?;
 
         let frame_handler = build_frame_arrived_handler(
             slot_idx,
@@ -248,6 +249,7 @@ impl WgcCaptureManager {
 
         let closed_handler = build_closed_handler(
             slot_idx,
+            target,
             Arc::clone(&alive),
             self.notify_hwnd,
             self.closed_msg,
@@ -361,8 +363,11 @@ fn build_frame_arrived_handler(
             return Ok(());
         };
 
-        // 1. Check FrameGate FIRST: if blocked or stopped, drain and drop immediately (zero GPU work).
-        if !alive.load(Ordering::SeqCst) || !gate.is_accepting() {
+        // 1. Exit early if session shut down; if gate is blocked, drain and drop immediately (zero GPU work).
+        if !alive.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if !gate.is_accepting() {
             for _ in 0..4 {
                 match frame_pool.TryGetNextFrame() {
                     Ok(frame) => {
@@ -443,6 +448,7 @@ fn build_frame_arrived_handler(
         // Re-check alive + gate under publish_lock so an in-flight callback from a stopped
         // session cannot publish after stop_slot() clears the slot; drop un-published frames
         // and call PostMessageW strictly outside publish_lock.
+        let (width, height) = clamp_content_size(content_size, desc.Width, desc.Height);
         if publish_if_live(
             &alive,
             &gate,
@@ -450,11 +456,11 @@ fn build_frame_arrived_handler(
             &frame_slot,
             CapturedFrame {
                 texture,
-                width: desc.Width,
-                height: desc.Height,
+                width,
+                height,
             },
         ) {
-            post_slot_message(notify_hwnd, frame_msg, slot_idx);
+            post_slot_message(notify_hwnd, frame_msg, slot_idx, 0);
         }
         Ok(())
     })
@@ -483,8 +489,16 @@ fn publish_if_live<T>(
     published
 }
 
+fn clamp_content_size(content_size: SizeInt32, desc_w: u32, desc_h: u32) -> (u32, u32) {
+    (
+        (content_size.Width.max(1) as u32).min(desc_w),
+        (content_size.Height.max(1) as u32).min(desc_h),
+    )
+}
+
 fn build_closed_handler(
     slot_idx: usize,
+    target: WindowId,
     alive: Arc<AtomicBool>,
     notify_hwnd: isize,
     closed_msg: u32,
@@ -492,19 +506,19 @@ fn build_closed_handler(
     // Do NOT capture `GraphicsCaptureItem` here to avoid COM reference cycles.
     TypedEventHandler::new(move |_sender, _args| {
         if alive.load(Ordering::SeqCst) {
-            post_slot_message(notify_hwnd, closed_msg, slot_idx);
+            post_slot_message(notify_hwnd, closed_msg, slot_idx, target.0 as isize);
         }
         Ok(())
     })
 }
 
-fn post_slot_message(notify_hwnd: isize, msg: u32, slot_idx: usize) {
+fn post_slot_message(notify_hwnd: isize, msg: u32, slot_idx: usize, lparam: isize) {
     if notify_hwnd == 0 {
         return;
     }
     let hwnd = HWND(notify_hwnd as *mut c_void);
     unsafe {
-        if let Err(err) = PostMessageW(Some(hwnd), msg, WPARAM(slot_idx), LPARAM(0)) {
+        if let Err(err) = PostMessageW(Some(hwnd), msg, WPARAM(slot_idx), LPARAM(lparam)) {
             tracing::trace!(slot = slot_idx, msg, error = ?err, "PostMessageW failed");
         }
     }
@@ -551,6 +565,43 @@ mod tests {
         assert_eq!(WgcCaptureManager::slot_from_index(0), Some(SlotId::A));
         assert_eq!(WgcCaptureManager::slot_from_index(1), Some(SlotId::B));
         assert_eq!(WgcCaptureManager::slot_from_index(2), None);
+    }
+
+    #[test]
+    fn clamp_content_size_crops_shrink_transition_padding_to_desc_bounds() {
+        assert_eq!(
+            clamp_content_size(
+                SizeInt32 {
+                    Width: 800,
+                    Height: 600
+                },
+                1280,
+                720
+            ),
+            (800, 600)
+        );
+        assert_eq!(
+            clamp_content_size(
+                SizeInt32 {
+                    Width: 1600,
+                    Height: 900
+                },
+                1280,
+                720
+            ),
+            (1280, 720)
+        );
+        assert_eq!(
+            clamp_content_size(
+                SizeInt32 {
+                    Width: 0,
+                    Height: -5
+                },
+                1280,
+                720
+            ),
+            (1, 1)
+        );
     }
 
     #[test]
@@ -972,6 +1023,7 @@ mod tests {
         pump_until(None, Instant::now() + Duration::from_secs(3), &mut |msg| {
             if msg.hwnd == notify_hwnd && msg.message == CLOSED_MSG {
                 assert_eq!(msg.wParam.0, WgcCaptureManager::slot_index(SlotId::A));
+                assert_eq!(msg.lParam.0, hwnd.0 as isize);
                 closed_notified = true;
                 return true;
             }

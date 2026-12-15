@@ -142,6 +142,106 @@ fn is_soft_minimized(state: &StageState) -> bool {
     }
 }
 
+/// Computes the maximum vertical scroll offset in physical pixels for the active Control Center tab.
+///
+/// Returns `0.0` when all content fits within the viewport below the custom titlebar.
+pub fn compute_control_center_max_scroll(model: &UiModel, w: f32, h: f32, scale: f32) -> f32 {
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return 0.0;
+    }
+    let scale = normalize_scale(scale);
+    let logical_w = w / scale;
+    let logical_h = h / scale;
+    let nav_w = nav_logical_width(model, logical_w);
+    let content_x = nav_w + CONTENT_MARGIN;
+    let content_w = (logical_w - nav_w - CONTENT_MARGIN * 2.0).max(160.0);
+
+    // Content starts `CONTENT_MARGIN` below `TITLEBAR_HEIGHT`; title + group gap come first.
+    let mut y = CONTENT_MARGIN + 28.0 + GROUP_GAP;
+    match model.tab {
+        ControlCenterTab::Present => {
+            y += 152.0 + 12.0;
+            let mut action_count = 3usize;
+            if matches!(model.stage_state, StageState::AutoShielded { .. })
+                || is_soft_minimized(&model.stage_state)
+            {
+                action_count += 1;
+            }
+            let btn_w = BUTTON_MIN_WIDTH.min(content_w);
+            let btn_gap = 8.0;
+            let mut bx = content_x;
+            for _ in 0..action_count {
+                if bx > content_x && bx + btn_w > content_x + content_w {
+                    bx = content_x;
+                    y += BUTTON_HEIGHT + 8.0;
+                }
+                bx += btn_w + btn_gap;
+            }
+            y += BUTTON_HEIGHT + 12.0;
+            y += CARD_HEIGHT_COMPACT + GROUP_GAP;
+            y += CARD_HEIGHT_DESC + SIBLING_GAP;
+            y += CARD_HEIGHT_DESC + CONTENT_MARGIN;
+        }
+        ControlCenterTab::Privacy => {
+            if !model.privacy_manage_open {
+                y += 4.0 * (CARD_HEIGHT_DESC + SIBLING_GAP)
+                    + (GROUP_GAP - SIBLING_GAP)
+                    + CARD_HEIGHT_DESC
+                    + CONTENT_MARGIN;
+            } else {
+                y += BUTTON_HEIGHT + GROUP_GAP;
+                y += BUTTON_HEIGHT + GROUP_GAP;
+                y += 24.0
+                    + 8.0
+                    + (model.config.privacy.blocked_processes.len() as f32)
+                        * (CARD_HEIGHT_COMPACT + SIBLING_GAP);
+                y += GROUP_GAP
+                    + 24.0
+                    + 8.0
+                    + (model.config.privacy.blocked_title_keywords.len() as f32)
+                        * (CARD_HEIGHT_COMPACT + SIBLING_GAP);
+                y += 8.0 + 20.0 + CONTENT_MARGIN;
+            }
+        }
+        ControlCenterTab::Hotkeys => {
+            for action_id in HOTKEY_ACTION_IDS {
+                let has_conflict = model
+                    .hotkey_conflicts
+                    .iter()
+                    .any(|(act, _)| act == action_id);
+                let is_recording = model.recorder.action_id.as_deref() == Some(action_id);
+                let card_h = if has_conflict || is_recording {
+                    CARD_HEIGHT_DESC
+                } else {
+                    CARD_HEIGHT_COMPACT
+                };
+                y += card_h + SIBLING_GAP;
+            }
+            y += CONTENT_MARGIN;
+        }
+        ControlCenterTab::Display => {
+            y += 3.0 * (CARD_HEIGHT_DESC + SIBLING_GAP)
+                + (CARD_HEIGHT_DESC + GROUP_GAP)
+                + 84.0
+                + CONTENT_MARGIN;
+        }
+        ControlCenterTab::Settings => {
+            y += (CARD_HEIGHT_DESC + SIBLING_GAP)
+                + (CARD_HEIGHT_DESC + GROUP_GAP)
+                + (CARD_HEIGHT_DESC + SIBLING_GAP)
+                + (CARD_HEIGHT_DESC + GROUP_GAP)
+                + (CARD_HEIGHT_DESC + CONTENT_MARGIN);
+        }
+    }
+
+    let viewport_h = (logical_h - TITLEBAR_HEIGHT).max(1.0);
+    if y > viewport_h + 0.5 {
+        (y - viewport_h) * scale
+    } else {
+        0.0
+    }
+}
+
 /// Computes the Control Center hit-test layout in physical pixels for client size `w x h` at DPI `scale`.
 pub fn compute_control_center_layout(
     model: &UiModel,
@@ -471,7 +571,7 @@ pub fn compute_control_center_layout(
                     .hotkey_conflicts
                     .iter()
                     .any(|(act, _)| act == action_id);
-                let is_recording = model.recorder.action_id.as_deref() == Some(*action_id);
+                let is_recording = model.recorder.action_id.as_deref() == Some(action_id);
                 let card_h = if has_conflict || is_recording {
                     CARD_HEIGHT_DESC
                 } else {

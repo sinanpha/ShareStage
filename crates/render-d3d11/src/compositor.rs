@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
     D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0,
-    D3D11_TEX2D_SRV, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
-    D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_SRV, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
+    D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -82,6 +82,11 @@ struct FreezeSlot {
     content_size: (u32, u32),
 }
 
+struct CurtainOverlay {
+    texture: ID3D11Texture2D,
+    size: (u32, u32),
+}
+
 /// Per-sink direct D3D11 compositor with independent per-slot GPU freeze textures.
 pub struct StageCompositor {
     vs: ID3D11VertexShader,
@@ -93,6 +98,7 @@ pub struct StageCompositor {
     blend_opaque: ID3D11BlendState,
     freeze_a: Option<FreezeSlot>,
     freeze_b: Option<FreezeSlot>,
+    curtain_overlay: Option<CurtainOverlay>,
 }
 
 impl StageCompositor {
@@ -215,7 +221,70 @@ impl StageCompositor {
                 .ok_or_else(|| RenderError::ResourceCreation("missing blend state".into()))?,
             freeze_a: None,
             freeze_b: None,
+            curtain_overlay: None,
         })
+    }
+
+    /// Uploads (or clears when empty) an RGBA banner texture drawn centered in `CurtainStyle::SlateText` mode.
+    pub fn set_curtain_overlay_rgba(
+        &mut self,
+        ctx: &D3d11Context,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), RenderError> {
+        if width == 0 || height == 0 || rgba.is_empty() {
+            self.curtain_overlay = None;
+            return Ok(());
+        }
+        let expected_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| {
+                RenderError::ResourceCreation("curtain overlay dimensions overflow".into())
+            })?;
+        if rgba.len() != expected_len {
+            return Err(RenderError::ResourceCreation(format!(
+                "curtain overlay RGBA byte length {} != expected {}",
+                rgba.len(),
+                expected_len
+            )));
+        }
+
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: rgba.as_ptr().cast(),
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut tex: Option<ID3D11Texture2D> = None;
+        // SAFETY: `rgba` is verified to have at least `width * height * 4` bytes and lives across `CreateTexture2D`.
+        unsafe {
+            ctx.device()
+                .CreateTexture2D(&desc, Some(&init), Some(&mut tex))
+                .map_err(|e| map_d3d_resource_err(ctx, format!("CreateTexture2D(curtain): {e}")))?;
+        }
+        let texture =
+            tex.ok_or_else(|| RenderError::ResourceCreation("missing curtain texture".into()))?;
+        self.curtain_overlay = Some(CurtainOverlay {
+            texture,
+            size: (width, height),
+        });
+        Ok(())
     }
 
     /// Copies `src` into the GPU freeze texture for `slot`, recreating it if dimensions or format changed.
@@ -378,7 +447,20 @@ impl StageCompositor {
         match plan.mode {
             RenderMode::Standby | RenderMode::Curtain => {
                 if plan.curtain_style == CurtainStyle::SlateText && dst_w >= 8 && dst_h >= 8 {
-                    self.draw_slate_indicator(ctx, dst_w, dst_h)?;
+                    if let Some(overlay) = &self.curtain_overlay {
+                        let box_w = (dst_w as f32 * 0.75).clamp(1.0, dst_w as f32);
+                        let box_h = (dst_h as f32 * 0.45).clamp(1.0, dst_h as f32);
+                        let dst_box = RectF {
+                            x: (dst_w as f32 - box_w) * 0.5,
+                            y: (dst_h as f32 - box_h) * 0.5,
+                            width: box_w,
+                            height: box_h,
+                        };
+                        let fit = compute_aspect_fit(overlay.size.0, overlay.size.1, dst_box);
+                        self.draw_textured(ctx, &overlay.texture, overlay.size, fit)?;
+                    } else {
+                        self.draw_slate_indicator(ctx, dst_w, dst_h)?;
+                    }
                 }
             }
             RenderMode::Single { tex, size } => {
@@ -761,7 +843,7 @@ mod tests {
             for idx in 0..count {
                 let mut len = 0usize;
                 if queue.GetMessage(idx, None, &mut len).is_ok() && len > 0 {
-                    let mut buf = vec![0u8; len];
+                    let mut buf = vec![0u64; len.div_ceil(8)];
                     let msg_ptr = buf.as_mut_ptr().cast::<D3D11_MESSAGE>();
                     if queue.GetMessage(idx, Some(msg_ptr), &mut len).is_ok() {
                         let msg = &*msg_ptr;
@@ -832,6 +914,30 @@ mod tests {
         // Corner must match #0F172A -> BGRA [42, 23, 15, 255]; center has subtle indicator.
         assert_eq!(slate_px[0], [42, 23, 15, 255]);
         assert_ne!(slate_px[45 * 160 + 80], [42, 23, 15, 255]);
+
+        // Custom RGBA curtain overlay renders centered in SlateText mode and stays hidden in PureBlack.
+        let mut banner = Vec::with_capacity(64 * 16 * 4);
+        for _ in 0..(64 * 16) {
+            banner.extend_from_slice(&[240, 245, 250, 255]);
+        }
+        comp.set_curtain_overlay_rgba(&ctx, 64, 16, &banner)
+            .expect("set_curtain_overlay_rgba should succeed");
+        comp.render_to_target(
+            &ctx,
+            &rtv,
+            160,
+            90,
+            &RenderPlan {
+                mode: RenderMode::Curtain,
+                curtain_style: CurtainStyle::SlateText,
+            },
+        )
+        .expect("Curtain SlateText overlay render failed");
+        let overlay_px = readback_bgra(&ctx, &rt_tex, 160, 90);
+        assert_eq!(overlay_px[0], [42, 23, 15, 255]);
+        assert_eq!(overlay_px[45 * 160 + 80], [250, 245, 240, 255]);
+        comp.set_curtain_overlay_rgba(&ctx, 0, 0, &[])
+            .expect("clearing curtain overlay should succeed");
 
         // 2. Single mode with shrink ContentSize < texture desc (checks stale padding exclusion)
         // Left 80x90 is pure green [0, 255, 0, 128]; right 80x90 is stale bright red [0, 0, 255, 255].

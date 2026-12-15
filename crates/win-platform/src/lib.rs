@@ -8,7 +8,7 @@ pub mod watchdog;
 pub mod windows_enum;
 
 pub use cursor_guard::{evaluate_cursor_visibility, window_under_cursor_root, SmartCursorGuard};
-pub use hooks::{WinEventHooks, WinHookEvent};
+pub use hooks::{TrackedHwndFilter, WinEventHooks, WinHookEvent};
 pub use icon::extract_window_icon_rgba;
 pub use monitors::{enumerate_monitors, pick_hdmi_monitor};
 pub use single_instance::{apply_exclude_from_capture, SingleInstanceGuard};

@@ -160,7 +160,10 @@ impl SwapChainTarget {
         new_w: u32,
         new_h: u32,
     ) -> Result<(), RenderError> {
-        if new_w == 0 || new_h == 0 || (new_w == self.width && new_h == self.height) {
+        if new_w == 0
+            || new_h == 0
+            || (new_w == self.width && new_h == self.height && self.rtv.is_some())
+        {
             return Ok(());
         }
 
@@ -332,7 +335,7 @@ pub(crate) fn assert_no_d3d11_debug_warnings(ctx: &D3d11Context) {
         for idx in 0..count {
             let mut len = 0usize;
             if queue.GetMessage(idx, None, &mut len).is_ok() && len > 0 {
-                let mut buf = vec![0u8; len];
+                let mut buf = vec![0u64; len.div_ceil(8)];
                 let msg_ptr = buf.as_mut_ptr().cast::<D3D11_MESSAGE>();
                 if queue.GetMessage(idx, Some(msg_ptr), &mut len).is_ok() {
                     let msg = &*msg_ptr;

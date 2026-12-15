@@ -1,7 +1,7 @@
 # Biên bản Kiểm thử & Nghiệm thu `ShareStage v1.0`
 
 - **Ngày kiểm thử:** `2026-12-15`
-- **Nhánh Git kiểm thử:** `feat/sharestage-v1` (trước commit biên bản tại `275928d`)
+- **Nhánh Git kiểm thử:** `feat/sharestage-v1` (sau đợt sửa lỗi Final Review Fix Wave trên nền `09b7b2f`)
 - **Môi trường máy kiểm thử:**
   - Hệ điều hành: Windows (`CurrentBuild 26300`, `DisplayVersion 26H2`)
   - Màn hình kết nối lúc kiểm thử: `1` màn hình (`\\.\DISPLAY1`, `1440×900`, vùng làm việc `1440×824`)
@@ -15,16 +15,16 @@
 | Hạng mục | Lệnh thực thi | Kết quả | Chi tiết số lượng |
 | :--- | :--- | :--- | :--- |
 | Định dạng mã nguồn | `cargo fmt --check` | **ĐẠT** | Thoát mã `0`, không sai lệch định dạng |
-| Phân tích tĩnh Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | **ĐẠT** | Thoát mã `0`, `0` cảnh báo |
-| Unit Tests toàn workspace | `cargo test --workspace` | **ĐẠT** | **79 passed, 0 failed, 1 ignored** (`dump_png`) |
+| Phân tích tĩnh Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | **ĐẠT** | Thoát mã `0`, `0` cảnh báo (kể cả với `--features win-integration`) |
+| Unit Tests toàn workspace | `cargo test --workspace` | **ĐẠT** | **92 passed, 0 failed, 1 ignored** (`dump_png`) |
 
 Chi tiết `cargo test --workspace` theo từng crate:
-- `core-domain`: `23 passed, 0 failed` (`StageStateMachine`, `PrivacyRuleEngine` Unicode NFC/NFD & regex, `LayoutMath`, `config.toml` atomic roundtrip, PII redaction)
-- `win-platform`: `8 passed, 0 failed` (lọc `WinEvent`, `SmartCursorGuard` 30 Hz, `monitors`, `theme_reg`, `watchdog`)
-- `capture-wgc`: `4 passed, 0 failed` (`FrameGate`, `LatestFrameSlot`, `publish_if_live`)
+- `core-domain`: `27 passed, 0 failed` (`StageStateMachine`, chuẩn hóa `SoftFrozen` & làm mới quyền theo dõi khi đổi luật riêng tư, `PrivacyRuleEngine` Unicode NFC/NFD & bỏ qua regex rỗng, `LayoutMath`, `config.toml` atomic roundtrip với tên tệp `.tmp` duy nhất, PII redaction)
+- `win-platform`: `9 passed, 0 failed` (lọc `TrackedHwndFilter` trong `win_event_proc`, `SmartCursorGuard` 30 Hz, `monitors`, `theme_reg`, `watchdog`)
+- `capture-wgc`: `5 passed, 0 failed` (`FrameGate`, `LatestFrameSlot`, `publish_if_live`, clamp `ContentSize` khi thu nhỏ cửa sổ)
 - `render-d3d11`: `6 passed, 0 failed` (biên dịch HLSL shaders, `pip` rate limiter & BGRA->RGBA swizzle, clamp kích thước Stage, phân loại `DXGI_ERROR_DEVICE_REMOVED`/`RESET`)
-- `ui-hud`: `30 passed, 0 failed, 1 ignored` (`model`, `layout` ở 1.0/1.25/1.5/2.0, `theme` tương phản WinUI 3, `text` DirectWrite tiếng Việt có dấu, `text_input` Telex IME, `paint`, `gfx`, `menu`, `hotkeys`, `strings`, `tray`, `window`)
-- `app` (`sharestage`): `8 passed, 0 failed` (panic curtain hook, lọc PII log & xoay vòng 5 file, `autostart` command quoting, device recovery backoff, lọc HWND theo dõi trong `WinEvent`)
+- `ui-hud`: `33 passed, 0 failed, 1 ignored` (`model` với `UnlockConfirm` theo luồng `AutoShielded` Split, giới hạn `scroll_y`, `curtain_style` chuẩn `"pure_black"`, `layout` ở 1.0/1.25/1.5/2.0, `theme` tương phản WinUI 3, `text` DirectWrite tiếng Việt có dấu, `text_input` Telex IME, `paint`, `gfx`, `menu`, `hotkeys`, `strings`, `tray`, `window`)
+- `app` (`sharestage`): `12 passed, 0 failed` (làm mới tiêu đề đồng bộ trước chuyển trạng thái mở cổng, `UnlockConfirm` giữ nguyên chế độ chia đôi, chống sự kiện `WM_APP_ITEM_CLOSED` cũ ghi đè cửa sổ đã thăng cấp, tạo banner `curtain_message` tiếng Việt, giữ backoff khôi phục GPU qua 5 lần thử, panic curtain hook, lọc PII log & xoay vòng 5 file, `autostart` command quoting, lọc HWND theo dõi trong `WinEvent`)
 
 ---
 
@@ -32,10 +32,10 @@ Chi tiết `cargo test --workspace` theo từng crate:
 
 | Crate | Lệnh thực thi | Kết quả | Thời gian | Ghi chú kiểm chứng |
 | :--- | :--- | :--- | :--- | :--- |
-| `win-platform` | `cargo test -p win-platform --features win-integration` | **ĐẠT** (`17 passed, 0 failed`: 8 unit + 9 integration) | `0.27s` | Mutex `SingleInstanceGuard`, `SetWindowDisplayAffinity` (`WDA_EXCLUDEFROMCAPTURE`), `EnumDisplayMonitors`, `EnumWindows`, `SetWinEventHook`, đọc theme/accent Registry, đo độ trễ `EVENT_OBJECT_NAMECHANGE -> block gate < 16 ms` |
-| `capture-wgc` | `cargo test -p capture-wgc --features win-integration` | **ĐẠT** (`5 passed, 0 failed`: 4 unit + 1 integration) | `0.62s` | `wgc_captures_synthetic_window_with_gate_and_stops_cleanly` — capture Win32 HWND mẫu qua `Direct3D11CaptureFramePool` và đóng sạch |
-| `render-d3d11` | `cargo test -p render-d3d11 --features win-integration` | **ĐẠT** (`11 passed, 0 failed`: 6 unit + 5 integration) | `0.68s` | `HdmiSink` borderless, `TeamsStageSink` clamp `1080p` & `Tuck Behind`, `Compositor` vẽ Curtain/Single/Split/Freeze, `pip_downsampler` BGRA->RGBA |
-| `ui-hud` | `cargo test -p ui-hud --features win-integration` | **ĐẠT** (`34 passed, 0 failed, 1 ignored`: 30 unit + 4 integration) | `2.35s` | Xác nhận `DwmGetWindowAttribute` (bo góc `DWMWCP_ROUND`, `DWMSBT_TABBEDWINDOW`/`DWMSBT_MAINWINDOW`, `DWMSBT_TRANSIENTWINDOW` cho popup & menu), `WDA_EXCLUDEFROMCAPTURE`, bỏ `WS_SYSMENU`, `GlobalHotKeyManager`, vẽ `WM_PAINT` thật |
+| `win-platform` | `cargo test -p win-platform --features win-integration` | **ĐẠT** (`18 passed, 0 failed`: 9 unit + 9 integration) | `0.63s` | Mutex `SingleInstanceGuard`, `SetWindowDisplayAffinity` (`WDA_EXCLUDEFROMCAPTURE`), `EnumDisplayMonitors`, `EnumWindows`, `SetWinEventHook` + `TrackedHwndFilter`, đọc theme/accent Registry, đo độ trễ `EVENT_OBJECT_NAMECHANGE -> block gate < 16 ms` |
+| `capture-wgc` | `cargo test -p capture-wgc --features win-integration` | **ĐẠT** (`6 passed, 0 failed`: 5 unit + 1 integration) | `0.81s` | `wgc_captures_synthetic_window_with_gate_and_stops_cleanly` — capture Win32 HWND mẫu qua `Direct3D11CaptureFramePool`, truyền `WindowId` qua `LPARAM`, clamp `ContentSize`, và đóng sạch |
+| `render-d3d11` | `cargo test -p render-d3d11 --features win-integration` | **ĐẠT** (`11 passed, 0 failed`: 6 unit + 5 integration) | `1.37s` | `HdmiSink` borderless, `TeamsStageSink` clamp `1080p`, `set_client_size` đổi độ phân giải trực tiếp & `Tuck Behind`, `Compositor` vẽ Curtain + `set_curtain_overlay_rgba`/Single/Split/Freeze, `pip_downsampler` BGRA->RGBA |
+| `ui-hud` | `cargo test -p ui-hud --features win-integration` | **ĐẠT** (`37 passed, 0 failed, 1 ignored`: 33 unit + 4 integration) | `3.92s` | Xác nhận `DwmGetWindowAttribute` (bo góc `DWMWCP_ROUND`, `DWMSBT_TABBEDWINDOW`/`DWMSBT_MAINWINDOW`, `DWMSBT_TRANSIENTWINDOW` cho popup & menu), `WDA_EXCLUDEFROMCAPTURE`, bỏ `WS_SYSMENU`, `GlobalHotKeyManager`, dọn hộp thoại khi mở Quick Switcher, vẽ `WM_PAINT` thật |
 
 > **Lưu ý trung thực về D3D11 Debug Layer:** Trong `render-d3d11`, các hàm kiểm tra `ID3D11InfoQueue` (`assert_no_d3d11_debug_warnings`) tự trả về sớm khi thiết bị D3D11 không bật cờ `D3D11_CREATE_DEVICE_DEBUG`. Do `d3d11sdklayers.dll` chưa cài trên máy kiểm thử, lớp kiểm tra rò rỉ COM/D3D11 ở mức SDK Debug Layer chưa chạy thực tế.
 
@@ -48,7 +48,7 @@ Chi tiết `cargo test --workspace` theo từng crate:
   $env:SHARESTAGE_UI_DUMP = "d:\Code\ShareScreen\docs\kiem-thu\png-dump"
   cargo test -p ui-hud --test dump_png dump_png -- --ignored
   ```
-- **Kết quả:** `1 passed, 0 failed` (`38.92s`), xuất đủ **36 tệp PNG** (`9` màn hình/trạng thái × `2` bộ màu `dark`/`light` × `2` mức DPI `1x`/`2x`) trong thư mục `docs/kiem-thu/png-dump/` (đã nằm trong `.gitignore`).
+- **Kết quả:** `1 passed, 0 failed` (`55.66s`), xuất đủ **36 tệp PNG** (`9` màn hình/trạng thái × `2` bộ màu `dark`/`light` × `2` mức DPI `1x`/`2x`) trong thư mục `docs/kiem-thu/png-dump/` (đã nằm trong `.gitignore`).
 - **Danh sách 36 ảnh đã xuất:** `present`, `privacy`, `hotkeys`, `display`, `settings`, `dialog_unlock`, `pill`, `pip`, `switcher` (mỗi loại gồm `-dark-1x`, `-dark-2x`, `-light-1x`, `-light-2x`).
 
 ### Nhận xét kiểm tra trực quan (đã mở xem trực tiếp 15 ảnh PNG đại diện)
@@ -75,8 +75,8 @@ Kết quả quan sát:
 
 ## 4. Kiểm tra tệp phát hành (`target\release\sharestage.exe`)
 
-- **Lệnh biên dịch:** `cargo build --release -p app` (`0.69s`, cấu hình sẵn từ build release)
-- **Kích thước thực tế:** **`3,375,616` bytes (`3.22 MB`)** — đạt ngưỡng **`< 8 MB`**
+- **Lệnh biên dịch:** `cargo build --release -p app` (`29.19s`, cấu hình LTO `thin`, `codegen-units = 1`)
+- **Kích thước thực tế:** **`3,401,216` bytes (`3.24 MB`)** — đạt ngưỡng **`< 8 MB`**
 - **Kiểm tra PE Header & Manifest nhúng:**
   - Kiến trúc PE: `0x20B` (`PE32+` / `x86_64`)
   - Subsystem: **`2` (`IMAGE_SUBSYSTEM_WINDOWS_GUI`)** — không mở cửa sổ console đen

@@ -87,6 +87,7 @@ pub enum StageEvent {
         hwnd: WindowId,
         rule_id: RuleId,
     },
+    PrivacyRulesUpdated,
 }
 
 /// Side effects emitted by `StageMachine::handle` for the platform runtime to execute.
@@ -147,6 +148,11 @@ impl StageMachine {
         &self.grants
     }
 
+    /// Clears all temporary per-`(hwnd, rule_id)` grants (e.g. when privacy rules change).
+    pub fn clear_grants(&mut self) {
+        self.grants.clear();
+    }
+
     /// Returns HWNDs of slots that are currently live and non-frozen in `StageState::Live`.
     pub fn active_live_hwnds(&self) -> Vec<WindowId> {
         let StageState::Live(layout) = &self.state else {
@@ -202,6 +208,7 @@ impl StageMachine {
                 self.insert_grant(TemporaryGrant { hwnd, rule_id });
                 Vec::new()
             }
+            StageEvent::PrivacyRulesUpdated => self.handle_privacy_rules_updated(engine),
         }
     }
 
@@ -586,7 +593,28 @@ impl StageMachine {
                     }
                 }
             }
-            _ => Vec::new(),
+            _ => {
+                if !matches!(self.state, StageState::Live(_)) {
+                    if let Some(layout) = state_layout_mut(&mut self.state) {
+                        match layout {
+                            LiveLayout::Single(s) => {
+                                if s.hwnd == hwnd && s.feed == SlotFeed::SoftFrozen {
+                                    s.feed = SlotFeed::Live;
+                                }
+                            }
+                            LiveLayout::Split { a, b, .. } => {
+                                if a.hwnd == hwnd && a.feed == SlotFeed::SoftFrozen {
+                                    a.feed = SlotFeed::Live;
+                                }
+                                if b.hwnd == hwnd && b.feed == SlotFeed::SoftFrozen {
+                                    b.feed = SlotFeed::Live;
+                                }
+                            }
+                        }
+                    }
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -651,11 +679,13 @@ impl StageMachine {
                         self.state = StageState::Curtain { previous: None };
                         effects
                     }
-                    CloseOutcome::Degraded { remaining, .. } => {
+                    CloseOutcome::Degraded { mut remaining, .. } => {
                         effects.push(StageEffect::RenderNow);
+                        let was_soft = remaining.feed == SlotFeed::SoftFrozen;
+                        remaining.feed = SlotFeed::Live;
                         self.state = StageState::Frozen {
                             previous: LiveLayout::Single(remaining),
-                            soft_minimize,
+                            soft_minimize: soft_minimize || was_soft,
                         };
                         effects
                     }
@@ -859,11 +889,80 @@ impl StageMachine {
             return vec![StageEffect::RenderNow];
         }
 
+        if let LiveLayout::Single(mut s) = layout {
+            if s.feed == SlotFeed::SoftFrozen {
+                s.feed = SlotFeed::Live;
+                self.state = StageState::Frozen {
+                    previous: LiveLayout::Single(s),
+                    soft_minimize: true,
+                };
+                return vec![
+                    StageEffect::SetGate {
+                        slot: SlotId::A,
+                        accepting: false,
+                    },
+                    StageEffect::RenderNow,
+                ];
+            }
+            let single = LiveLayout::Single(s);
+            let mut effects = Vec::new();
+            open_live_gates(&single, &mut effects);
+            effects.push(StageEffect::RenderNow);
+            self.state = StageState::Live(single);
+            return effects;
+        }
+
         let mut effects = Vec::new();
         open_live_gates(&layout, &mut effects);
         effects.push(StageEffect::RenderNow);
         self.state = StageState::Live(layout);
         effects
+    }
+
+    fn handle_privacy_rules_updated(&mut self, engine: &PrivacyRuleEngine) -> Vec<StageEffect> {
+        self.grants.clear();
+        let prev = std::mem::replace(&mut self.state, StageState::Standby);
+        match prev {
+            StageState::Live(layout) => {
+                if let Some((slot, _, rule_id, label)) = self.evaluate_layout(&layout, engine) {
+                    let mut effects = Vec::new();
+                    close_all_gates(&layout, &mut effects);
+                    effects.push(StageEffect::RenderNow);
+                    self.state = StageState::AutoShielded {
+                        previous: layout,
+                        slot,
+                        rule_id,
+                        rule_label: label,
+                    };
+                    effects
+                } else {
+                    self.state = StageState::Live(layout);
+                    Vec::new()
+                }
+            }
+            StageState::AutoShielded { previous, .. } => {
+                if let Some((slot, _, rule_id, label)) = self.evaluate_layout(&previous, engine) {
+                    self.state = StageState::AutoShielded {
+                        previous,
+                        slot,
+                        rule_id,
+                        rule_label: label,
+                    };
+                    Vec::new()
+                } else {
+                    // Triggering rule was removed; stay fail-closed behind Curtain so a stale RuleId
+                    // cannot grant an unrelated rule.
+                    self.state = StageState::Curtain {
+                        previous: Some(previous),
+                    };
+                    vec![StageEffect::ClearFreezeTextures, StageEffect::RenderNow]
+                }
+            }
+            other => {
+                self.state = other;
+                Vec::new()
+            }
+        }
     }
 
     fn evaluate_layout(
@@ -1888,5 +1987,216 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn closing_slot_a_in_curtain_or_auto_shielded_while_slot_b_soft_frozen_never_produces_live_soft_frozen(
+    ) {
+        let engine = test_engine();
+
+        // 1. Curtain: Split(A, B: SoftFrozen) -> WindowClosed(A) -> ToggleCurtain enters Frozen(Single(Live), soft_minimize: true)
+        let mut m_curtain = StageMachine::new();
+        m_curtain.handle(
+            StageEvent::SelectPrimary {
+                hwnd: WindowId(1),
+                process_name: "powerpnt.exe".to_string(),
+                title: "Slides.pptx".to_string(),
+            },
+            &engine,
+        );
+        m_curtain.handle(
+            StageEvent::SelectSecondary {
+                hwnd: WindowId(2),
+                process_name: "notepad.exe".to_string(),
+                title: "Notes.txt".to_string(),
+            },
+            &engine,
+        );
+        m_curtain.handle(StageEvent::WindowMinimized(WindowId(2)), &engine);
+        m_curtain.handle(StageEvent::ToggleCurtain, &engine);
+        m_curtain.handle(StageEvent::WindowClosed(WindowId(1)), &engine);
+        assert!(matches!(
+            m_curtain.state(),
+            StageState::Curtain {
+                previous: Some(LiveLayout::Single(SlotState {
+                    hwnd: WindowId(2),
+                    ..
+                }))
+            }
+        ));
+
+        let uncurtain = m_curtain.handle(StageEvent::ToggleCurtain, &engine);
+        assert!(!uncurtain.contains(&StageEffect::SetGate {
+            slot: SlotId::A,
+            accepting: true,
+        }));
+        assert!(matches!(
+            m_curtain.state(),
+            StageState::Frozen {
+                previous: LiveLayout::Single(SlotState {
+                    hwnd: WindowId(2),
+                    feed: SlotFeed::Live,
+                    ..
+                }),
+                soft_minimize: true,
+            }
+        ));
+
+        // 2. AutoShielded: Split(A, B: SoftFrozen) -> TitleChanged(A="Gmail") -> WindowClosed(A) -> Curtain -> ToggleCurtain
+        let mut m_shield = StageMachine::new();
+        m_shield.handle(
+            StageEvent::SelectPrimary {
+                hwnd: WindowId(10),
+                process_name: "chrome.exe".to_string(),
+                title: "Safe Docs".to_string(),
+            },
+            &engine,
+        );
+        m_shield.handle(
+            StageEvent::SelectSecondary {
+                hwnd: WindowId(20),
+                process_name: "code.exe".to_string(),
+                title: "lib.rs".to_string(),
+            },
+            &engine,
+        );
+        m_shield.handle(StageEvent::WindowMinimized(WindowId(20)), &engine);
+        m_shield.handle(
+            StageEvent::TitleChanged {
+                hwnd: WindowId(10),
+                new_title: "Inbox - Gmail".to_string(),
+            },
+            &engine,
+        );
+        assert!(matches!(m_shield.state(), StageState::AutoShielded { .. }));
+
+        m_shield.handle(StageEvent::WindowClosed(WindowId(10)), &engine);
+        assert!(matches!(
+            m_shield.state(),
+            StageState::Curtain {
+                previous: Some(LiveLayout::Single(SlotState {
+                    hwnd: WindowId(20),
+                    ..
+                }))
+            }
+        ));
+
+        let uncurtain_shield = m_shield.handle(StageEvent::ToggleCurtain, &engine);
+        assert!(!uncurtain_shield.contains(&StageEffect::SetGate {
+            slot: SlotId::A,
+            accepting: true,
+        }));
+        assert!(matches!(
+            m_shield.state(),
+            StageState::Frozen {
+                previous: LiveLayout::Single(SlotState {
+                    hwnd: WindowId(20),
+                    feed: SlotFeed::Live,
+                    ..
+                }),
+                soft_minimize: true,
+            }
+        ));
+
+        // Restoring Slot B wakes cleanly to Live(Single(Live))
+        let restore = m_shield.handle(StageEvent::WindowRestored(WindowId(20)), &engine);
+        assert!(restore.contains(&StageEffect::SetGate {
+            slot: SlotId::A,
+            accepting: true,
+        }));
+        assert!(matches!(
+            m_shield.state(),
+            StageState::Live(LiveLayout::Single(SlotState {
+                hwnd: WindowId(20),
+                feed: SlotFeed::Live,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn privacy_rule_update_clears_grants_so_removing_rule_zero_never_transfers_grant() {
+        let mut cfg = PrivacyConfig {
+            blocked_processes: Vec::new(),
+            blocked_title_keywords: vec!["Gmail".to_string(), "Messenger".to_string()],
+            blocked_title_regexes: Vec::new(),
+            ..PrivacyConfig::default()
+        };
+        let (engine_v1, warnings) = PrivacyRuleEngine::from_config(&cfg);
+        assert!(warnings.is_empty());
+
+        let mut machine = StageMachine::new();
+        let gmail_rule = match engine_v1.evaluate("chrome.exe", "Inbox - Gmail", &[], WindowId(1)) {
+            PrivacyDecision::Blocked { rule_id, .. } => rule_id,
+            PrivacyDecision::Allowed => panic!("expected Gmail rule 0"),
+        };
+        assert_eq!(gmail_rule, RuleId::TitleKeyword(0));
+
+        machine.handle(
+            StageEvent::GrantTemporaryUnlock {
+                hwnd: WindowId(1),
+                rule_id: gmail_rule,
+            },
+            &engine_v1,
+        );
+        machine.handle(
+            StageEvent::SelectPrimary {
+                hwnd: WindowId(1),
+                process_name: "chrome.exe".to_string(),
+                title: "Inbox - Gmail".to_string(),
+            },
+            &engine_v1,
+        );
+        assert!(matches!(machine.state(), StageState::Live(_)));
+        assert_eq!(machine.grants().len(), 1);
+
+        // Remove rule 0 ("Gmail") so "Messenger" shifts into index 0.
+        cfg.blocked_title_keywords.remove(0);
+        let (engine_v2, _) = PrivacyRuleEngine::from_config(&cfg);
+        let update_effects = machine.handle(StageEvent::PrivacyRulesUpdated, &engine_v2);
+        assert!(update_effects.is_empty());
+        assert!(machine.grants().is_empty());
+
+        // Switching to "Messenger" MUST shield immediately instead of reusing old index-0 grant!
+        let shield_effects = machine.handle(
+            StageEvent::TitleChanged {
+                hwnd: WindowId(1),
+                new_title: "Messenger Chat".to_string(),
+            },
+            &engine_v2,
+        );
+        assert!(shield_effects.contains(&StageEffect::SetGate {
+            slot: SlotId::A,
+            accepting: false,
+        }));
+        assert!(matches!(
+            machine.state(),
+            StageState::AutoShielded {
+                rule_id: RuleId::TitleKeyword(0),
+                ref rule_label,
+                ..
+            } if rule_label == "Messenger"
+        ));
+
+        // Adding a matching rule while already Live immediately shields the window.
+        let mut cfg_v3 = cfg.clone();
+        cfg_v3.blocked_title_keywords.push("Secret".to_string());
+        let (engine_v3, _) = PrivacyRuleEngine::from_config(&cfg_v3);
+        let mut m2 = StageMachine::new();
+        m2.handle(
+            StageEvent::SelectPrimary {
+                hwnd: WindowId(2),
+                process_name: "notepad.exe".to_string(),
+                title: "Secret Plan".to_string(),
+            },
+            &engine_v2,
+        );
+        assert!(matches!(m2.state(), StageState::Live(_)));
+        let immediate_shield = m2.handle(StageEvent::PrivacyRulesUpdated, &engine_v3);
+        assert!(immediate_shield.contains(&StageEffect::SetGate {
+            slot: SlotId::A,
+            accepting: false,
+        }));
+        assert!(matches!(m2.state(), StageState::AutoShielded { .. }));
     }
 }

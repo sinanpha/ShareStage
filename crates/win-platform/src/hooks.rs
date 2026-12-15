@@ -1,6 +1,7 @@
 use crate::windows_enum::hwnd_to_window_id;
 use core_domain::WindowId;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -17,10 +18,41 @@ const HOOK_RANGES: [(u32, u32); 4] = [
     (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
 ];
 
+/// Lock-free filter for the up-to-2 tracked stage HWNDs checked inside `win_event_proc`.
+#[derive(Debug, Clone, Default)]
+pub struct TrackedHwndFilter {
+    slots: Arc<[AtomicU64; 2]>,
+}
+
+impl TrackedHwndFilter {
+    /// Creates an empty filter matching no windows until `set_slots` is called.
+    pub fn new() -> Self {
+        Self {
+            slots: Arc::new([AtomicU64::new(0), AtomicU64::new(0)]),
+        }
+    }
+
+    /// Updates the tracked primary (`a`) and secondary (`b`) stage window handles atomically per slot.
+    pub fn set_slots(&self, a: Option<WindowId>, b: Option<WindowId>) {
+        self.slots[0].store(a.map_or(0, |id| id.0), Ordering::Release);
+        self.slots[1].store(b.map_or(0, |id| id.0), Ordering::Release);
+    }
+
+    /// Returns `true` when `hwnd` is non-zero and matches either tracked slot.
+    pub fn contains(&self, hwnd: u64) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        self.slots[0].load(Ordering::Acquire) == hwnd
+            || self.slots[1].load(Ordering::Acquire) == hwnd
+    }
+}
+
 struct HookSlot {
     tx: crossbeam_channel::Sender<WinHookEvent>,
     notify_hwnd: isize,
     hook_msg: u32,
+    filter: Option<TrackedHwndFilter>,
 }
 
 static HOOK_SLOTS: Mutex<Vec<(usize, Arc<HookSlot>)>> = Mutex::new(Vec::new());
@@ -53,6 +85,24 @@ impl WinEventHooks {
             notify_hwnd,
             hook_msg,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            None,
+        )
+    }
+
+    /// Installs out-of-context `WinEvent` hooks pre-filtering window lifecycle/title events
+    /// against `filter` inside `win_event_proc` before queuing to `tx`.
+    pub fn install_filtered(
+        tx: crossbeam_channel::Sender<WinHookEvent>,
+        notify_hwnd: isize,
+        hook_msg: u32,
+        filter: TrackedHwndFilter,
+    ) -> windows::core::Result<Self> {
+        Self::install_with_flags(
+            tx,
+            notify_hwnd,
+            hook_msg,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            Some(filter),
         )
     }
 
@@ -61,11 +111,13 @@ impl WinEventHooks {
         notify_hwnd: isize,
         hook_msg: u32,
         flags: u32,
+        filter: Option<TrackedHwndFilter>,
     ) -> windows::core::Result<Self> {
         let slot = Arc::new(HookSlot {
             tx,
             notify_hwnd,
             hook_msg,
+            filter,
         });
         let mut guard = Self {
             hooks: Vec::with_capacity(HOOK_RANGES.len()),
@@ -136,6 +188,19 @@ fn map_win_event(event: u32, hwnd: HWND, id_object: i32, id_child: i32) -> Optio
     }
 }
 
+fn should_forward_hook_event(filter: Option<&TrackedHwndFilter>, ev: WinHookEvent) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    match ev {
+        WinHookEvent::ForegroundChanged(_) => true,
+        WinHookEvent::NameChanged(id)
+        | WinHookEvent::MinimizeStart(id)
+        | WinHookEvent::MinimizeEnd(id)
+        | WinHookEvent::Destroyed(id) => filter.contains(id.0),
+    }
+}
+
 unsafe extern "system" fn win_event_proc(
     hwineventhook: HWINEVENTHOOK,
     event: u32,
@@ -160,6 +225,10 @@ unsafe extern "system" fn win_event_proc(
     let Some(slot) = slot else {
         return;
     };
+
+    if !should_forward_hook_event(slot.filter.as_ref(), hook_event) {
+        return;
+    }
 
     if slot.tx.try_send(hook_event).is_ok() && slot.notify_hwnd != 0 {
         let target = HWND(slot.notify_hwnd as *mut c_void);
@@ -348,6 +417,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tracked_hwnd_filter_drops_untracked_lifecycle_events_but_keeps_foreground() {
+        let filter = TrackedHwndFilter::new();
+        assert!(!filter.contains(0));
+        assert!(!filter.contains(101));
+
+        filter.set_slots(Some(WindowId(101)), Some(WindowId(202)));
+        assert!(filter.contains(101));
+        assert!(filter.contains(202));
+        assert!(!filter.contains(999));
+
+        assert!(should_forward_hook_event(
+            Some(&filter),
+            WinHookEvent::NameChanged(WindowId(101))
+        ));
+        assert!(should_forward_hook_event(
+            Some(&filter),
+            WinHookEvent::Destroyed(WindowId(202))
+        ));
+        assert!(!should_forward_hook_event(
+            Some(&filter),
+            WinHookEvent::NameChanged(WindowId(999))
+        ));
+        assert!(!should_forward_hook_event(
+            Some(&filter),
+            WinHookEvent::MinimizeStart(WindowId(999))
+        ));
+        assert!(!should_forward_hook_event(
+            Some(&filter),
+            WinHookEvent::MinimizeEnd(WindowId(999))
+        ));
+        assert!(!should_forward_hook_event(
+            Some(&filter),
+            WinHookEvent::Destroyed(WindowId(999))
+        ));
+        assert!(should_forward_hook_event(
+            Some(&filter),
+            WinHookEvent::ForegroundChanged(WindowId(999))
+        ));
+
+        filter.set_slots(Some(WindowId(202)), None);
+        assert!(!filter.contains(101));
+        assert!(filter.contains(202));
+        assert!(should_forward_hook_event(
+            None,
+            WinHookEvent::NameChanged(WindowId(999))
+        ));
+    }
+
     #[cfg(feature = "win-integration")]
     #[test]
     fn install_unhooks_cleanly_on_drop_and_try_send_never_blocks() {
@@ -375,6 +493,7 @@ mod tests {
             win.hwnd().0 as isize,
             WM_NOTIFY,
             WINEVENT_OUTOFCONTEXT,
+            None,
         )
         .expect("WinEventHooks::install_with_flags should succeed");
 

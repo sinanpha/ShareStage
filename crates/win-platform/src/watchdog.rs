@@ -234,6 +234,7 @@ mod tests {
             win.hwnd().0 as isize,
             WM_HOOK_NOTIFY,
             WINEVENT_OUTOFCONTEXT,
+            None,
         )
         .expect("WinEventHooks install should succeed");
 

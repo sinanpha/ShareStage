@@ -18,12 +18,12 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW,
-    IsIconic, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, HWND_BOTTOM, HWND_TOP, MINMAXINFO,
-    SC_MINIMIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    GetWindowRect, IsIconic, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, HWND_BOTTOM, HWND_TOP,
+    MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 const TEAMS_CLASS_NAME: &str = "ShareStageTeamsStageSink";
@@ -157,6 +157,52 @@ impl TeamsStageSink {
         }
     }
 
+    /// Resizes the window and DXGI swapchain to `(req_w, req_h)` clamped cleanly inside its monitor work area.
+    pub fn set_client_size(
+        &mut self,
+        ctx: &D3d11Context,
+        req_w: u32,
+        req_h: u32,
+    ) -> Result<(), RenderError> {
+        let (work_rect, mon) = window_work_area(self.hwnd);
+        let work_w = (work_rect.right - work_rect.left).max(1) as u32;
+        let work_h = (work_rect.bottom - work_rect.top).max(1) as u32;
+        let (chrome_w, chrome_h) = estimate_overlapped_chrome(mon);
+
+        let (client_w, client_h) =
+            clamp_stage_client_size(req_w, req_h, work_w, work_h, chrome_w, chrome_h);
+        let win_w = client_w.saturating_add(chrome_w);
+        let win_h = client_h.saturating_add(chrome_h);
+
+        let mut cur_rc = RECT::default();
+        let (win_x, win_y) = if unsafe { GetWindowRect(self.hwnd, &mut cur_rc) }.is_ok() {
+            let max_x = (work_rect.right - win_w as i32).max(work_rect.left);
+            let max_y = (work_rect.bottom - win_h as i32).max(work_rect.top);
+            (
+                cur_rc.left.clamp(work_rect.left, max_x),
+                cur_rc.top.clamp(work_rect.top, max_y),
+            )
+        } else {
+            (
+                work_rect.left + ((work_w as i32 - win_w as i32).max(0) / 2),
+                work_rect.top + ((work_h as i32 - win_h as i32).max(0) / 2),
+            )
+        };
+
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                win_x,
+                win_y,
+                win_w as i32,
+                win_h as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        self.resize_if_needed(ctx)
+    }
+
     /// Resizes the DXGI swapchain buffers if the window's client area changed.
     ///
     /// Drops all outstanding backbuffer RTV references before calling `ResizeBuffers`, then recreates the RTV.
@@ -210,6 +256,18 @@ fn tuck_behind_hwnd(hwnd: HWND) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
+}
+
+fn window_work_area(hwnd: HWND) -> (RECT, HMONITOR) {
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
+        return (mi.rcWork, hmon);
+    }
+    primary_work_area()
 }
 
 fn primary_work_area() -> (RECT, HMONITOR) {
@@ -522,6 +580,12 @@ mod tests {
         );
         sink.present(&ctx, &comp, &plan, true)
             .expect("immediate present after resize should succeed");
+
+        sink.set_client_size(&ctx, 960, 540)
+            .expect("set_client_size should succeed");
+        let (sw, sh) = sink.swapchain_size();
+        assert!(sw > 0 && sh > 0);
+        assert!(((sw as f32 / sh as f32) - (16.0 / 9.0)).abs() < 0.02);
 
         // Sending WM_CLOSE must post CLOSE_REQ_MSG to notify_hwnd without destroying the window
         unsafe {

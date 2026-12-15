@@ -1970,7 +1970,10 @@ fn paint_tab_display(
     );
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
-    let style_desc = if model.config.stage.curtain_style == "solid_black" {
+    let style_desc = if matches!(
+        model.config.stage.curtain_style.as_str(),
+        "pure_black" | "solid_black"
+    ) {
         strings::DISPLAY_CURTAIN_BLACK
     } else {
         strings::DISPLAY_CURTAIN_SLATE
@@ -2850,6 +2853,7 @@ mod tests {
                     rule_id: RuleId::Process(0),
                     app_name: "Zalo".to_string(),
                     rule_label: "zalo.exe".to_string(),
+                    resume_shield: false,
                 },
                 DialogState::CloseTeamsConfirm,
             ] {
@@ -2914,6 +2918,7 @@ mod tests {
                 rule_id: RuleId::Process(0),
                 app_name: "Zalo".to_string(),
                 rule_label: "zalo.exe".to_string(),
+                resume_shield: false,
             };
             let (sw_dw, sw_dh, sw_drects) = compute_switcher_layout(&m_sw, 1.0);
             let mut sw_dpm = Pixmap::new(sw_dw as u32, sw_dh as u32).unwrap();

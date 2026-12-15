@@ -126,6 +126,11 @@ impl PipDownsampler {
         })
     }
 
+    /// Resets ping-pong staging priming flags so subsequent reads never surface stale frames.
+    pub fn reset_priming(&mut self) {
+        self.primed = [false, false];
+    }
+
     /// Renders `plan` into the `240x135` PiP target when due and returns RGBA bytes if the prior staging buffer is ready.
     pub fn render_and_try_read_rgba(
         &mut self,
@@ -137,7 +142,7 @@ impl PipDownsampler {
     ) -> Option<Vec<u8>> {
         if !pip_visible {
             // Drop stale ping-pong flags so re-showing PiP never surfaces a pre-curtain frame.
-            self.primed = [false, false];
+            self.reset_priming();
             return None;
         }
         if !self.rate_limiter.should_sample(true, now) {

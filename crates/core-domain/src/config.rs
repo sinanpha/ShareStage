@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A user-defined regular expression rule with a display label for privacy blocking.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +197,12 @@ pub fn load_config_or_default(path: &Path) -> (AppConfig, Option<String>) {
     };
 
     match toml::from_str::<AppConfig>(&contents) {
-        Ok(cfg) => (cfg, None),
+        Ok(mut cfg) => {
+            if cfg.stage.curtain_style == "solid_black" {
+                cfg.stage.curtain_style = "pure_black".to_string();
+            }
+            (cfg, None)
+        }
         Err(err) => (
             AppConfig::default(),
             Some(format!("failed to parse config {}: {err}", path.display())),
@@ -202,7 +210,7 @@ pub fn load_config_or_default(path: &Path) -> (AppConfig, Option<String>) {
     }
 }
 
-/// Serializes `cfg` to pretty TOML and atomically writes it to `path` via `<path>.tmp`.
+/// Serializes `cfg` to pretty TOML and atomically writes it to `path` via a unique sibling `.tmp` file.
 pub fn save_config_atomic(path: &Path, cfg: &AppConfig) -> Result<(), ConfigError> {
     use std::io::Write;
 
@@ -229,8 +237,9 @@ pub fn save_config_atomic(path: &Path, cfg: &AppConfig) -> Result<(), ConfigErro
 
     let serialized = toml::to_string_pretty(cfg)?;
 
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
+    tmp_os.push(format!(".{}.{}.tmp", std::process::id(), seq));
     let tmp_path = PathBuf::from(tmp_os);
 
     {
@@ -332,9 +341,25 @@ mod tests {
         assert!(loaded_warn.is_none());
         assert_eq!(loaded, custom);
 
-        let mut tmp_os = cfg_path.as_os_str().to_os_string();
-        tmp_os.push(".tmp");
-        assert!(!PathBuf::from(tmp_os).exists());
+        let parent = cfg_path.parent().expect("parent");
+        let leftovers: Vec<_> = std::fs::read_dir(parent)
+            .expect("read config dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn solid_black_curtain_style_normalizes_to_pure_black_on_load() {
+        let dir = TempDirGuard::new("curtain_alias");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(&cfg_path, "[stage]\ncurtain_style = \"solid_black\"\n")
+            .expect("write legacy curtain_style");
+
+        let (cfg, warn) = load_config_or_default(&cfg_path);
+        assert!(warn.is_none());
+        assert_eq!(cfg.stage.curtain_style, "pure_black");
     }
 
     #[test]

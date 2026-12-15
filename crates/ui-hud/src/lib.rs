@@ -18,8 +18,8 @@ pub use gfx::{
 };
 pub use hotkeys::{parse_hotkey_chord, HotkeyAction, HotkeyConflict, HotkeyManager};
 pub use layout::{
-    compute_control_center_layout, compute_pill_layout, compute_pip_layout,
-    compute_switcher_layout, hit_test, nav_logical_width, LayoutRect,
+    compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
+    compute_pip_layout, compute_switcher_layout, hit_test, nav_logical_width, LayoutRect,
 };
 pub use menu::{clamp_popup_origin, AcrylicMenu, MenuAction, MenuItem};
 pub use model::{

@@ -104,6 +104,14 @@ impl PrivacyRuleEngine {
         }
 
         for (index, rule) in cfg.blocked_title_regexes.iter().enumerate() {
+            if rule.pattern.trim().is_empty() {
+                warnings.push(RuleCompileWarning {
+                    index,
+                    label: rule.label.clone(),
+                    error: "empty regex pattern skipped".to_string(),
+                });
+                continue;
+            }
             match Regex::new(&rule.pattern) {
                 Ok(regex) => title_rules.push(CompiledTitleRule {
                     rule_id: RuleId::TitleRegex(index),
@@ -306,6 +314,44 @@ mod tests {
                 rule_id: RuleId::TitleKeyword(_),
                 ref label,
             } if label == "OTP"
+        ));
+    }
+
+    #[test]
+    fn blank_title_regex_pattern_is_skipped_with_warning() {
+        let mut cfg = PrivacyConfig::default();
+        cfg.blocked_title_regexes.push(NamedRegexRule {
+            label: "Empty".to_string(),
+            pattern: String::new(),
+        });
+        cfg.blocked_title_regexes.push(NamedRegexRule {
+            label: "Whitespace".to_string(),
+            pattern: "   \t  ".to_string(),
+        });
+        cfg.blocked_title_regexes.push(NamedRegexRule {
+            label: "Internal".to_string(),
+            pattern: r"(?i)\binternal\b".to_string(),
+        });
+
+        let (engine, warnings) = PrivacyRuleEngine::from_config(&cfg);
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[0].index, 0);
+        assert_eq!(warnings[0].label, "Empty");
+        assert_eq!(warnings[1].index, 1);
+        assert_eq!(warnings[1].label, "Whitespace");
+
+        // Benign titles must NOT be blocked by skipped empty patterns.
+        assert_eq!(
+            engine.evaluate("powerpnt.exe", "Q4 Roadmap.pptx", &[], WindowId(10)),
+            PrivacyDecision::Allowed
+        );
+        // Valid regex at index 2 still compiles with its exact index.
+        assert!(matches!(
+            engine.evaluate("notepad.exe", "Internal Notes", &[], WindowId(11)),
+            PrivacyDecision::Blocked {
+                rule_id: RuleId::TitleRegex(2),
+                ref label,
+            } if label == "Internal"
         ));
     }
 }

@@ -3,7 +3,7 @@ use std::mem::size_of;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
@@ -38,7 +38,7 @@ unsafe extern "system" fn enum_monitor_proc(
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
 
-    if GetMonitorInfoW(hmonitor, &raw mut info.monitorInfo).as_bool() {
+    if GetMonitorInfoW(hmonitor, (&raw mut info).cast::<MONITORINFO>()).as_bool() {
         let rc = info.monitorInfo.rcMonitor;
         let width = (rc.right as i64 - rc.left as i64).max(0) as u32;
         let height = (rc.bottom as i64 - rc.top as i64).max(0) as u32;

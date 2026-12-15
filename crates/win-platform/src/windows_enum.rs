@@ -249,7 +249,9 @@ pub fn restore_window(id: WindowId) {
     };
     unsafe {
         if IsWindow(Some(hwnd)).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
             let _ = SetForegroundWindow(hwnd);
         }
     }

@@ -1,0 +1,2251 @@
+use crate::logging::log_pii_safe_window;
+use crate::panic_hook::{register_sink_hwnd, unregister_sink_hwnd};
+use crate::worker::{
+    is_autostart_enabled, BackgroundWorker, EnumeratedWindow, WorkerCommand, WorkerResult,
+};
+use capture_wgc::{CapturedFrame, WgcCaptureManager, WgcError};
+use core_domain::{
+    load_config_or_default, save_config_atomic, AppConfig, LiveLayout, MonitorInfo,
+    PiiSafeWindowLog, PrivacyDecision, PrivacyRuleEngine, SlotFeed, SlotId, SlotState, StageEffect,
+    StageEvent, StageMachine, StageState, WindowId,
+};
+use crossbeam_channel::Receiver;
+use parking_lot::Mutex;
+use render_d3d11::{
+    CurtainStyle, D3d11Context, HdmiSink, PipDownsampler, RenderError, RenderMode, RenderPlan,
+    StageCompositor, TeamsStageSink,
+};
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use ui_hud::{
+    strings, DialogState, HotkeyAction, HotkeyConflict, HotkeyManager, HudWindowSet, MenuAction,
+    MenuItem, PickerWindowEntry, Theme, TrayController, UiCommand, UiEvent, UiModel, WM_APP_TRAY,
+};
+use win_platform::{
+    apply_exclude_from_capture, enumerate_monitors, get_window_title, pick_hdmi_monitor,
+    SmartCursorGuard, TitleWatchdog, WatchedWindow, WinEventHooks, WinHookEvent,
+};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    GetWindowLongPtrW, IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, TranslateMessage,
+    CREATESTRUCTW, GWLP_USERDATA, HWND_NOTOPMOST, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_SHOWNORMAL, WM_APP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY,
+    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+};
+
+pub const WM_APP_FRAME_READY: u32 = WM_APP + 20;
+pub const WM_APP_ITEM_CLOSED: u32 = WM_APP + 21;
+pub const WM_APP_WIN_HOOK: u32 = WM_APP + 22;
+pub const WM_APP_TEAMS_CLOSE_REQ: u32 = WM_APP + 23;
+pub const WM_APP_WORKER_DONE: u32 = WM_APP + 24;
+const WM_APP_DISPLAY_CHANGE: u32 = WM_APP + 25;
+const WM_APP_TASKBAR_CREATED: u32 = WM_APP + 26;
+
+const CONTROLLER_CLASS: &str = "ShareStage.RuntimeController";
+const TIMER_ID: usize = 1;
+const TIMER_LIVE_MS: u32 = 33;
+const TIMER_IDLE_MS: u32 = 250;
+const TIMER_RECOVERY_MS: u32 = 100;
+
+const RECOVERY_DELAYS_MS: [u64; 5] = [100, 500, 1000, 1000, 1000];
+
+static CONTROLLER_CLASS_ONCE: OnceLock<Result<(), String>> = OnceLock::new();
+
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    #[error("controller window creation failed: {0}")]
+    ControllerWindow(String),
+    #[error("win32 UI initialization failed: {0}")]
+    UiInit(String),
+    #[error("D3D11 initialization failed: {0}")]
+    RenderInit(#[from] RenderError),
+    #[error("WGC initialization failed: {0}")]
+    CaptureInit(#[from] WgcError),
+    #[error("worker initialization failed: {0}")]
+    WorkerInit(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone)]
+struct DeviceRecoveryBackoff {
+    attempt: usize,
+}
+
+impl DeviceRecoveryBackoff {
+    fn new() -> Self {
+        Self { attempt: 0 }
+    }
+
+    fn next_delay(&mut self) -> Option<Duration> {
+        let delay = RECOVERY_DELAYS_MS.get(self.attempt).copied()?;
+        self.attempt += 1;
+        Some(Duration::from_millis(delay))
+    }
+
+    fn attempts_used(&self) -> usize {
+        self.attempt
+    }
+}
+
+struct DeviceRecoveryState {
+    backoff: DeviceRecoveryBackoff,
+    next_retry_at: Instant,
+    want_hdmi: bool,
+    want_teams: bool,
+}
+
+struct ControllerState {
+    taskbar_created_msg: u32,
+}
+
+struct ControllerWindow {
+    hwnd: HWND,
+    timer_interval_ms: u32,
+}
+
+impl ControllerWindow {
+    fn create() -> Result<Self, RuntimeError> {
+        let class_wide = to_wide_nul(CONTROLLER_CLASS);
+        let hinstance = unsafe { GetModuleHandleW(None) }
+            .map_err(|e| RuntimeError::ControllerWindow(format!("GetModuleHandleW: {e}")))?;
+
+        let reg = CONTROLLER_CLASS_ONCE.get_or_init(|| {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(controller_wndproc),
+                hInstance: hinstance.into(),
+                lpszClassName: PCWSTR(class_wide.as_ptr()),
+                ..Default::default()
+            };
+            let atom = unsafe { RegisterClassExW(&wc) };
+            if atom == 0 {
+                let err = unsafe { GetLastError() };
+                if err != ERROR_CLASS_ALREADY_EXISTS {
+                    return Err(format!("RegisterClassExW failed: {err:?}"));
+                }
+            }
+            Ok(())
+        });
+        if let Err(err) = reg {
+            return Err(RuntimeError::ControllerWindow(err.clone()));
+        }
+
+        let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        let mut pending = Some(Box::new(ControllerState {
+            taskbar_created_msg,
+        }));
+        let empty = to_wide_nul("");
+
+        // Top-level 0x0 hidden toolwindow (NOT HWND_MESSAGE) so WM_DISPLAYCHANGE and TaskbarCreated arrive.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                PCWSTR(class_wide.as_ptr()),
+                PCWSTR(empty.as_ptr()),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(hinstance.into()),
+                Some((&raw mut pending).cast::<c_void>()),
+            )
+        }
+        .map_err(|e| RuntimeError::ControllerWindow(format!("CreateWindowExW: {e}")))?;
+
+        let _ = apply_exclude_from_capture(hwnd.0 as isize);
+        unsafe {
+            let _ = SetTimer(Some(hwnd), TIMER_ID, TIMER_IDLE_MS, None);
+        }
+
+        Ok(Self {
+            hwnd,
+            timer_interval_ms: TIMER_IDLE_MS,
+        })
+    }
+
+    fn hwnd_raw(&self) -> isize {
+        self.hwnd.0 as isize
+    }
+
+    fn set_timer_interval(&mut self, interval_ms: u32) {
+        if self.timer_interval_ms != interval_ms && !self.hwnd.is_invalid() {
+            self.timer_interval_ms = interval_ms;
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_ID, interval_ms, None);
+            }
+        }
+    }
+}
+
+impl Drop for ControllerWindow {
+    fn drop(&mut self) {
+        if !self.hwnd.is_invalid() && unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_ID);
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+        self.hwnd = HWND::default();
+    }
+}
+
+unsafe extern "system" fn controller_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        if lparam.0 != 0 {
+            let cs = &*(lparam.0 as *const CREATESTRUCTW);
+            if !cs.lpCreateParams.is_null() {
+                let slot = &mut *cs.lpCreateParams.cast::<Option<Box<ControllerState>>>();
+                if let Some(boxed) = slot.take() {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
+                }
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    if msg == WM_NCDESTROY {
+        let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut ControllerState;
+        if !ptr.is_null() {
+            drop(Box::from_raw(ptr));
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const ControllerState;
+    if !state_ptr.is_null() {
+        let state = &*state_ptr;
+        if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
+            let _ = PostMessageW(Some(hwnd), WM_APP_TASKBAR_CREATED, WPARAM(0), LPARAM(0));
+            return LRESULT(0);
+        }
+    }
+
+    match msg {
+        WM_DISPLAYCHANGE => {
+            let _ = PostMessageW(Some(hwnd), WM_APP_DISPLAY_CHANGE, WPARAM(0), LPARAM(0));
+            LRESULT(0)
+        }
+        WM_ENDSESSION if wparam.0 != 0 => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+struct GpuPipeline {
+    d3d: D3d11Context,
+    compositor: StageCompositor,
+    pip: PipDownsampler,
+    wgc: WgcCaptureManager,
+    hdmi_sink: Option<HdmiSink>,
+    hdmi_monitor: Option<MonitorInfo>,
+    teams_sink: Option<TeamsStageSink>,
+    latest_frames: [Option<CapturedFrame>; 2],
+}
+
+impl GpuPipeline {
+    fn new(controller_hwnd: isize) -> Result<Self, RuntimeError> {
+        let d3d = D3d11Context::new(cfg!(debug_assertions))?;
+        let compositor = StageCompositor::new(&d3d)?;
+        let pip = PipDownsampler::new(&d3d)?;
+        let wgc = WgcCaptureManager::new(
+            d3d.device().clone(),
+            controller_hwnd,
+            WM_APP_FRAME_READY,
+            WM_APP_ITEM_CLOSED,
+        )?;
+        Ok(Self {
+            d3d,
+            compositor,
+            pip,
+            wgc,
+            hdmi_sink: None,
+            hdmi_monitor: None,
+            teams_sink: None,
+            latest_frames: [None, None],
+        })
+    }
+}
+
+/// Top-level ShareStage application runtime wiring capture, D3D11 compositor, sinks, privacy, and HUD.
+pub struct ShareStageRuntime {
+    config_path: PathBuf,
+    log_dir: PathBuf,
+    config: AppConfig,
+    last_disk_config: AppConfig,
+    hdmi_topmost: bool,
+    monitors: Vec<MonitorInfo>,
+    stage: StageMachine,
+    privacy_engine: PrivacyRuleEngine,
+    watchdog: TitleWatchdog,
+    cursor_guard: SmartCursorGuard,
+    controller: ControllerWindow,
+    hud: HudWindowSet,
+    tray: Option<TrayController>,
+    hotkeys: HotkeyManager,
+    _win_hooks: Option<WinEventHooks>,
+    win_hook_rx: Receiver<WinHookEvent>,
+    worker: BackgroundWorker,
+    gpu: Option<GpuPipeline>,
+    recovery: Option<DeviceRecoveryState>,
+    sink_hwnds: Arc<Mutex<Vec<isize>>>,
+    window_icons: HashMap<WindowId, Vec<u8>>,
+    auto_resume_safe_since: Option<Instant>,
+    last_tray_status: &'static str,
+    quit_requested: bool,
+}
+
+impl ShareStageRuntime {
+    /// Initializes all ShareStage subsystems on the Main STA thread.
+    pub fn initialize(
+        config_path: PathBuf,
+        log_dir: PathBuf,
+        sink_hwnds: Arc<Mutex<Vec<isize>>>,
+        start_minimized: bool,
+    ) -> Result<Self, RuntimeError> {
+        let (mut config, config_warn) = load_config_or_default(&config_path);
+        let last_disk_config = config.clone();
+        if let Some(ref warn) = config_warn {
+            tracing::warn!(reason = %warn, "config_load_fallback_to_defaults");
+        }
+
+        let real_autostart = is_autostart_enabled();
+        config.general.start_with_windows = real_autostart;
+
+        let (privacy_engine, rule_warnings) = PrivacyRuleEngine::from_config(&config.privacy);
+        for warn in &rule_warnings {
+            tracing::warn!(
+                rule_index = warn.index,
+                error = %warn.error,
+                "privacy_regex_compile_skipped"
+            );
+        }
+
+        let monitors = enumerate_monitors();
+        let mut model = UiModel::new(config.clone());
+        model.monitors = monitors.clone();
+        if config_warn.is_some() {
+            model.status_banner = Some("config.toml lỗi cú pháp — đang dùng mặc định".to_string());
+        } else if !rule_warnings.is_empty() {
+            model.status_banner =
+                Some("Một số regex riêng tư bị bỏ qua do lỗi cú pháp".to_string());
+        }
+
+        let controller = ControllerWindow::create()?;
+        let controller_hwnd = controller.hwnd_raw();
+
+        let mut hotkeys = HotkeyManager::new()
+            .map_err(|e| RuntimeError::UiInit(format!("HotkeyManager::new: {e}")))?;
+        let conflicts = hotkeys.register_from_config(&config.hotkeys);
+        model.hotkey_conflicts = format_hotkey_conflicts(&conflicts);
+
+        let theme = Theme::from_system();
+        let hud = HudWindowSet::create(model, theme)
+            .map_err(|e| RuntimeError::UiInit(format!("HudWindowSet::create: {e}")))?;
+
+        let tray = match TrayController::create(
+            hud.main_hwnd(),
+            strings::TRAY_TOOLTIP,
+            Default::default(),
+        ) {
+            Ok(tray) => Some(tray),
+            Err(err) => {
+                tracing::warn!(error = %err, "tray_icon_create_failed");
+                None
+            }
+        };
+
+        let (hook_tx, win_hook_rx) = crossbeam_channel::bounded::<WinHookEvent>(128);
+        let win_hooks = match WinEventHooks::install(hook_tx, controller_hwnd, WM_APP_WIN_HOOK) {
+            Ok(h) => Some(h),
+            Err(err) => {
+                tracing::warn!(error = %err, "win_event_hooks_install_failed");
+                None
+            }
+        };
+
+        let worker = BackgroundWorker::spawn(controller_hwnd, WM_APP_WORKER_DONE)?;
+        let gpu = GpuPipeline::new(controller_hwnd)?;
+
+        let mut runtime = Self {
+            config_path,
+            log_dir,
+            config,
+            last_disk_config,
+            hdmi_topmost: true,
+            monitors,
+            stage: StageMachine::new(),
+            privacy_engine,
+            watchdog: TitleWatchdog::new(),
+            cursor_guard: SmartCursorGuard::new(),
+            controller,
+            hud,
+            tray,
+            hotkeys,
+            _win_hooks: win_hooks,
+            win_hook_rx,
+            worker,
+            gpu: Some(gpu),
+            recovery: None,
+            sink_hwnds,
+            window_icons: HashMap::new(),
+            auto_resume_safe_since: None,
+            last_tray_status: strings::PRESENT_STATUS_STANDBY,
+            quit_requested: false,
+        };
+
+        if runtime.config.general.auto_attach_hdmi {
+            if let Some(hdmi_mon) = pick_hdmi_monitor(
+                &runtime.monitors,
+                &runtime.config.general.preferred_hdmi_device,
+            )
+            .cloned()
+            {
+                runtime.attach_hdmi_to_monitor(&hdmi_mon);
+            }
+        }
+
+        runtime.hud.show_pill();
+        if !start_minimized {
+            runtime.hud.show_control_center();
+        }
+        runtime.request_window_list_refresh();
+        runtime.present_active_sinks(false);
+        runtime.sync_tray_tooltip();
+
+        tracing::info!(
+            monitor_count = runtime.monitors.len(),
+            hdmi_attached = runtime.hud.model().hdmi_enabled,
+            start_minimized,
+            "sharestage_runtime_initialized"
+        );
+
+        Ok(runtime)
+    }
+
+    /// Runs the main Win32 STA message pump until exit.
+    pub fn run(&mut self) {
+        let mut msg = MSG::default();
+        loop {
+            let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+            if ret.0 <= 0 {
+                break;
+            }
+
+            if msg.message == WM_APP_TRAY && msg.hwnd == self.hud.main_hwnd() {
+                let items = self.build_tray_menu_items();
+                self.hud.handle_tray_event(msg.lParam.0, items);
+                self.drain_hud_commands();
+                self.poll_hotkeys();
+                if self.quit_requested {
+                    break;
+                }
+                continue;
+            }
+
+            if msg.hwnd == self.controller.hwnd {
+                match msg.message {
+                    WM_APP_FRAME_READY => {
+                        self.handle_frame_ready();
+                        continue;
+                    }
+                    WM_APP_ITEM_CLOSED => {
+                        self.handle_item_closed(msg.wParam.0);
+                        continue;
+                    }
+                    WM_APP_WIN_HOOK => {
+                        self.handle_win_hooks();
+                        continue;
+                    }
+                    WM_APP_TEAMS_CLOSE_REQ => {
+                        self.handle_teams_close_requested();
+                        continue;
+                    }
+                    WM_APP_WORKER_DONE => {
+                        self.handle_worker_done();
+                        continue;
+                    }
+                    WM_APP_DISPLAY_CHANGE => {
+                        self.handle_display_change();
+                        continue;
+                    }
+                    WM_APP_TASKBAR_CREATED => {
+                        if let Some(tray) = &self.tray {
+                            tray.re_add();
+                        }
+                        continue;
+                    }
+                    WM_TIMER => {
+                        self.handle_timer_tick();
+                        if self.quit_requested {
+                            break;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            self.drain_hud_commands();
+            self.poll_hotkeys();
+            if self.quit_requested {
+                break;
+            }
+        }
+
+        self.persist_pill_position_if_changed();
+    }
+
+    fn drain_hud_commands(&mut self) {
+        let cmds = self.hud.drain_commands();
+        if !cmds.is_empty() {
+            self.execute_ui_commands(cmds);
+        }
+    }
+
+    fn execute_ui_commands(&mut self, cmds: Vec<UiCommand>) {
+        for cmd in cmds {
+            match cmd {
+                UiCommand::CloseWindow => {
+                    self.hud.hide_control_center();
+                    self.persist_pill_position_if_changed();
+                }
+                UiCommand::MinimizeWindow | UiCommand::MaximizeOrRestore => {}
+                UiCommand::OpenSwitcher => {
+                    self.hud.open_switcher();
+                    self.request_window_list_refresh();
+                }
+                UiCommand::CloseSwitcher => {
+                    self.hud.close_switcher();
+                }
+                UiCommand::OpenControlCenter => {
+                    self.hud.show_control_center();
+                    self.reconcile_real_state(true);
+                }
+                UiCommand::OpenConfigFile => {
+                    if !self.config_path.exists() {
+                        if let Err(err) = save_config_atomic(&self.config_path, &self.config) {
+                            tracing::warn!(error = %err, "failed_to_seed_config_before_open");
+                        }
+                    }
+                    shell_open(&self.config_path, self.hud.main_hwnd());
+                }
+                UiCommand::OpenLogsDir => {
+                    let _ = std::fs::create_dir_all(&self.log_dir);
+                    shell_open(&self.log_dir, self.hud.main_hwnd());
+                }
+                UiCommand::ExitApp => {
+                    self.persist_pill_position_if_changed();
+                    self.quit_requested = true;
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                }
+                UiCommand::Stage(stage_event) => {
+                    self.handle_stage_event(stage_event);
+                }
+                UiCommand::ToggleHdmi => {
+                    self.toggle_hdmi();
+                }
+                UiCommand::SetHdmiTopmost(topmost) => {
+                    self.set_hdmi_topmost(topmost);
+                }
+                UiCommand::ToggleTeams => {
+                    self.toggle_teams();
+                }
+                UiCommand::TuckTeams => {
+                    if let Some(gpu) = &self.gpu {
+                        if let Some(teams) = &gpu.teams_sink {
+                            teams.tuck_behind();
+                        }
+                    }
+                }
+                UiCommand::SaveConfig(next_cfg) => {
+                    self.dispatch_save_config(next_cfg, "save_config");
+                }
+                UiCommand::SetAutostart(enabled) => {
+                    self.dispatch_set_autostart(enabled);
+                }
+                UiCommand::RebindHotkey { action, chord } => {
+                    self.rebind_hotkey(&action, &chord);
+                }
+                UiCommand::ReloadRealState => {
+                    self.reconcile_real_state(false);
+                }
+                UiCommand::RestoreMinimizedWindow(hwnd) => {
+                    win_platform::restore_window(hwnd);
+                }
+            }
+        }
+    }
+
+    fn handle_frame_ready(&mut self) {
+        let state_snapshot = self.stage.state().clone();
+        let StageState::Live(layout) = state_snapshot else {
+            // Fail-closed: drain any queued frames without keeping or displaying them when not Live.
+            if let Some(gpu) = &mut self.gpu {
+                let _ = gpu.wgc.frame_slot(SlotId::A).take_latest();
+                let _ = gpu.wgc.frame_slot(SlotId::B).take_latest();
+            }
+            return;
+        };
+
+        let Some(gpu) = &mut self.gpu else {
+            return;
+        };
+
+        let (a_live, b_live) = match &layout {
+            LiveLayout::Single(a) => (a.feed == SlotFeed::Live, false),
+            LiveLayout::Split { a, b, .. } => (a.feed == SlotFeed::Live, b.feed == SlotFeed::Live),
+        };
+
+        let mut got_new_frame = false;
+        if let Some(frame_a) = gpu.wgc.frame_slot(SlotId::A).take_latest() {
+            if a_live {
+                gpu.latest_frames[0] = Some(frame_a);
+                got_new_frame = true;
+            }
+        }
+        if let Some(frame_b) = gpu.wgc.frame_slot(SlotId::B).take_latest() {
+            if b_live {
+                gpu.latest_frames[1] = Some(frame_b);
+                got_new_frame = true;
+            }
+        }
+
+        if got_new_frame {
+            self.present_active_sinks(false);
+            self.refresh_pip_preview();
+        }
+    }
+
+    fn handle_item_closed(&mut self, slot_idx: usize) {
+        let Some(slot) = WgcCaptureManager::slot_from_index(slot_idx) else {
+            return;
+        };
+        let Some(closed_hwnd) = slot_hwnd_in_state(self.stage.state(), slot) else {
+            return;
+        };
+
+        tracing::info!(slot = ?slot, hwnd = closed_hwnd.0, "wgc_capture_item_closed");
+        self.handle_stage_event(StageEvent::WindowClosed(closed_hwnd));
+    }
+
+    fn handle_win_hooks(&mut self) {
+        let mut events = Vec::new();
+        while let Ok(ev) = self.win_hook_rx.try_recv() {
+            events.push(ev);
+        }
+
+        for ev in events {
+            match ev {
+                WinHookEvent::NameChanged(hwnd) => {
+                    if self.config.privacy.auto_shield_on_title_change {
+                        self.check_title_now_if_watched(hwnd);
+                    }
+                }
+                WinHookEvent::MinimizeStart(hwnd) => {
+                    self.handle_stage_event(StageEvent::WindowMinimized(hwnd));
+                }
+                WinHookEvent::MinimizeEnd(hwnd) => {
+                    self.handle_stage_event(StageEvent::WindowRestored(hwnd));
+                }
+                WinHookEvent::Destroyed(hwnd) => {
+                    self.handle_stage_event(StageEvent::WindowClosed(hwnd));
+                }
+                WinHookEvent::ForegroundChanged(_) => {
+                    self.force_update_cursor_guard();
+                }
+            }
+        }
+    }
+
+    fn check_title_now_if_watched(&mut self, hwnd: WindowId) {
+        let Some(watched) = self
+            .watched_live_windows()
+            .into_iter()
+            .find(|w| w.hwnd == hwnd)
+        else {
+            return;
+        };
+
+        let gate_a = self.gpu.as_ref().map(|g| g.wgc.gate(SlotId::A));
+        let gate_b = self.gpu.as_ref().map(|g| g.wgc.gate(SlotId::B));
+        let trigger = self.watchdog.check_window_now(
+            &watched,
+            &self.privacy_engine,
+            self.stage.grants(),
+            || {
+                if let Some(g) = &gate_a {
+                    g.set_accepting(false);
+                }
+                if let Some(g) = &gate_b {
+                    g.set_accepting(false);
+                }
+            },
+        );
+        if let Some(trigger) = trigger {
+            self.process_watchdog_trigger(&watched.process_name, trigger);
+        }
+    }
+
+    fn process_watchdog_trigger(
+        &mut self,
+        process_name: &str,
+        trigger: win_platform::WatchdogTrigger,
+    ) {
+        let matched_rule = match trigger.decision {
+            PrivacyDecision::Blocked { rule_id, .. } => Some(rule_id),
+            PrivacyDecision::Allowed => None,
+        };
+        let safe = PiiSafeWindowLog::from_window(
+            trigger.hwnd,
+            process_name,
+            &trigger.new_title,
+            matched_rule,
+        );
+        log_pii_safe_window("title_watchdog_auto_shield", &safe);
+
+        self.auto_resume_safe_since = None;
+        self.handle_stage_event(StageEvent::TitleChanged {
+            hwnd: trigger.hwnd,
+            new_title: trigger.new_title,
+        });
+    }
+
+    fn handle_teams_close_requested(&mut self) {
+        let is_live = matches!(self.stage.state(), StageState::Live(_));
+        let cmds = self
+            .hud
+            .model_mut()
+            .handle(UiEvent::TeamsStageCloseRequested { is_live }, &[]);
+        if is_live && matches!(self.hud.model().dialog, DialogState::CloseTeamsConfirm) {
+            self.hud.show_control_center();
+            self.hud.invalidate_all();
+        }
+        if !cmds.is_empty() {
+            self.execute_ui_commands(cmds);
+        }
+    }
+
+    fn handle_worker_done(&mut self) {
+        let mut results = Vec::new();
+        while let Ok(res) = self.worker.try_recv() {
+            results.push(res);
+        }
+
+        for res in results {
+            match res {
+                WorkerResult::ConfigSaved { key, result } => match result {
+                    Ok(saved_cfg) => {
+                        self.apply_config_update(saved_cfg, true);
+                        let cmds = self.hud.model_mut().handle(
+                            UiEvent::WorkerCompleted {
+                                key,
+                                ok: true,
+                                message: None,
+                            },
+                            &[],
+                        );
+                        self.execute_ui_commands(cmds);
+                    }
+                    Err(err) => {
+                        tracing::error!(key = %key, error = %err, "worker_save_config_failed");
+                        let cmds = self.hud.model_mut().handle(
+                            UiEvent::WorkerCompleted {
+                                key,
+                                ok: false,
+                                message: Some(err),
+                            },
+                            &[],
+                        );
+                        self.execute_ui_commands(cmds);
+                    }
+                },
+                WorkerResult::AutostartUpdated {
+                    enabled,
+                    config,
+                    error,
+                } => {
+                    if let Some(cfg) = config {
+                        self.apply_config_update(cfg, true);
+                    } else {
+                        self.config.general.start_with_windows = enabled;
+                        self.hud.model_mut().config.general.start_with_windows = enabled;
+                    }
+                    let ok = error.is_none();
+                    if let Some(ref err) = error {
+                        tracing::error!(error = %err, "worker_set_autostart_failed");
+                    }
+                    let cmds = self.hud.model_mut().handle(
+                        UiEvent::WorkerCompleted {
+                            key: "autostart".to_string(),
+                            ok,
+                            message: error,
+                        },
+                        &[],
+                    );
+                    self.execute_ui_commands(cmds);
+                }
+                WorkerResult::WindowListRefreshed(entries) => {
+                    self.apply_refreshed_window_list(entries);
+                }
+            }
+        }
+        self.hud.invalidate_all();
+    }
+
+    fn handle_display_change(&mut self) {
+        self.monitors = enumerate_monitors();
+        self.hud.model_mut().monitors = self.monitors.clone();
+
+        let target_monitor =
+            pick_hdmi_monitor(&self.monitors, &self.config.general.preferred_hdmi_device).cloned();
+
+        let current_hdmi_mon = self.gpu.as_ref().and_then(|g| g.hdmi_monitor.clone());
+        if let Some(current_mon) = current_hdmi_mon {
+            match target_monitor {
+                None => {
+                    tracing::info!("hdmi_monitor_disconnected_detaching_sink");
+                    self.detach_hdmi();
+                }
+                Some(mon) if !same_hdmi_geometry(&current_mon, &mon) => {
+                    tracing::info!(
+                        device = %mon.device_name,
+                        width = mon.width,
+                        height = mon.height,
+                        "hdmi_monitor_changed_reattaching_sink"
+                    );
+                    self.attach_hdmi_to_monitor(&mon);
+                }
+                Some(_) => {}
+            }
+        } else if self.config.general.auto_attach_hdmi {
+            if let Some(mon) = target_monitor {
+                tracing::info!(
+                    device = %mon.device_name,
+                    width = mon.width,
+                    height = mon.height,
+                    "hdmi_monitor_hotplugged_attaching_sink"
+                );
+                self.attach_hdmi_to_monitor(&mon);
+            }
+        }
+
+        self.hud.invalidate_all();
+    }
+
+    fn handle_timer_tick(&mut self) {
+        let now = Instant::now();
+
+        if self.recovery.is_some() {
+            self.tick_device_recovery(now);
+            self.sync_timer_interval();
+            return;
+        }
+
+        self.poll_hotkeys();
+        if self.quit_requested {
+            return;
+        }
+
+        if let Some(new_vis) = self.cursor_guard.poll_if_due(
+            now,
+            self.config.stage.show_cursor_when_live,
+            self.config.stage.smart_cursor_privacy,
+            &self.stage.active_live_hwnds(),
+        ) {
+            self.apply_cursor_to_wgc(new_vis);
+        }
+
+        if self.config.privacy.auto_shield_on_title_change {
+            let watched = self.watched_live_windows();
+            if !watched.is_empty() {
+                let gate_a = self.gpu.as_ref().map(|g| g.wgc.gate(SlotId::A));
+                let gate_b = self.gpu.as_ref().map(|g| g.wgc.gate(SlotId::B));
+                let triggers = self.watchdog.poll_fallback_if_due(
+                    now,
+                    &watched,
+                    &self.privacy_engine,
+                    self.stage.grants(),
+                    |_id| {
+                        if let Some(g) = &gate_a {
+                            g.set_accepting(false);
+                        }
+                        if let Some(g) = &gate_b {
+                            g.set_accepting(false);
+                        }
+                    },
+                );
+                for trigger in triggers {
+                    let proc_name = watched
+                        .iter()
+                        .find(|w| w.hwnd == trigger.hwnd)
+                        .map(|w| w.process_name.as_str())
+                        .unwrap_or("");
+                    self.process_watchdog_trigger(proc_name, trigger);
+                }
+            }
+        }
+
+        // Catch dead captured windows even if WGC/WinEvent missed an abnormal exit.
+        let mut dead_hwnds = Vec::new();
+        for hwnd in self.tracked_stage_hwnds() {
+            if !is_window_alive(hwnd) {
+                dead_hwnds.push(hwnd);
+            }
+        }
+        for hwnd in dead_hwnds {
+            self.handle_stage_event(StageEvent::WindowClosed(hwnd));
+        }
+
+        self.check_auto_resume_after_shield(now);
+        self.refresh_pip_preview();
+        self.sync_timer_interval();
+    }
+
+    fn poll_hotkeys(&mut self) {
+        while let Some(action) = self.hotkeys.poll_action() {
+            match action {
+                HotkeyAction::QuickSwitcher => {
+                    self.hud.open_switcher();
+                    self.request_window_list_refresh();
+                }
+                HotkeyAction::ToggleFreeze => {
+                    self.handle_stage_event(StageEvent::ToggleFreeze);
+                }
+                HotkeyAction::ToggleCurtain => {
+                    self.handle_stage_event(StageEvent::ToggleCurtain);
+                }
+                HotkeyAction::ToggleHdmi => {
+                    self.toggle_hdmi();
+                }
+                HotkeyAction::ToggleTeamsStage => {
+                    self.toggle_teams();
+                }
+                HotkeyAction::ToggleSplit => match self.stage.state() {
+                    StageState::Live(LiveLayout::Split { .. }) => {
+                        self.handle_stage_event(StageEvent::RemoveSecondary);
+                    }
+                    _ => {
+                        self.hud.open_switcher();
+                        self.request_window_list_refresh();
+                    }
+                },
+                HotkeyAction::ResumeShield => {
+                    self.handle_stage_event(StageEvent::RequestResume {
+                        allow_temporary_grant: false,
+                    });
+                }
+            }
+        }
+    }
+
+    fn handle_stage_event(&mut self, event: StageEvent) {
+        // Detect Slot A closing in Split BEFORE mutating StageMachine so freeze/frame promotion stays exact.
+        let split_promotion = match (&event, self.stage.state()) {
+            (
+                StageEvent::WindowClosed(closed_hwnd),
+                StageState::Live(LiveLayout::Split { a, b, .. }),
+            ) if a.hwnd == *closed_hwnd => Some((
+                b.feed == SlotFeed::SoftFrozen,
+                self.gpu.as_ref().and_then(|g| g.latest_frames[1].clone()),
+            )),
+            (
+                StageEvent::WindowClosed(closed_hwnd),
+                StageState::Frozen {
+                    previous: LiveLayout::Split { a, .. },
+                    ..
+                }
+                | StageState::Curtain {
+                    previous: Some(LiveLayout::Split { a, .. }),
+                }
+                | StageState::AutoShielded {
+                    previous: LiveLayout::Split { a, .. },
+                    ..
+                },
+            ) if a.hwnd == *closed_hwnd => Some((
+                true,
+                self.gpu.as_ref().and_then(|g| g.latest_frames[1].clone()),
+            )),
+            _ => None,
+        };
+
+        let log_meta = stage_event_log_meta(&event);
+        let effects = self.stage.handle(event, &self.privacy_engine);
+        if let Some((label, hwnd, proc_name, title)) = log_meta {
+            let safe = PiiSafeWindowLog::from_window(hwnd, &proc_name, &title, None);
+            log_pii_safe_window(label, &safe);
+        }
+
+        let mut need_render = false;
+        let mut device_removed = false;
+        let mut failed_slot_a: Option<(WindowId, bool)> = None;
+        let mut failed_slot_b = false;
+
+        for effect in effects {
+            match effect {
+                StageEffect::StopCapture { slot } => {
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.wgc.stop_slot(slot);
+                        gpu.latest_frames[WgcCaptureManager::slot_index(slot)] = None;
+                    }
+                }
+                StageEffect::StartCapture { slot, hwnd } => {
+                    let cursor_on = self.cursor_enabled_for_current_state();
+                    if let Some(gpu) = &mut self.gpu {
+                        let idx = WgcCaptureManager::slot_index(slot);
+                        gpu.latest_frames[idx] = None;
+                        if let Err(err) = gpu.wgc.start_slot(slot, hwnd, cursor_on) {
+                            let elevated = matches!(err, WgcError::AccessDeniedElevated);
+                            tracing::warn!(
+                                slot = ?slot,
+                                hwnd = hwnd.0,
+                                elevated,
+                                error = %err,
+                                "wgc_start_slot_failed"
+                            );
+                            match slot {
+                                SlotId::A => failed_slot_a = Some((hwnd, elevated)),
+                                SlotId::B => failed_slot_b = true,
+                            }
+                            if elevated {
+                                self.hud.model_mut().status_banner =
+                                    Some(strings::ERR_ELEVATED_WINDOW.to_string());
+                            }
+                        }
+                    }
+                }
+                StageEffect::SetGate { slot, accepting } => {
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.wgc.gate(slot).set_accepting(accepting);
+                    }
+                }
+                StageEffect::SnapshotFreeze { slot } => {
+                    if let Some(gpu) = &mut self.gpu {
+                        let idx = WgcCaptureManager::slot_index(slot);
+                        if let Some(fresh) = gpu.wgc.frame_slot(slot).take_latest() {
+                            gpu.latest_frames[idx] = Some(fresh);
+                        }
+                        if let Some(frame) = &gpu.latest_frames[idx] {
+                            match gpu.compositor.snapshot_slot_freeze(
+                                &gpu.d3d,
+                                slot,
+                                &frame.texture,
+                                (frame.width, frame.height),
+                            ) {
+                                Ok(()) => {}
+                                Err(RenderError::DeviceRemoved) => {
+                                    device_removed = true;
+                                    break;
+                                }
+                                Err(err) => {
+                                    tracing::warn!(slot = ?slot, error = %err, "snapshot_slot_freeze_failed");
+                                }
+                            }
+                        }
+                    }
+                }
+                StageEffect::ClearFreezeTextures => {
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.compositor.clear_freeze();
+                    }
+                }
+                StageEffect::PromptUnlockConfirm {
+                    hwnd,
+                    rule_id,
+                    label,
+                } => {
+                    let app_name = self.resolve_app_name_for_dialog(hwnd, &label);
+                    self.hud.model_mut().dialog = DialogState::UnlockConfirm {
+                        hwnd,
+                        rule_id,
+                        app_name,
+                        rule_label: label,
+                    };
+                    self.hud.show_control_center();
+                }
+                StageEffect::RenderNow => {
+                    need_render = true;
+                }
+            }
+        }
+
+        if let Some((promoted_b_frozen, promoted_frame)) = split_promotion {
+            if let Some(gpu) = &mut self.gpu {
+                if promoted_b_frozen {
+                    gpu.compositor.promote_freeze_b_to_a();
+                } else {
+                    gpu.compositor.clear_freeze();
+                }
+                if gpu.latest_frames[0].is_none() {
+                    gpu.latest_frames[0] = promoted_frame;
+                }
+            }
+        }
+
+        if device_removed {
+            self.begin_device_recovery();
+            return;
+        }
+
+        // Fail-closed rollback if WGC rejected capture start (e.g., elevated admin target window).
+        if let Some((hwnd, _)) = failed_slot_a {
+            let rollback = self
+                .stage
+                .handle(StageEvent::WindowClosed(hwnd), &self.privacy_engine);
+            self.apply_simple_rollback_effects(rollback);
+            need_render = true;
+        } else if failed_slot_b {
+            let rollback = self
+                .stage
+                .handle(StageEvent::RemoveSecondary, &self.privacy_engine);
+            self.apply_simple_rollback_effects(rollback);
+            need_render = true;
+        }
+
+        if !matches!(self.stage.state(), StageState::AutoShielded { .. }) {
+            self.auto_resume_safe_since = None;
+        }
+
+        self.sync_ui_stage_state();
+        self.force_update_cursor_guard();
+        self.sync_tray_tooltip();
+        self.sync_timer_interval();
+
+        if need_render {
+            let immediate = !matches!(self.stage.state(), StageState::Live(_));
+            self.present_active_sinks(immediate);
+            self.refresh_pip_preview();
+        }
+        self.hud.invalidate_all();
+    }
+
+    fn apply_simple_rollback_effects(&mut self, effects: Vec<StageEffect>) {
+        let Some(gpu) = &mut self.gpu else {
+            return;
+        };
+        for effect in effects {
+            match effect {
+                StageEffect::StopCapture { slot } => {
+                    gpu.wgc.stop_slot(slot);
+                    gpu.latest_frames[WgcCaptureManager::slot_index(slot)] = None;
+                }
+                StageEffect::SetGate { slot, accepting } => {
+                    gpu.wgc.gate(slot).set_accepting(accepting);
+                }
+                StageEffect::ClearFreezeTextures => {
+                    gpu.compositor.clear_freeze();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn toggle_hdmi(&mut self) {
+        let active = self.gpu.as_ref().is_some_and(|g| g.hdmi_sink.is_some());
+        if active {
+            self.detach_hdmi();
+        } else if let Some(mon) =
+            pick_hdmi_monitor(&self.monitors, &self.config.general.preferred_hdmi_device).cloned()
+        {
+            self.attach_hdmi_to_monitor(&mon);
+        } else {
+            self.hud.model_mut().hdmi_enabled = false;
+        }
+        self.hud.invalidate_all();
+    }
+
+    fn attach_hdmi_to_monitor(&mut self, monitor: &MonitorInfo) {
+        self.detach_hdmi();
+        let topmost = self.hdmi_topmost;
+        let Some(gpu) = &mut self.gpu else {
+            return;
+        };
+        match HdmiSink::create(&gpu.d3d, monitor, topmost) {
+            Ok(sink) => {
+                register_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+                gpu.hdmi_sink = Some(sink);
+                gpu.hdmi_monitor = Some(monitor.clone());
+                self.hud.model_mut().hdmi_enabled = true;
+                self.present_active_sinks(true);
+            }
+            Err(RenderError::DeviceRemoved) => {
+                self.begin_device_recovery();
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "hdmi_sink_create_failed");
+                self.hud.model_mut().hdmi_enabled = false;
+            }
+        }
+    }
+
+    fn detach_hdmi(&mut self) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.hdmi_monitor = None;
+            if let Some(sink) = gpu.hdmi_sink.take() {
+                unregister_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+                drop(sink);
+            }
+        }
+        self.hud.model_mut().hdmi_enabled = false;
+    }
+
+    fn set_hdmi_topmost(&mut self, topmost: bool) {
+        self.hdmi_topmost = topmost;
+        self.hud.model_mut().hdmi_topmost = topmost;
+        if let Some(gpu) = &self.gpu {
+            if let Some(sink) = &gpu.hdmi_sink {
+                let hwnd = HWND(sink.hwnd() as *mut c_void);
+                let z = if topmost {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                };
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(z),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+        self.hud.invalidate_all();
+    }
+
+    fn toggle_teams(&mut self) {
+        let active = self.gpu.as_ref().is_some_and(|g| g.teams_sink.is_some());
+        if active {
+            self.close_teams_sink();
+        } else {
+            self.open_teams_sink();
+        }
+        self.hud.invalidate_all();
+    }
+
+    fn open_teams_sink(&mut self) {
+        self.close_teams_sink();
+        let (req_w, req_h) = parse_teams_resolution(&self.config.general.teams_stage_resolution);
+        let controller_hwnd = self.controller.hwnd_raw();
+        let Some(gpu) = &mut self.gpu else {
+            return;
+        };
+        match TeamsStageSink::create(
+            &gpu.d3d,
+            req_w,
+            req_h,
+            controller_hwnd,
+            WM_APP_TEAMS_CLOSE_REQ,
+        ) {
+            Ok(sink) => {
+                register_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+                gpu.teams_sink = Some(sink);
+                self.hud.model_mut().teams_enabled = true;
+                self.present_active_sinks(true);
+            }
+            Err(RenderError::DeviceRemoved) => {
+                self.begin_device_recovery();
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "teams_stage_sink_create_failed");
+                self.hud.model_mut().teams_enabled = false;
+            }
+        }
+    }
+
+    fn close_teams_sink(&mut self) {
+        if let Some(gpu) = &mut self.gpu {
+            if let Some(sink) = gpu.teams_sink.take() {
+                unregister_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+                drop(sink);
+            }
+        }
+        self.hud.model_mut().teams_enabled = false;
+    }
+
+    fn present_active_sinks(&mut self, immediate: bool) {
+        let curtain_style = map_curtain_style(&self.config.stage.curtain_style);
+        let state_snapshot = self.stage.state().clone();
+
+        let device_removed = {
+            let Some(gpu) = &mut self.gpu else {
+                return;
+            };
+            let plan = build_render_plan(
+                &state_snapshot,
+                &gpu.compositor,
+                &gpu.latest_frames,
+                curtain_style,
+            );
+            let mut removed = false;
+
+            if let Some(hdmi) = &gpu.hdmi_sink {
+                if let Err(err) = hdmi.present(&gpu.d3d, &gpu.compositor, &plan, immediate) {
+                    if matches!(err, RenderError::DeviceRemoved) || gpu.d3d.is_device_removed() {
+                        removed = true;
+                    } else {
+                        tracing::warn!(error = %err, "hdmi_sink_present_failed");
+                    }
+                }
+            }
+
+            if !removed {
+                if let Some(teams) = &mut gpu.teams_sink {
+                    if let Err(err) = teams.present(&gpu.d3d, &gpu.compositor, &plan, immediate) {
+                        if matches!(err, RenderError::DeviceRemoved) || gpu.d3d.is_device_removed()
+                        {
+                            removed = true;
+                        } else {
+                            tracing::warn!(error = %err, "teams_sink_present_failed");
+                        }
+                    }
+                }
+            }
+            removed
+        };
+
+        if device_removed {
+            self.begin_device_recovery();
+        }
+    }
+
+    fn refresh_pip_preview(&mut self) {
+        if !self.hud.is_pip_visible() {
+            // Reset ping-pong flags inside PipDownsampler so re-showing never displays stale pre-curtain frames.
+            if let Some(gpu) = &mut self.gpu {
+                let curtain = RenderPlan {
+                    mode: RenderMode::Curtain,
+                    curtain_style: map_curtain_style(&self.config.stage.curtain_style),
+                };
+                let _ = gpu.pip.render_and_try_read_rgba(
+                    &gpu.d3d,
+                    &gpu.compositor,
+                    &curtain,
+                    false,
+                    Instant::now(),
+                );
+            }
+            return;
+        }
+
+        let curtain_style = map_curtain_style(&self.config.stage.curtain_style);
+        let state_snapshot = self.stage.state().clone();
+        let (maybe_rgba, device_removed) = {
+            let Some(gpu) = &mut self.gpu else {
+                return;
+            };
+            let plan = build_render_plan(
+                &state_snapshot,
+                &gpu.compositor,
+                &gpu.latest_frames,
+                curtain_style,
+            );
+            let rgba = gpu.pip.render_and_try_read_rgba(
+                &gpu.d3d,
+                &gpu.compositor,
+                &plan,
+                true,
+                Instant::now(),
+            );
+            (rgba, gpu.d3d.is_device_removed())
+        };
+
+        if device_removed {
+            self.begin_device_recovery();
+            return;
+        }
+        if let Some(rgba) = maybe_rgba {
+            self.hud.set_pip_frame(Some(rgba));
+        }
+    }
+
+    fn begin_device_recovery(&mut self) {
+        if self.recovery.is_some() {
+            return;
+        }
+
+        let (want_hdmi, want_teams) = if let Some(mut gpu) = self.gpu.take() {
+            let had_hdmi = gpu.hdmi_sink.is_some();
+            let had_teams = gpu.teams_sink.is_some();
+            if let Some(sink) = gpu.hdmi_sink.take() {
+                unregister_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+                drop(sink);
+            }
+            if let Some(sink) = gpu.teams_sink.take() {
+                unregister_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+                drop(sink);
+            }
+            drop(gpu);
+            (had_hdmi, had_teams)
+        } else {
+            (
+                self.hud.model().hdmi_enabled,
+                self.hud.model().teams_enabled,
+            )
+        };
+
+        let mut backoff = DeviceRecoveryBackoff::new();
+        let delay = backoff
+            .next_delay()
+            .unwrap_or_else(|| Duration::from_millis(100));
+        self.recovery = Some(DeviceRecoveryState {
+            backoff,
+            next_retry_at: Instant::now() + delay,
+            want_hdmi,
+            want_teams,
+        });
+        tracing::warn!(
+            want_hdmi,
+            want_teams,
+            delay_ms = delay.as_millis() as u64,
+            "gpu_device_removed_starting_recovery"
+        );
+        self.sync_timer_interval();
+    }
+
+    fn tick_device_recovery(&mut self, now: Instant) {
+        let Some(ref state) = self.recovery else {
+            return;
+        };
+        if now < state.next_retry_at {
+            return;
+        }
+        let want_hdmi = state.want_hdmi;
+        let want_teams = state.want_teams;
+        let attempt_num = state.backoff.attempts_used();
+
+        match GpuPipeline::new(self.controller.hwnd_raw()) {
+            Ok(gpu) => {
+                self.gpu = Some(gpu);
+                self.recovery = None;
+                tracing::info!(attempt = attempt_num, "gpu_device_recovery_succeeded");
+
+                if want_hdmi {
+                    self.monitors = enumerate_monitors();
+                    self.hud.model_mut().monitors = self.monitors.clone();
+                    if let Some(mon) = pick_hdmi_monitor(
+                        &self.monitors,
+                        &self.config.general.preferred_hdmi_device,
+                    )
+                    .cloned()
+                    {
+                        self.attach_hdmi_to_monitor(&mon);
+                    } else {
+                        self.hud.model_mut().hdmi_enabled = false;
+                    }
+                }
+                if want_teams {
+                    self.open_teams_sink();
+                }
+                self.reconnect_live_slots_after_recovery();
+                self.present_active_sinks(true);
+                self.hud.invalidate_all();
+            }
+            Err(err) => {
+                tracing::warn!(attempt = attempt_num, error = %err, "gpu_device_recovery_attempt_failed");
+                if let Some(ref mut rec) = self.recovery {
+                    if let Some(next_delay) = rec.backoff.next_delay() {
+                        rec.next_retry_at = now + next_delay;
+                    } else {
+                        tracing::error!("gpu_device_recovery_exhausted_5_attempts");
+                        self.recovery = None;
+                        let model = self.hud.model_mut();
+                        model.hdmi_enabled = false;
+                        model.teams_enabled = false;
+                        model.status_banner = Some(strings::ERR_GPU_RECOVERY_FAILED.to_string());
+                        self.hud.invalidate_all();
+                    }
+                }
+            }
+        }
+    }
+
+    fn reconnect_live_slots_after_recovery(&mut self) {
+        for hwnd in self.tracked_stage_hwnds() {
+            if !is_window_alive(hwnd) {
+                self.handle_stage_event(StageEvent::WindowClosed(hwnd));
+            }
+        }
+
+        let cursor_on = self.cursor_enabled_for_current_state();
+        let slots = stage_slots_snapshot(self.stage.state());
+        let is_stage_live = matches!(self.stage.state(), StageState::Live(_));
+
+        if let Some(gpu) = &mut self.gpu {
+            for (slot, hwnd, feed) in slots {
+                if let Err(err) = gpu.wgc.start_slot(slot, hwnd, cursor_on) {
+                    tracing::warn!(slot = ?slot, hwnd = hwnd.0, error = %err, "recovery_wgc_restart_failed");
+                } else {
+                    let accept = is_stage_live && feed == SlotFeed::Live;
+                    gpu.wgc.gate(slot).set_accepting(accept);
+                }
+            }
+        }
+    }
+
+    fn dispatch_save_config(&mut self, next_cfg: AppConfig, busy_key: &str) {
+        let cmd = WorkerCommand::SaveConfig {
+            path: self.config_path.clone(),
+            config: next_cfg,
+            busy_key: busy_key.to_string(),
+        };
+        if let Err(err) = self.worker.try_send(cmd) {
+            tracing::error!(busy_key, error = %err, "failed_to_enqueue_save_config");
+            let cmds = self.hud.model_mut().handle(
+                UiEvent::WorkerCompleted {
+                    key: busy_key.to_string(),
+                    ok: false,
+                    message: Some(err),
+                },
+                &[],
+            );
+            self.execute_ui_commands(cmds);
+        }
+    }
+
+    fn dispatch_set_autostart(&mut self, enabled: bool) {
+        let cmd = WorkerCommand::SetAutostart {
+            enabled,
+            config_path: self.config_path.clone(),
+            config: self.config.clone(),
+        };
+        if let Err(err) = self.worker.try_send(cmd) {
+            tracing::error!(error = %err, "failed_to_enqueue_set_autostart");
+            let cmds = self.hud.model_mut().handle(
+                UiEvent::WorkerCompleted {
+                    key: "autostart".to_string(),
+                    ok: false,
+                    message: Some(err),
+                },
+                &[],
+            );
+            self.execute_ui_commands(cmds);
+        }
+    }
+
+    fn rebind_hotkey(&mut self, action: &str, chord: &str) {
+        let mut next_cfg = self.hud.model().config.clone();
+        let assigned = match action {
+            "quick_switcher" => {
+                next_cfg.hotkeys.quick_switcher = chord.to_string();
+                true
+            }
+            "toggle_freeze" => {
+                next_cfg.hotkeys.toggle_freeze = chord.to_string();
+                true
+            }
+            "toggle_curtain" => {
+                next_cfg.hotkeys.toggle_curtain = chord.to_string();
+                true
+            }
+            "toggle_hdmi" => {
+                next_cfg.hotkeys.toggle_hdmi = chord.to_string();
+                true
+            }
+            "toggle_teams_stage" => {
+                next_cfg.hotkeys.toggle_teams_stage = chord.to_string();
+                true
+            }
+            "toggle_split" => {
+                next_cfg.hotkeys.toggle_split = chord.to_string();
+                true
+            }
+            "resume_shield" => {
+                next_cfg.hotkeys.resume_shield = chord.to_string();
+                true
+            }
+            _ => false,
+        };
+
+        if !assigned {
+            let cmds = self.hud.model_mut().handle(
+                UiEvent::WorkerCompleted {
+                    key: "rebind_hotkey".to_string(),
+                    ok: false,
+                    message: Some("Phím tắt không hợp lệ".to_string()),
+                },
+                &[],
+            );
+            self.execute_ui_commands(cmds);
+            return;
+        }
+
+        let conflicts = self.hotkeys.register_from_config(&next_cfg.hotkeys);
+        self.hud.model_mut().hotkey_conflicts = format_hotkey_conflicts(&conflicts);
+        self.dispatch_save_config(next_cfg, "rebind_hotkey");
+    }
+
+    fn apply_config_update(&mut self, mut next_cfg: AppConfig, written_to_disk: bool) {
+        let prev_cfg = self.config.clone();
+        next_cfg.general.start_with_windows = is_autostart_enabled();
+        if written_to_disk {
+            self.last_disk_config = next_cfg.clone();
+        }
+
+        if next_cfg.privacy != prev_cfg.privacy {
+            let (engine, warnings) = PrivacyRuleEngine::from_config(&next_cfg.privacy);
+            self.privacy_engine = engine;
+            for warn in &warnings {
+                tracing::warn!(
+                    rule_index = warn.index,
+                    error = %warn.error,
+                    "privacy_regex_compile_skipped"
+                );
+            }
+        }
+
+        if next_cfg.hotkeys != prev_cfg.hotkeys {
+            let conflicts = self.hotkeys.register_from_config(&next_cfg.hotkeys);
+            self.hud.model_mut().hotkey_conflicts = format_hotkey_conflicts(&conflicts);
+        }
+
+        self.config = next_cfg.clone();
+        {
+            let model = self.hud.model_mut();
+            let curtain_changed =
+                model.config.stage.curtain_message != next_cfg.stage.curtain_message;
+            model.config = next_cfg;
+            if curtain_changed && !model.curtain_msg_input.focused {
+                let msg = model.config.stage.curtain_message.clone();
+                model.curtain_msg_input.cursor = msg.len();
+                model.curtain_msg_input.value = msg;
+                model.curtain_msg_input.selection = None;
+                model.curtain_msg_input.ime_composition = None;
+            }
+        }
+
+        if self.config.general.preferred_hdmi_device != prev_cfg.general.preferred_hdmi_device {
+            if let Some(mon) =
+                pick_hdmi_monitor(&self.monitors, &self.config.general.preferred_hdmi_device)
+                    .cloned()
+            {
+                if self.gpu.as_ref().is_some_and(|g| g.hdmi_sink.is_some()) {
+                    self.attach_hdmi_to_monitor(&mon);
+                }
+            }
+        }
+
+        self.force_update_cursor_guard();
+        if !matches!(self.stage.state(), StageState::Live(_)) {
+            self.present_active_sinks(false);
+        }
+        self.request_window_list_refresh();
+        self.hud.invalidate_all();
+    }
+
+    fn reconcile_real_state(&mut self, refresh_windows: bool) {
+        let real_autostart = is_autostart_enabled();
+
+        if !self.hud.model().is_busy() {
+            let (disk_cfg, warn) = load_config_or_default(&self.config_path);
+            if warn.is_none() && disk_cfg != self.last_disk_config {
+                self.last_disk_config = disk_cfg.clone();
+                self.apply_config_update(disk_cfg, false);
+            }
+        }
+
+        self.monitors = enumerate_monitors();
+        self.config.general.start_with_windows = real_autostart;
+
+        let hdmi_active = self.gpu.as_ref().is_some_and(|g| g.hdmi_sink.is_some());
+        let teams_active = self.gpu.as_ref().is_some_and(|g| g.teams_sink.is_some());
+        let monitors_snapshot = self.monitors.clone();
+        let hdmi_topmost = self.hdmi_topmost;
+        let stage_snapshot = self.stage.state().clone();
+
+        {
+            let model = self.hud.model_mut();
+            model.config.general.start_with_windows = real_autostart;
+            model.hdmi_topmost = hdmi_topmost;
+            model.hdmi_enabled = hdmi_active;
+            model.teams_enabled = teams_active;
+            model.monitors = monitors_snapshot;
+            model.stage_state = stage_snapshot;
+        }
+
+        if refresh_windows {
+            self.request_window_list_refresh();
+        }
+        self.hud.invalidate_all();
+    }
+
+    fn request_window_list_refresh(&self) {
+        let mut excluded: HashSet<WindowId> = self.hud.all_hwnds().into_iter().collect();
+        if let Some(gpu) = &self.gpu {
+            if let Some(hdmi) = &gpu.hdmi_sink {
+                excluded.insert(WindowId(hdmi.hwnd() as usize as u64));
+            }
+            if let Some(teams) = &gpu.teams_sink {
+                excluded.insert(WindowId(teams.hwnd() as usize as u64));
+            }
+        }
+        excluded.insert(WindowId(self.controller.hwnd_raw() as usize as u64));
+        let excluded_hwnds: Vec<WindowId> = excluded.into_iter().collect();
+        let _ = self
+            .worker
+            .try_send(WorkerCommand::RefreshWindowList { excluded_hwnds });
+    }
+
+    fn apply_refreshed_window_list(&mut self, entries: Vec<EnumeratedWindow>) {
+        let (primary_hwnd, secondary_hwnd) = active_primary_secondary_hwnds(self.stage.state());
+        let grants = self.stage.grants();
+        self.window_icons.clear();
+        let mut picker_entries = Vec::with_capacity(entries.len());
+        for item in entries {
+            let id = item.info.id;
+            if let Some(rgba) = item.icon_rgba {
+                self.window_icons.insert(id, rgba);
+            }
+            let decision =
+                self.privacy_engine
+                    .evaluate(&item.info.process_name, &item.info.title, grants, id);
+            picker_entries.push(PickerWindowEntry {
+                info: item.info,
+                decision,
+                is_active_primary: primary_hwnd == Some(id),
+                is_active_secondary: secondary_hwnd == Some(id),
+            });
+        }
+        self.hud.model_mut().windows = picker_entries;
+    }
+
+    fn sync_ui_stage_state(&mut self) {
+        let stage_snapshot = self.stage.state().clone();
+        let (primary_hwnd, secondary_hwnd) = active_primary_secondary_hwnds(&stage_snapshot);
+        let grants = self.stage.grants();
+        let engine = &self.privacy_engine;
+        let model = self.hud.model_mut();
+        model.stage_state = stage_snapshot;
+        for entry in &mut model.windows {
+            entry.is_active_primary = primary_hwnd == Some(entry.info.id);
+            entry.is_active_secondary = secondary_hwnd == Some(entry.info.id);
+            entry.decision = engine.evaluate(
+                &entry.info.process_name,
+                &entry.info.title,
+                grants,
+                entry.info.id,
+            );
+        }
+    }
+
+    fn check_auto_resume_after_shield(&mut self, now: Instant) {
+        let StageState::AutoShielded { previous, .. } = self.stage.state() else {
+            self.auto_resume_safe_since = None;
+            return;
+        };
+        if !self.config.privacy.auto_resume_after_shield {
+            self.auto_resume_safe_since = None;
+            return;
+        }
+
+        let grants = self.stage.grants();
+        let all_safe = match previous {
+            LiveLayout::Single(a) => self.is_slot_title_currently_safe(a, grants),
+            LiveLayout::Split { a, b, .. } => {
+                self.is_slot_title_currently_safe(a, grants)
+                    && self.is_slot_title_currently_safe(b, grants)
+            }
+        };
+
+        if !all_safe {
+            self.auto_resume_safe_since = None;
+            return;
+        }
+
+        let safe_since = *self.auto_resume_safe_since.get_or_insert(now);
+        let delay = Duration::from_millis(self.config.privacy.auto_resume_delay_ms);
+        if now.duration_since(safe_since) >= delay {
+            self.auto_resume_safe_since = None;
+            self.handle_stage_event(StageEvent::RequestResume {
+                allow_temporary_grant: false,
+            });
+        }
+    }
+
+    fn is_slot_title_currently_safe(
+        &self,
+        slot: &SlotState,
+        grants: &[core_domain::TemporaryGrant],
+    ) -> bool {
+        let Some(cur_title) = get_window_title(slot.hwnd) else {
+            return false;
+        };
+        matches!(
+            self.privacy_engine
+                .evaluate(&slot.process_name, &cur_title, grants, slot.hwnd),
+            PrivacyDecision::Allowed
+        )
+    }
+
+    fn watched_live_windows(&self) -> Vec<WatchedWindow> {
+        let StageState::Live(layout) = self.stage.state() else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(2);
+        match layout {
+            LiveLayout::Single(a) => {
+                if a.feed == SlotFeed::Live {
+                    out.push(WatchedWindow {
+                        hwnd: a.hwnd,
+                        process_name: a.process_name.clone(),
+                    });
+                }
+            }
+            LiveLayout::Split { a, b, .. } => {
+                if a.feed == SlotFeed::Live {
+                    out.push(WatchedWindow {
+                        hwnd: a.hwnd,
+                        process_name: a.process_name.clone(),
+                    });
+                }
+                if b.feed == SlotFeed::Live {
+                    out.push(WatchedWindow {
+                        hwnd: b.hwnd,
+                        process_name: b.process_name.clone(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn tracked_stage_hwnds(&self) -> Vec<WindowId> {
+        let slots = stage_slots_snapshot(self.stage.state());
+        slots.into_iter().map(|(_, hwnd, _)| hwnd).collect()
+    }
+
+    fn cursor_enabled_for_current_state(&mut self) -> bool {
+        if let Some(vis) = self.cursor_guard.force_evaluate(
+            Instant::now(),
+            self.config.stage.show_cursor_when_live,
+            self.config.stage.smart_cursor_privacy,
+            &self.stage.active_live_hwnds(),
+        ) {
+            vis
+        } else {
+            win_platform::evaluate_cursor_visibility(
+                self.config.stage.show_cursor_when_live,
+                self.config.stage.smart_cursor_privacy,
+                win_platform::window_under_cursor_root(),
+                &self.stage.active_live_hwnds(),
+            )
+        }
+    }
+
+    fn force_update_cursor_guard(&mut self) {
+        if let Some(new_vis) = self.cursor_guard.force_evaluate(
+            Instant::now(),
+            self.config.stage.show_cursor_when_live,
+            self.config.stage.smart_cursor_privacy,
+            &self.stage.active_live_hwnds(),
+        ) {
+            self.apply_cursor_to_wgc(new_vis);
+        }
+    }
+
+    fn apply_cursor_to_wgc(&self, enabled: bool) {
+        if let Some(gpu) = &self.gpu {
+            gpu.wgc.set_cursor_enabled(SlotId::A, enabled);
+            gpu.wgc.set_cursor_enabled(SlotId::B, enabled);
+        }
+    }
+
+    fn sync_timer_interval(&mut self) {
+        let interval = if self.recovery.is_some() {
+            TIMER_RECOVERY_MS
+        } else if matches!(self.stage.state(), StageState::Live(_)) || self.hud.is_pip_visible() {
+            TIMER_LIVE_MS
+        } else {
+            TIMER_IDLE_MS
+        };
+        self.controller.set_timer_interval(interval);
+    }
+
+    fn sync_tray_tooltip(&mut self) {
+        let status = match self.stage.state() {
+            StageState::Standby => strings::PRESENT_STATUS_STANDBY,
+            StageState::Live(LiveLayout::Single(_)) => strings::PRESENT_STATUS_LIVE_SINGLE,
+            StageState::Live(LiveLayout::Split { .. }) => strings::PRESENT_STATUS_LIVE_SPLIT,
+            StageState::Frozen {
+                soft_minimize: true,
+                ..
+            } => strings::PRESENT_STATUS_SOFT_MINIMIZED,
+            StageState::Frozen {
+                soft_minimize: false,
+                ..
+            } => strings::PRESENT_STATUS_FROZEN,
+            StageState::Curtain { .. } => strings::PRESENT_STATUS_CURTAIN,
+            StageState::AutoShielded { .. } => strings::PRESENT_STATUS_AUTO_SHIELDED,
+        };
+        if status != self.last_tray_status {
+            self.last_tray_status = status;
+            if let Some(tray) = &self.tray {
+                tray.update_tooltip(&format!("{} — {}", strings::APP_NAME, status));
+            }
+        }
+    }
+
+    fn build_tray_menu_items(&self) -> Vec<MenuItem> {
+        let state = self.stage.state();
+        let is_frozen = matches!(state, StageState::Frozen { .. });
+        let can_freeze = matches!(state, StageState::Live(_) | StageState::Frozen { .. });
+        let is_curtain = matches!(state, StageState::Curtain { .. });
+        let has_secondary_monitor = self.monitors.iter().any(|m| !m.is_primary);
+        let hdmi_enabled = self.hud.model().hdmi_enabled;
+
+        vec![
+            MenuItem {
+                id: MenuAction::OpenControlCenter,
+                icon: '\u{E713}',
+                label: strings::MENU_OPEN_CONTROL_CENTER,
+                enabled: true,
+            },
+            MenuItem {
+                id: MenuAction::OpenSwitcher,
+                icon: '\u{E721}',
+                label: strings::MENU_OPEN_SWITCHER,
+                enabled: true,
+            },
+            MenuItem {
+                id: MenuAction::ToggleFreeze,
+                icon: '\u{E769}',
+                label: if is_frozen {
+                    strings::MENU_UNFREEZE
+                } else {
+                    strings::MENU_FREEZE
+                },
+                enabled: can_freeze,
+            },
+            MenuItem {
+                id: MenuAction::ToggleCurtain,
+                icon: if is_curtain { '\u{E890}' } else { '\u{ED1A}' },
+                label: if is_curtain {
+                    strings::MENU_CURTAIN_OFF
+                } else {
+                    strings::MENU_CURTAIN
+                },
+                enabled: true,
+            },
+            MenuItem {
+                id: MenuAction::ToggleHdmi,
+                icon: '\u{E7F8}',
+                label: strings::MENU_TOGGLE_HDMI,
+                enabled: has_secondary_monitor || hdmi_enabled,
+            },
+            MenuItem {
+                id: MenuAction::ToggleTeams,
+                icon: '\u{E8A7}',
+                label: strings::MENU_TOGGLE_TEAMS,
+                enabled: true,
+            },
+            MenuItem {
+                id: MenuAction::Exit,
+                icon: '\u{E7E8}',
+                label: strings::MENU_EXIT,
+                enabled: true,
+            },
+        ]
+    }
+
+    fn resolve_app_name_for_dialog(&self, hwnd: WindowId, fallback: &str) -> String {
+        if let Some(entry) = self.hud.model().windows.iter().find(|w| w.info.id == hwnd) {
+            if !entry.info.process_name.is_empty() {
+                return entry.info.process_name.clone();
+            }
+        }
+        fallback.to_string()
+    }
+
+    fn persist_pill_position_if_changed(&mut self) {
+        let pos = self.hud.pill_logical_position();
+        if pos != self.config.general.pill_position {
+            self.config.general.pill_position = pos;
+            self.hud.model_mut().config.general.pill_position = pos;
+            if let Err(err) = save_config_atomic(&self.config_path, &self.config) {
+                tracing::warn!(error = %err, "failed_to_persist_pill_position");
+            } else {
+                self.last_disk_config = self.config.clone();
+            }
+        }
+    }
+}
+
+impl Drop for ShareStageRuntime {
+    fn drop(&mut self) {
+        if let Some(mut gpu) = self.gpu.take() {
+            if let Some(sink) = gpu.hdmi_sink.take() {
+                unregister_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+                drop(sink);
+            }
+            if let Some(sink) = gpu.teams_sink.take() {
+                unregister_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+                drop(sink);
+            }
+        }
+    }
+}
+
+fn build_render_plan<'a>(
+    state: &StageState,
+    compositor: &'a StageCompositor,
+    latest_frames: &'a [Option<CapturedFrame>; 2],
+    curtain_style: CurtainStyle,
+) -> RenderPlan<'a> {
+    let mode = match state {
+        StageState::Standby => RenderMode::Standby,
+        StageState::Curtain { .. } | StageState::AutoShielded { .. } => RenderMode::Curtain,
+        StageState::Frozen { previous, .. } => match previous {
+            LiveLayout::Single(_) => match compositor.freeze_texture(SlotId::A) {
+                Some((tex, size)) => RenderMode::Single { tex, size },
+                None => RenderMode::Curtain,
+            },
+            LiveLayout::Split { ratio, .. } => {
+                match (
+                    compositor.freeze_texture(SlotId::A),
+                    compositor.freeze_texture(SlotId::B),
+                ) {
+                    (Some(left), Some(right)) => RenderMode::Split {
+                        left,
+                        right,
+                        ratio: *ratio,
+                    },
+                    (Some((tex, size)), None) | (None, Some((tex, size))) => {
+                        RenderMode::Single { tex, size }
+                    }
+                    (None, None) => RenderMode::Curtain,
+                }
+            }
+        },
+        StageState::Live(layout) => match layout {
+            LiveLayout::Single(a) => {
+                match slot_render_source(SlotId::A, a.feed, compositor, latest_frames) {
+                    Some((tex, size)) => RenderMode::Single { tex, size },
+                    None => RenderMode::Curtain,
+                }
+            }
+            LiveLayout::Split { a, b, ratio } => {
+                match (
+                    slot_render_source(SlotId::A, a.feed, compositor, latest_frames),
+                    slot_render_source(SlotId::B, b.feed, compositor, latest_frames),
+                ) {
+                    (Some(left), Some(right)) => RenderMode::Split {
+                        left,
+                        right,
+                        ratio: *ratio,
+                    },
+                    (Some((tex, size)), None) | (None, Some((tex, size))) => {
+                        RenderMode::Single { tex, size }
+                    }
+                    (None, None) => RenderMode::Curtain,
+                }
+            }
+        },
+    };
+    RenderPlan {
+        mode,
+        curtain_style,
+    }
+}
+
+fn slot_render_source<'a>(
+    slot: SlotId,
+    feed: SlotFeed,
+    compositor: &'a StageCompositor,
+    latest_frames: &'a [Option<CapturedFrame>; 2],
+) -> Option<(
+    &'a windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    (u32, u32),
+)> {
+    if feed == SlotFeed::SoftFrozen {
+        compositor.freeze_texture(slot)
+    } else {
+        let idx = WgcCaptureManager::slot_index(slot);
+        latest_frames[idx]
+            .as_ref()
+            .map(|f| (&f.texture, (f.width, f.height)))
+    }
+}
+
+fn map_curtain_style(raw: &str) -> CurtainStyle {
+    match raw {
+        "pure_black" | "solid_black" => CurtainStyle::PureBlack,
+        _ => CurtainStyle::SlateText,
+    }
+}
+
+fn parse_teams_resolution(raw: &str) -> (u32, u32) {
+    if raw.trim() == "1920x1080" {
+        (1920, 1080)
+    } else {
+        (1280, 720)
+    }
+}
+
+fn format_hotkey_conflicts(conflicts: &[HotkeyConflict]) -> Vec<(String, String)> {
+    conflicts
+        .iter()
+        .map(|c| {
+            (
+                c.action.as_id().to_string(),
+                format!("{}: {}", c.chord, c.reason),
+            )
+        })
+        .collect()
+}
+
+fn slot_hwnd_in_state(state: &StageState, slot: SlotId) -> Option<WindowId> {
+    let layout = match state {
+        StageState::Standby | StageState::Curtain { previous: None } => return None,
+        StageState::Live(l)
+        | StageState::Frozen { previous: l, .. }
+        | StageState::Curtain { previous: Some(l) }
+        | StageState::AutoShielded { previous: l, .. } => l,
+    };
+    match (layout, slot) {
+        (LiveLayout::Single(a), SlotId::A) => Some(a.hwnd),
+        (LiveLayout::Single(_), SlotId::B) => None,
+        (LiveLayout::Split { a, .. }, SlotId::A) => Some(a.hwnd),
+        (LiveLayout::Split { b, .. }, SlotId::B) => Some(b.hwnd),
+    }
+}
+
+fn stage_slots_snapshot(state: &StageState) -> Vec<(SlotId, WindowId, SlotFeed)> {
+    let layout = match state {
+        StageState::Standby | StageState::Curtain { previous: None } => return Vec::new(),
+        StageState::Live(l)
+        | StageState::Frozen { previous: l, .. }
+        | StageState::Curtain { previous: Some(l) }
+        | StageState::AutoShielded { previous: l, .. } => l,
+    };
+    match layout {
+        LiveLayout::Single(a) => vec![(SlotId::A, a.hwnd, a.feed)],
+        LiveLayout::Split { a, b, .. } => {
+            vec![(SlotId::A, a.hwnd, a.feed), (SlotId::B, b.hwnd, b.feed)]
+        }
+    }
+}
+
+fn active_primary_secondary_hwnds(state: &StageState) -> (Option<WindowId>, Option<WindowId>) {
+    let layout = match state {
+        StageState::Standby | StageState::Curtain { previous: None } => return (None, None),
+        StageState::Live(l)
+        | StageState::Frozen { previous: l, .. }
+        | StageState::Curtain { previous: Some(l) }
+        | StageState::AutoShielded { previous: l, .. } => l,
+    };
+    match layout {
+        LiveLayout::Single(a) => (Some(a.hwnd), None),
+        LiveLayout::Split { a, b, .. } => (Some(a.hwnd), Some(b.hwnd)),
+    }
+}
+
+fn stage_event_log_meta(event: &StageEvent) -> Option<(&'static str, WindowId, String, String)> {
+    match event {
+        StageEvent::SelectPrimary {
+            hwnd,
+            process_name,
+            title,
+        } => Some(("select_primary", *hwnd, process_name.clone(), title.clone())),
+        StageEvent::SelectSecondary {
+            hwnd,
+            process_name,
+            title,
+        } => Some((
+            "select_secondary",
+            *hwnd,
+            process_name.clone(),
+            title.clone(),
+        )),
+        _ => None,
+    }
+}
+
+fn is_window_alive(id: WindowId) -> bool {
+    if id.0 == 0 {
+        return false;
+    }
+    let hwnd = HWND(id.0 as usize as *mut c_void);
+    unsafe { IsWindow(Some(hwnd)).as_bool() }
+}
+
+fn shell_open(path: &Path, owner: HWND) {
+    let Some(s) = path.to_str() else {
+        return;
+    };
+    let wide = to_wide_nul(s);
+    unsafe {
+        let _ = ShellExecuteW(
+            Some(owner),
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+fn same_hdmi_geometry(a: &MonitorInfo, b: &MonitorInfo) -> bool {
+    a.device_name == b.device_name
+        && a.left == b.left
+        && a.top == b.top
+        && a.width == b.width
+        && a.height == b.height
+}
+
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_recovery_backoff_matches_100_500_1000_up_to_5_attempts() {
+        let mut backoff = DeviceRecoveryBackoff::new();
+        assert_eq!(backoff.next_delay(), Some(Duration::from_millis(100)));
+        assert_eq!(backoff.next_delay(), Some(Duration::from_millis(500)));
+        assert_eq!(backoff.next_delay(), Some(Duration::from_millis(1000)));
+        assert_eq!(backoff.next_delay(), Some(Duration::from_millis(1000)));
+        assert_eq!(backoff.next_delay(), Some(Duration::from_millis(1000)));
+        assert_eq!(backoff.next_delay(), None);
+        assert_eq!(backoff.attempts_used(), 5);
+    }
+
+    #[test]
+    fn curtain_style_and_teams_resolution_mapping_handle_variants() {
+        assert_eq!(map_curtain_style("pure_black"), CurtainStyle::PureBlack);
+        assert_eq!(map_curtain_style("solid_black"), CurtainStyle::PureBlack);
+        assert_eq!(map_curtain_style("slate_text"), CurtainStyle::SlateText);
+        assert_eq!(parse_teams_resolution("1920x1080"), (1920, 1080));
+        assert_eq!(parse_teams_resolution("1280x720"), (1280, 720));
+    }
+}

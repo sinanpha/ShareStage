@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core-domain"]
+members = ["crates/core-domain", "crates/win-platform"]
 
 [profile.release]
 opt-level = 3

@@ -1,12 +1,18 @@
 pub mod compositor;
 pub mod device;
+pub mod hdmi_sink;
 pub mod pip;
 pub mod shaders;
+pub mod sinks;
+pub mod teams_sink;
 
 pub use compositor::{CurtainStyle, RenderMode, RenderPlan, StageCompositor};
 pub use device::D3d11Context;
+pub use hdmi_sink::HdmiSink;
 pub use pip::{PipDownsampler, PipRateLimiter, PIP_HEIGHT, PIP_WIDTH};
 pub use shaders::{compile_embedded_shaders, CompiledShaders};
+pub use sinks::clamp_stage_client_size;
+pub use teams_sink::TeamsStageSink;
 
 /// Errors returned by the D3D11 renderer, shader compiler, and output sinks.
 #[derive(Debug, thiserror::Error)]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core-domain", "crates/win-platform", "crates/capture-wgc", "crates/render-d3d11"]
+members = ["crates/core-domain", "crates/win-platform", "crates/capture-wgc", "crates/render-d3d11", "crates/ui-hud"]
 
 [profile.release]
 opt-level = 3

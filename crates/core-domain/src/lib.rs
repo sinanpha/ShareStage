@@ -1,6 +1,7 @@
 pub mod config;
 pub mod layout;
 pub mod privacy;
+pub mod state;
 pub mod types;
 
 pub use config::{
@@ -9,4 +10,7 @@ pub use config::{
 };
 pub use layout::{compute_aspect_fit, compute_split_layout, RectF, SplitLayout, SplitRatio};
 pub use privacy::{PrivacyDecision, PrivacyRuleEngine, RuleCompileWarning, RuleId, TemporaryGrant};
+pub use state::{
+    LiveLayout, SlotFeed, SlotId, SlotState, StageEffect, StageEvent, StageMachine, StageState,
+};
 pub use types::{compute_title_hash, MonitorInfo, SinkTarget, WindowId, WindowInfo};

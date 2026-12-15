@@ -161,7 +161,7 @@ impl PrivacyRuleEngine {
     }
 }
 
-fn normalize_process_name(raw: &str) -> String {
+pub(crate) fn normalize_process_name(raw: &str) -> String {
     raw.rsplit(['\\', '/'])
         .next()
         .unwrap_or(raw)

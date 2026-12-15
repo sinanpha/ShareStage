@@ -2,6 +2,7 @@ pub mod config;
 pub mod layout;
 pub mod privacy;
 pub mod state;
+pub mod telemetry;
 pub mod types;
 
 pub use config::{
@@ -13,4 +14,5 @@ pub use privacy::{PrivacyDecision, PrivacyRuleEngine, RuleCompileWarning, RuleId
 pub use state::{
     LiveLayout, SlotFeed, SlotId, SlotState, StageEffect, StageEvent, StageMachine, StageState,
 };
+pub use telemetry::PiiSafeWindowLog;
 pub use types::{compute_title_hash, MonitorInfo, SinkTarget, WindowId, WindowInfo};

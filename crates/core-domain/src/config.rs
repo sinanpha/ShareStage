@@ -66,26 +66,31 @@ pub struct PrivacyConfig {
     pub blocked_title_regexes: Vec<NamedRegexRule>,
 }
 
+pub(crate) const DEFAULT_BLOCKED_PROCESSES: &[&str] = &[
+    "zalo.exe",
+    "telegram.exe",
+    "whatsapp.exe",
+    "signal.exe",
+    "viber.exe",
+    "1password.exe",
+    "keepassxc.exe",
+    "bitwarden.exe",
+    "enpass.exe",
+    "olk.exe",
+    "outlook.exe",
+    "thunderbird.exe",
+];
+
 impl Default for PrivacyConfig {
     fn default() -> Self {
         Self {
             auto_shield_on_title_change: true,
             auto_resume_after_shield: false,
             auto_resume_delay_ms: 1500,
-            blocked_processes: vec![
-                "zalo.exe".to_string(),
-                "telegram.exe".to_string(),
-                "whatsapp.exe".to_string(),
-                "signal.exe".to_string(),
-                "viber.exe".to_string(),
-                "1password.exe".to_string(),
-                "keepassxc.exe".to_string(),
-                "bitwarden.exe".to_string(),
-                "enpass.exe".to_string(),
-                "olk.exe".to_string(),
-                "outlook.exe".to_string(),
-                "thunderbird.exe".to_string(),
-            ],
+            blocked_processes: DEFAULT_BLOCKED_PROCESSES
+                .iter()
+                .map(|proc_name| (*proc_name).to_string())
+                .collect(),
             blocked_title_keywords: vec![
                 "Gmail".to_string(),
                 "Messenger".to_string(),

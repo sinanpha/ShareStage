@@ -1,0 +1,998 @@
+use core_domain::{RectF, SlotFeed, SplitRatio, StageState};
+
+use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
+
+const TITLEBAR_HEIGHT: f32 = 32.0;
+const CAPTION_BTN_WIDTH: f32 = 46.0;
+const NAV_EXPANDED_WIDTH: f32 = 280.0;
+const NAV_COLLAPSED_WIDTH: f32 = 48.0;
+const NAV_COLLAPSE_BREAKPOINT: f32 = 860.0;
+const NAV_ITEM_HEIGHT: f32 = 40.0;
+const NAV_MARGIN: f32 = 4.0;
+const CONTENT_MARGIN: f32 = 24.0;
+const CARD_PADDING: f32 = 16.0;
+const CARD_HEIGHT_DESC: f32 = 64.0;
+const CARD_HEIGHT_COMPACT: f32 = 48.0;
+const SIBLING_GAP: f32 = 4.0;
+const GROUP_GAP: f32 = 16.0;
+const SWITCH_WIDTH: f32 = 40.0;
+const SWITCH_HEIGHT: f32 = 20.0;
+const BUTTON_HEIGHT: f32 = 32.0;
+const BUTTON_MIN_WIDTH: f32 = 120.0;
+const DIALOG_PADDING: f32 = 24.0;
+const DIALOG_FOOTER_HEIGHT: f32 = 80.0;
+
+/// Interactive bounding box produced by the pure layout engine for hit-testing, focus rings, and painting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutRect {
+    pub target: Target,
+    pub rect: RectF,
+    pub focusable: bool,
+}
+
+#[inline]
+fn normalize_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+#[inline]
+fn snap_rect(lx: f32, ly: f32, lw: f32, lh: f32, scale: f32) -> RectF {
+    let x1 = (lx * scale).round();
+    let y1 = (ly * scale).round();
+    let x2 = ((lx + lw) * scale).round();
+    let y2 = ((ly + lh) * scale).round();
+    RectF {
+        x: x1,
+        y: y1,
+        width: (x2 - x1).max(0.0),
+        height: (y2 - y1).max(0.0),
+    }
+}
+
+/// Returns the logical width of the `NavigationView` pane (`280` expanded or `48` collapsed).
+pub fn nav_logical_width(model: &UiModel, logical_w: f32) -> f32 {
+    if logical_w < NAV_COLLAPSE_BREAKPOINT || model.nav_manual_collapsed {
+        NAV_COLLAPSED_WIDTH
+    } else {
+        NAV_EXPANDED_WIDTH
+    }
+}
+
+struct ContentCtx<'a> {
+    out: &'a mut Vec<LayoutRect>,
+    scale: f32,
+    viewport_top_px: f32,
+    viewport_bottom_px: f32,
+}
+
+impl<'a> ContentCtx<'a> {
+    fn push(&mut self, target: Target, logical: RectF, focusable: bool) {
+        let r = snap_rect(
+            logical.x,
+            logical.y,
+            logical.width,
+            logical.height,
+            self.scale,
+        );
+        if r.width <= 0.0
+            || r.height <= 0.0
+            || r.y + r.height <= self.viewport_top_px
+            || r.y >= self.viewport_bottom_px
+        {
+            return;
+        }
+        let top = r.y.max(self.viewport_top_px);
+        let bottom = (r.y + r.height).min(self.viewport_bottom_px);
+        if bottom - top >= 1.0 {
+            self.out.push(LayoutRect {
+                target,
+                rect: RectF {
+                    x: r.x,
+                    y: top,
+                    width: r.width,
+                    height: bottom - top,
+                },
+                focusable,
+            });
+        }
+    }
+}
+
+fn layout_dialog_buttons(logical_w: f32, logical_h: f32, scale: f32) -> Vec<LayoutRect> {
+    let dlg_w = (logical_w - DIALOG_PADDING * 2.0).clamp(280.0, 460.0);
+    let dlg_h = 220.0_f32.min((logical_h - DIALOG_PADDING * 2.0).max(160.0));
+    let dlg_x = ((logical_w - dlg_w) * 0.5).max(0.0);
+    let dlg_y = ((logical_h - dlg_h) * 0.5).max(0.0);
+    let footer_y = dlg_y + dlg_h - DIALOG_FOOTER_HEIGHT;
+    let btn_y = footer_y + (DIALOG_FOOTER_HEIGHT - BUTTON_HEIGHT) * 0.5;
+    let btn_gap = 8.0;
+    let max_btn_w = ((dlg_w - DIALOG_PADDING * 2.0 - btn_gap) * 0.5).max(60.0);
+    let btn_w = BUTTON_MIN_WIDTH.min(max_btn_w);
+    let cancel_x = dlg_x + dlg_w - DIALOG_PADDING - btn_w;
+    let primary_x = cancel_x - btn_gap - btn_w;
+
+    vec![
+        LayoutRect {
+            target: Target::DialogPrimary,
+            rect: snap_rect(primary_x, btn_y, btn_w, BUTTON_HEIGHT, scale),
+            focusable: true,
+        },
+        LayoutRect {
+            target: Target::DialogCancel,
+            rect: snap_rect(cancel_x, btn_y, btn_w, BUTTON_HEIGHT, scale),
+            focusable: true,
+        },
+    ]
+}
+
+fn is_soft_minimized(state: &StageState) -> bool {
+    match state {
+        StageState::Frozen {
+            soft_minimize: true,
+            ..
+        } => true,
+        StageState::Live(core_domain::LiveLayout::Split { a, b, .. }) => {
+            a.feed == SlotFeed::SoftFrozen || b.feed == SlotFeed::SoftFrozen
+        }
+        _ => false,
+    }
+}
+
+/// Computes the Control Center hit-test layout in physical pixels for client size `w x h` at DPI `scale`.
+pub fn compute_control_center_layout(
+    model: &UiModel,
+    w: f32,
+    h: f32,
+    scale: f32,
+) -> Vec<LayoutRect> {
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    let scale = normalize_scale(scale);
+    let logical_w = w / scale;
+    let logical_h = h / scale;
+
+    if !matches!(model.dialog, DialogState::None) {
+        return layout_dialog_buttons(logical_w, logical_h, scale);
+    }
+
+    let mut out = Vec::with_capacity(32);
+
+    // 1. Custom 32 px Titlebar caption buttons (NOT in Tab order).
+    let min_x = (logical_w - CAPTION_BTN_WIDTH * 3.0).max(0.0);
+    let max_x = (logical_w - CAPTION_BTN_WIDTH * 2.0).max(min_x);
+    let close_x = (logical_w - CAPTION_BTN_WIDTH).max(max_x);
+    out.push(LayoutRect {
+        target: Target::Minimize,
+        rect: snap_rect(min_x, 0.0, max_x - min_x, TITLEBAR_HEIGHT, scale),
+        focusable: false,
+    });
+    out.push(LayoutRect {
+        target: Target::Maximize,
+        rect: snap_rect(max_x, 0.0, close_x - max_x, TITLEBAR_HEIGHT, scale),
+        focusable: false,
+    });
+    out.push(LayoutRect {
+        target: Target::Close,
+        rect: snap_rect(close_x, 0.0, logical_w - close_x, TITLEBAR_HEIGHT, scale),
+        focusable: false,
+    });
+
+    // 2. NavigationView (280 px expanded, 48 px collapsed when logical width < 860 or toggled).
+    let nav_w = nav_logical_width(model, logical_w);
+    let item_w = (nav_w - NAV_MARGIN * 2.0).max(16.0);
+    out.push(LayoutRect {
+        target: Target::NavToggle,
+        rect: snap_rect(NAV_MARGIN, TITLEBAR_HEIGHT + NAV_MARGIN, 40.0, 36.0, scale),
+        focusable: true,
+    });
+
+    let mut nav_y = TITLEBAR_HEIGHT + NAV_MARGIN + 36.0 + 8.0;
+    for tab in [
+        ControlCenterTab::Present,
+        ControlCenterTab::Privacy,
+        ControlCenterTab::Hotkeys,
+        ControlCenterTab::Display,
+    ] {
+        out.push(LayoutRect {
+            target: Target::NavItem(tab),
+            rect: snap_rect(NAV_MARGIN, nav_y, item_w, NAV_ITEM_HEIGHT, scale),
+            focusable: true,
+        });
+        nav_y += NAV_ITEM_HEIGHT + NAV_MARGIN;
+    }
+
+    let min_footer_top = nav_y + GROUP_GAP;
+    let exit_y = (logical_h - NAV_MARGIN - NAV_ITEM_HEIGHT)
+        .max(min_footer_top + NAV_ITEM_HEIGHT + NAV_MARGIN);
+    let settings_y = exit_y - NAV_ITEM_HEIGHT - NAV_MARGIN;
+    if exit_y + NAV_ITEM_HEIGHT <= logical_h + 0.01 {
+        out.push(LayoutRect {
+            target: Target::NavItem(ControlCenterTab::Settings),
+            rect: snap_rect(NAV_MARGIN, settings_y, item_w, NAV_ITEM_HEIGHT, scale),
+            focusable: true,
+        });
+        out.push(LayoutRect {
+            target: Target::NavExit,
+            rect: snap_rect(NAV_MARGIN, exit_y, item_w, NAV_ITEM_HEIGHT, scale),
+            focusable: true,
+        });
+    }
+
+    // 3. Active tab content area (starts after 24 px margin below titlebar).
+    let content_x = nav_w + CONTENT_MARGIN;
+    let content_w = (logical_w - nav_w - CONTENT_MARGIN * 2.0).max(160.0);
+    let viewport_top_px = (TITLEBAR_HEIGHT * scale).round();
+    let viewport_bottom_px = (logical_h * scale).round();
+    let scroll_l = (model.scroll_y / scale).max(0.0);
+    let mut y = TITLEBAR_HEIGHT + CONTENT_MARGIN - scroll_l;
+    let mut ctx = ContentCtx {
+        out: &mut out,
+        scale,
+        viewport_top_px,
+        viewport_bottom_px,
+    };
+
+    // Page title (Subtitle 20, ~28 px tall) + 16 px group gap.
+    y += 28.0 + GROUP_GAP;
+
+    match model.tab {
+        ControlCenterTab::Present => {
+            // Hero live-preview & status card (visual only, 152 px) + 12 px gap.
+            y += 152.0 + 12.0;
+
+            // Primary action buttons row (32 px tall, min-width 120 px, wraps if narrow).
+            let mut actions = vec![
+                Target::PresentOpenSwitcher,
+                Target::PresentFreeze,
+                Target::PresentCurtain,
+            ];
+            if matches!(model.stage_state, StageState::AutoShielded { .. }) {
+                actions.push(Target::PresentResumeShield);
+            } else if is_soft_minimized(&model.stage_state) {
+                actions.push(Target::PresentRestoreMinimized);
+            }
+            let btn_w = BUTTON_MIN_WIDTH.min(content_w);
+            let btn_gap = 8.0;
+            let mut bx = content_x;
+            for target in actions {
+                if bx > content_x && bx + btn_w > content_x + content_w {
+                    bx = content_x;
+                    y += BUTTON_HEIGHT + 8.0;
+                }
+                ctx.push(
+                    target,
+                    RectF {
+                        x: bx,
+                        y,
+                        width: btn_w,
+                        height: BUTTON_HEIGHT,
+                    },
+                    true,
+                );
+                bx += btn_w + btn_gap;
+            }
+            y += BUTTON_HEIGHT + 12.0;
+
+            // Layout selector SettingsCard (48 px compact).
+            let seg_gap = 6.0;
+            let seg_w =
+                ((content_w - CARD_PADDING * 2.0 - 110.0) / 4.0 - seg_gap).clamp(44.0, 84.0);
+            let total_seg_w = seg_w * 4.0 + seg_gap * 3.0;
+            let mut sx = content_x + content_w - CARD_PADDING - total_seg_w;
+            let sy = y + (CARD_HEIGHT_COMPACT - BUTTON_HEIGHT) * 0.5;
+            for seg in [
+                Target::PresentSingleLayout,
+                Target::PresentRatio(SplitRatio::Even50),
+                Target::PresentRatio(SplitRatio::Left60),
+                Target::PresentRatio(SplitRatio::Left40),
+            ] {
+                ctx.push(
+                    seg,
+                    RectF {
+                        x: sx,
+                        y: sy,
+                        width: seg_w,
+                        height: BUTTON_HEIGHT,
+                    },
+                    true,
+                );
+                sx += seg_w + seg_gap;
+            }
+            y += CARD_HEIGHT_COMPACT + GROUP_GAP;
+
+            // HDMI SettingsCard (64 px with description).
+            let sw_x = content_x + content_w - CARD_PADDING - SWITCH_WIDTH;
+            ctx.push(
+                Target::PresentToggleHdmi,
+                RectF {
+                    x: sw_x,
+                    y: y + (CARD_HEIGHT_DESC - SWITCH_HEIGHT) * 0.5,
+                    width: SWITCH_WIDTH,
+                    height: SWITCH_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + SIBLING_GAP;
+
+            // Teams / Meet SettingsCard (64 px with optional Tuck button).
+            ctx.push(
+                Target::PresentToggleTeams,
+                RectF {
+                    x: sw_x,
+                    y: y + (CARD_HEIGHT_DESC - SWITCH_HEIGHT) * 0.5,
+                    width: SWITCH_WIDTH,
+                    height: SWITCH_HEIGHT,
+                },
+                true,
+            );
+            if model.teams_enabled {
+                let tuck_w = BUTTON_MIN_WIDTH.min((sw_x - content_x - 16.0).max(60.0));
+                ctx.push(
+                    Target::PresentTuckTeams,
+                    RectF {
+                        x: sw_x - CARD_PADDING - tuck_w,
+                        y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                        width: tuck_w,
+                        height: BUTTON_HEIGHT,
+                    },
+                    true,
+                );
+            }
+        }
+
+        ControlCenterTab::Privacy => {
+            if !model.privacy_manage_open {
+                let sw_x = content_x + content_w - CARD_PADDING - SWITCH_WIDTH;
+                for target in [
+                    Target::ToggleAutoShield,
+                    Target::ToggleAutoResume,
+                    Target::ToggleSmartCursor,
+                    Target::ToggleShowCursor,
+                ] {
+                    ctx.push(
+                        target,
+                        RectF {
+                            x: sw_x,
+                            y: y + (CARD_HEIGHT_DESC - SWITCH_HEIGHT) * 0.5,
+                            width: SWITCH_WIDTH,
+                            height: SWITCH_HEIGHT,
+                        },
+                        true,
+                    );
+                    y += CARD_HEIGHT_DESC + SIBLING_GAP;
+                }
+                y += GROUP_GAP - SIBLING_GAP;
+                let btn_x = content_x + content_w - CARD_PADDING - BUTTON_MIN_WIDTH;
+                ctx.push(
+                    Target::PrivacyManageToggle,
+                    RectF {
+                        x: btn_x,
+                        y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                        width: BUTTON_MIN_WIDTH,
+                        height: BUTTON_HEIGHT,
+                    },
+                    true,
+                );
+            } else {
+                // Manage view top bar: Back + Restore Defaults.
+                let reset_w = 168.0_f32.min((content_w - BUTTON_MIN_WIDTH - 8.0).max(120.0));
+                ctx.push(
+                    Target::PrivacyManageToggle,
+                    RectF {
+                        x: content_x,
+                        y,
+                        width: BUTTON_MIN_WIDTH,
+                        height: BUTTON_HEIGHT,
+                    },
+                    true,
+                );
+                ctx.push(
+                    Target::PrivacyResetDefaults,
+                    RectF {
+                        x: content_x + content_w - reset_w,
+                        y,
+                        width: reset_w,
+                        height: BUTTON_HEIGHT,
+                    },
+                    true,
+                );
+                y += BUTTON_HEIGHT + GROUP_GAP;
+
+                // Add input + Add submit button.
+                let input_w = (content_w - BUTTON_MIN_WIDTH - 8.0).max(80.0);
+                ctx.push(
+                    Target::PrivacyAddInput,
+                    RectF {
+                        x: content_x,
+                        y,
+                        width: input_w,
+                        height: BUTTON_HEIGHT,
+                    },
+                    true,
+                );
+                ctx.push(
+                    Target::PrivacyAddSubmit,
+                    RectF {
+                        x: content_x + content_w - BUTTON_MIN_WIDTH,
+                        y,
+                        width: BUTTON_MIN_WIDTH,
+                        height: BUTTON_HEIGHT,
+                    },
+                    true,
+                );
+                y += BUTTON_HEIGHT + GROUP_GAP;
+
+                // Section 1: Blocked processes.
+                y += 24.0 + 8.0;
+                let rm_x = content_x + content_w - CARD_PADDING - BUTTON_MIN_WIDTH;
+                for idx in 0..model.config.privacy.blocked_processes.len() {
+                    ctx.push(
+                        Target::PrivacyRemoveProcess(idx),
+                        RectF {
+                            x: rm_x,
+                            y: y + (CARD_HEIGHT_COMPACT - BUTTON_HEIGHT) * 0.5,
+                            width: BUTTON_MIN_WIDTH,
+                            height: BUTTON_HEIGHT,
+                        },
+                        true,
+                    );
+                    y += CARD_HEIGHT_COMPACT + SIBLING_GAP;
+                }
+
+                // Section 2: Blocked title keywords.
+                y += GROUP_GAP + 24.0 + 8.0;
+                for idx in 0..model.config.privacy.blocked_title_keywords.len() {
+                    ctx.push(
+                        Target::PrivacyRemoveKeyword(idx),
+                        RectF {
+                            x: rm_x,
+                            y: y + (CARD_HEIGHT_COMPACT - BUTTON_HEIGHT) * 0.5,
+                            width: BUTTON_MIN_WIDTH,
+                            height: BUTTON_HEIGHT,
+                        },
+                        true,
+                    );
+                    y += CARD_HEIGHT_COMPACT + SIBLING_GAP;
+                }
+            }
+        }
+
+        ControlCenterTab::Hotkeys => {
+            let btn_x = content_x + content_w - CARD_PADDING - BUTTON_MIN_WIDTH;
+            for (idx, action_id) in HOTKEY_ACTION_IDS.iter().enumerate() {
+                let has_conflict = model
+                    .hotkey_conflicts
+                    .iter()
+                    .any(|(act, _)| act == action_id);
+                let is_recording = model.recorder.action_id.as_deref() == Some(*action_id);
+                let card_h = if has_conflict || is_recording {
+                    CARD_HEIGHT_DESC
+                } else {
+                    CARD_HEIGHT_COMPACT
+                };
+                ctx.push(
+                    Target::HotkeyRow(idx),
+                    RectF {
+                        x: btn_x,
+                        y: y + (card_h - BUTTON_HEIGHT) * 0.5,
+                        width: BUTTON_MIN_WIDTH,
+                        height: BUTTON_HEIGHT,
+                    },
+                    true,
+                );
+                y += card_h + SIBLING_GAP;
+            }
+        }
+
+        ControlCenterTab::Display => {
+            let btn_x = content_x + content_w - CARD_PADDING - BUTTON_MIN_WIDTH;
+            let sw_x = content_x + content_w - CARD_PADDING - SWITCH_WIDTH;
+
+            ctx.push(
+                Target::DisplayCycleMonitor,
+                RectF {
+                    x: btn_x,
+                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                    width: BUTTON_MIN_WIDTH,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + SIBLING_GAP;
+
+            ctx.push(
+                Target::DisplayCycleTeamsRes,
+                RectF {
+                    x: btn_x,
+                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                    width: BUTTON_MIN_WIDTH,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + SIBLING_GAP;
+
+            ctx.push(
+                Target::DisplayToggleHdmiTopmost,
+                RectF {
+                    x: sw_x,
+                    y: y + (CARD_HEIGHT_DESC - SWITCH_HEIGHT) * 0.5,
+                    width: SWITCH_WIDTH,
+                    height: SWITCH_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + SIBLING_GAP;
+
+            ctx.push(
+                Target::DisplayCycleCurtainStyle,
+                RectF {
+                    x: btn_x,
+                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                    width: BUTTON_MIN_WIDTH,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + GROUP_GAP;
+
+            // Curtain message card (84 px tall: label on top, input + save button below).
+            let msg_y = y + 40.0;
+            let msg_input_w = (btn_x - 8.0 - (content_x + CARD_PADDING)).max(40.0);
+            ctx.push(
+                Target::DisplayCurtainMsgInput,
+                RectF {
+                    x: content_x + CARD_PADDING,
+                    y: msg_y,
+                    width: msg_input_w,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+            ctx.push(
+                Target::DisplayCurtainMsgSave,
+                RectF {
+                    x: btn_x,
+                    y: msg_y,
+                    width: BUTTON_MIN_WIDTH,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+        }
+
+        ControlCenterTab::Settings => {
+            let sw_x = content_x + content_w - CARD_PADDING - SWITCH_WIDTH;
+            let btn_x = content_x + content_w - CARD_PADDING - BUTTON_MIN_WIDTH;
+
+            ctx.push(
+                Target::SettingsToggleAutostart,
+                RectF {
+                    x: sw_x,
+                    y: y + (CARD_HEIGHT_DESC - SWITCH_HEIGHT) * 0.5,
+                    width: SWITCH_WIDTH,
+                    height: SWITCH_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + SIBLING_GAP;
+
+            ctx.push(
+                Target::SettingsToggleAutoHdmi,
+                RectF {
+                    x: sw_x,
+                    y: y + (CARD_HEIGHT_DESC - SWITCH_HEIGHT) * 0.5,
+                    width: SWITCH_WIDTH,
+                    height: SWITCH_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + GROUP_GAP;
+
+            ctx.push(
+                Target::SettingsOpenConfig,
+                RectF {
+                    x: btn_x,
+                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                    width: BUTTON_MIN_WIDTH,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + SIBLING_GAP;
+
+            ctx.push(
+                Target::SettingsOpenLogs,
+                RectF {
+                    x: btn_x,
+                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                    width: BUTTON_MIN_WIDTH,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+        }
+    }
+
+    out
+}
+
+/// Computes `(width_px, height_px, rects)` for the Floating Control Pill at DPI `scale`.
+pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
+    let scale = normalize_scale(scale);
+    let logical_h = 44.0;
+    let btn_y = 6.0;
+    let btn_h = BUTTON_HEIGHT;
+
+    let mut rects = Vec::with_capacity(10);
+    let mut x = 8.0;
+
+    rects.push(LayoutRect {
+        target: Target::PillStatusDot,
+        rect: snap_rect(x, btn_y, 200.0, btn_h, scale),
+        focusable: true,
+    });
+    x += 200.0 + 12.0;
+
+    for (target, w) in [
+        (Target::PillSwitch, 64.0),
+        (Target::PillFreeze, 92.0),
+        (Target::PillCurtain, 64.0),
+    ] {
+        rects.push(LayoutRect {
+            target,
+            rect: snap_rect(x, btn_y, w, btn_h, scale),
+            focusable: true,
+        });
+        x += w + 6.0;
+    }
+
+    if matches!(model.stage_state, StageState::AutoShielded { .. }) {
+        rects.push(LayoutRect {
+            target: Target::PillResumeShield,
+            rect: snap_rect(x, btn_y, 84.0, btn_h, scale),
+            focusable: true,
+        });
+        x += 84.0 + 6.0;
+    } else if is_soft_minimized(&model.stage_state) {
+        rects.push(LayoutRect {
+            target: Target::PillRestoreMinimized,
+            rect: snap_rect(x, btn_y, 84.0, btn_h, scale),
+            focusable: true,
+        });
+        x += 84.0 + 6.0;
+    }
+
+    x += 6.0; // Total 12 px divider gap before sink toggles.
+
+    for (target, w) in [
+        (Target::PillHdmi, 64.0),
+        (Target::PillTeams, 68.0),
+        (Target::PillSettings, 32.0),
+    ] {
+        rects.push(LayoutRect {
+            target,
+            rect: snap_rect(x, btn_y, w, btn_h, scale),
+            focusable: true,
+        });
+        x += w + 6.0;
+    }
+
+    let logical_w = x + 2.0;
+    (
+        (logical_w * scale).round(),
+        (logical_h * scale).round(),
+        rects,
+    )
+}
+
+/// Computes `(width_px, height_px, rects)` for the Spotlight Quick Switcher at DPI `scale`.
+pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
+    let scale = normalize_scale(scale);
+    let logical_w = 680.0;
+    let pad = 16.0;
+
+    let safe = model.filtered_safe_windows();
+    let blocked = model.filtered_blocked_windows();
+    let safe_count = safe.len().min(9);
+    let blocked_visible = if model.privacy_show_blocked_in_switcher {
+        blocked.len().min(6)
+    } else {
+        0
+    };
+
+    let mut rects = Vec::with_capacity(2 + safe_count * 2 + blocked_visible);
+    let mut y = 12.0;
+
+    // Top search box.
+    rects.push(LayoutRect {
+        target: Target::SwitcherSearchInput,
+        rect: snap_rect(pad, y, logical_w - pad * 2.0, 36.0, scale),
+        focusable: true,
+    });
+    y += 36.0 + 12.0;
+
+    if safe_count == 0 {
+        y += 44.0;
+    } else {
+        let split_w = 48.0;
+        let split_x = logical_w - pad - split_w;
+        let main_w = split_x - pad - 8.0;
+        for i in 0..safe_count {
+            rects.push(LayoutRect {
+                target: Target::SwitcherSelectSafe(i),
+                rect: snap_rect(pad, y, main_w, 40.0, scale),
+                focusable: true,
+            });
+            rects.push(LayoutRect {
+                target: Target::SwitcherSplitSafe(i),
+                rect: snap_rect(split_x, y + 4.0, split_w, BUTTON_HEIGHT, scale),
+                focusable: true,
+            });
+            y += 44.0;
+        }
+    }
+
+    if !blocked.is_empty() {
+        y += 8.0;
+        let toggle_w = 88.0;
+        rects.push(LayoutRect {
+            target: Target::SwitcherToggleBlocked,
+            rect: snap_rect(logical_w - pad - toggle_w, y + 3.0, toggle_w, 30.0, scale),
+            focusable: true,
+        });
+        y += 40.0;
+
+        if model.privacy_show_blocked_in_switcher {
+            let unlock_x = logical_w - pad - BUTTON_MIN_WIDTH;
+            for j in 0..blocked_visible {
+                rects.push(LayoutRect {
+                    target: Target::SwitcherUnlockBlocked(j),
+                    rect: snap_rect(unlock_x, y + 4.0, BUTTON_MIN_WIDTH, BUTTON_HEIGHT, scale),
+                    focusable: true,
+                });
+                y += 44.0;
+            }
+        }
+    }
+
+    y += 8.0 + 36.0;
+    let min_h = if matches!(model.dialog, DialogState::None) {
+        240.0
+    } else {
+        280.0
+    };
+    let logical_h = y.max(min_h);
+
+    if !matches!(model.dialog, DialogState::None) {
+        let dlg_rects = layout_dialog_buttons(logical_w, logical_h, scale);
+        return (
+            (logical_w * scale).round(),
+            (logical_h * scale).round(),
+            dlg_rects,
+        );
+    }
+
+    (
+        (logical_w * scale).round(),
+        (logical_h * scale).round(),
+        rects,
+    )
+}
+
+/// Computes `(width_px, height_px, preview_rect_px)` for the Live PiP Flyout at DPI `scale`.
+pub fn compute_pip_layout(scale: f32) -> (f32, f32, RectF) {
+    let scale = normalize_scale(scale);
+    let w = (256.0 * scale).round();
+    let h = (175.0 * scale).round();
+    let preview = snap_rect(8.0, 8.0, 240.0, 135.0, scale);
+    (w, h, preview)
+}
+
+/// Returns the interactive `Target` containing `(x, y)` using half-open `[x, x + w) × [y, y + h)` bounds.
+pub fn hit_test(rects: &[LayoutRect], x: f32, y: f32) -> Option<Target> {
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    rects
+        .iter()
+        .rev()
+        .find(|lr| {
+            lr.rect.width > 0.0
+                && lr.rect.height > 0.0
+                && x >= lr.rect.x
+                && x < lr.rect.x + lr.rect.width
+                && y >= lr.rect.y
+                && y < lr.rect.y + lr.rect.height
+        })
+        .map(|lr| lr.target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ControlCenterTab, DialogState};
+    use core_domain::{LiveLayout, SlotFeed, SlotId, SlotState, StageState, WindowId};
+
+    fn assert_no_overlaps(rects: &[LayoutRect], bounds_w: f32, bounds_h: f32, ctx: &str) {
+        assert!(!rects.is_empty(), "{ctx}: expected non-empty layout");
+        for (i, a) in rects.iter().enumerate() {
+            assert!(
+                a.rect.width > 0.0 && a.rect.height > 0.0,
+                "{ctx}: non-positive rect at {i}: {:?}",
+                a
+            );
+            assert!(
+                a.rect.x >= 0.0
+                    && a.rect.y >= 0.0
+                    && a.rect.x + a.rect.width <= bounds_w + 0.01
+                    && a.rect.y + a.rect.height <= bounds_h + 0.01,
+                "{ctx}: rect {:?} overflows ({bounds_w}x{bounds_h})",
+                a
+            );
+            for b in rects.iter().skip(i + 1) {
+                let overlap_x =
+                    a.rect.x < b.rect.x + b.rect.width && a.rect.x + a.rect.width > b.rect.x;
+                let overlap_y =
+                    a.rect.y < b.rect.y + b.rect.height && a.rect.y + a.rect.height > b.rect.y;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "{ctx}: overlapping targets {:?} and {:?}",
+                    a,
+                    b
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn control_center_pill_and_switcher_have_no_overlapping_targets_across_dpis() {
+        let mut m = UiModel::new_for_test();
+        m.teams_enabled = true;
+
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            for tab in [
+                ControlCenterTab::Present,
+                ControlCenterTab::Privacy,
+                ControlCenterTab::Hotkeys,
+                ControlCenterTab::Display,
+                ControlCenterTab::Settings,
+            ] {
+                let mut mt = m.clone();
+                mt.tab = tab;
+                let w = 960.0 * scale;
+                let h = 640.0 * scale;
+                let rects = compute_control_center_layout(&mt, w, h, scale);
+                assert_no_overlaps(&rects, w, h, &format!("tab={tab:?} scale={scale}"));
+
+                let nav_toggle = rects
+                    .iter()
+                    .find(|r| r.target == Target::NavToggle)
+                    .unwrap();
+                assert!((nav_toggle.rect.width - 40.0 * scale).abs() <= 1.0);
+                let nav_present = rects
+                    .iter()
+                    .find(|r| r.target == Target::NavItem(ControlCenterTab::Present))
+                    .unwrap();
+                assert!((nav_present.rect.width - 272.0 * scale).abs() <= 1.0);
+            }
+
+            // Narrow window (< 860 logical) auto-collapses NavigationView to 48 * scale (items 40 * scale).
+            let narrow_w = 800.0 * scale;
+            let narrow_h = 640.0 * scale;
+            let narrow_rects = compute_control_center_layout(&m, narrow_w, narrow_h, scale);
+            assert_no_overlaps(
+                &narrow_rects,
+                narrow_w,
+                narrow_h,
+                &format!("narrow scale={scale}"),
+            );
+            let collapsed_nav = narrow_rects
+                .iter()
+                .find(|r| r.target == Target::NavItem(ControlCenterTab::Present))
+                .unwrap();
+            assert!((collapsed_nav.rect.width - 40.0 * scale).abs() <= 1.0);
+
+            // Privacy manage subview (with scrolling) & Dialog overlay.
+            let mut m_manage = m.clone();
+            m_manage.tab = ControlCenterTab::Privacy;
+            m_manage.privacy_manage_open = true;
+            m_manage.scroll_y = 90.0 * scale;
+            let manage_rects =
+                compute_control_center_layout(&m_manage, 960.0 * scale, 640.0 * scale, scale);
+            assert_no_overlaps(
+                &manage_rects,
+                960.0 * scale,
+                640.0 * scale,
+                &format!("privacy-manage scale={scale}"),
+            );
+
+            let mut m_dlg = m.clone();
+            m_dlg.dialog = DialogState::CloseTeamsConfirm;
+            let dlg_rects =
+                compute_control_center_layout(&m_dlg, 960.0 * scale, 640.0 * scale, scale);
+            assert_no_overlaps(
+                &dlg_rects,
+                960.0 * scale,
+                640.0 * scale,
+                &format!("dialog scale={scale}"),
+            );
+
+            // Floating Pill (normal and AutoShielded).
+            let (pw, ph, pill_rects) = compute_pill_layout(&m, scale);
+            assert_no_overlaps(&pill_rects, pw, ph, &format!("pill scale={scale}"));
+
+            let mut m_shield = m.clone();
+            m_shield.stage_state = StageState::AutoShielded {
+                previous: LiveLayout::Single(SlotState {
+                    hwnd: WindowId(1),
+                    process_name: "chrome.exe".into(),
+                    title: "Gmail".into(),
+                    feed: SlotFeed::Live,
+                }),
+                slot: SlotId::A,
+                rule_id: core_domain::RuleId::TitleKeyword(0),
+                rule_label: "Gmail".into(),
+            };
+            let (pw2, ph2, pill_shield) = compute_pill_layout(&m_shield, scale);
+            assert_no_overlaps(
+                &pill_shield,
+                pw2,
+                ph2,
+                &format!("pill-shield scale={scale}"),
+            );
+
+            // Quick Switcher (collapsed & expanded blocked section).
+            let (sw, sh, sw_rects) = compute_switcher_layout(&m, scale);
+            assert_no_overlaps(&sw_rects, sw, sh, &format!("switcher scale={scale}"));
+
+            let mut m_sw_blk = m.clone();
+            m_sw_blk.privacy_show_blocked_in_switcher = true;
+            let (sw2, sh2, sw_blk_rects) = compute_switcher_layout(&m_sw_blk, scale);
+            assert_no_overlaps(
+                &sw_blk_rects,
+                sw2,
+                sh2,
+                &format!("switcher-blk scale={scale}"),
+            );
+
+            // PiP flyout.
+            let (pip_w, pip_h, pip_preview) = compute_pip_layout(scale);
+            assert!(pip_preview.x >= 0.0 && pip_preview.y >= 0.0);
+            assert!(pip_preview.x + pip_preview.width <= pip_w);
+            assert!(pip_preview.y + pip_preview.height <= pip_h);
+        }
+    }
+
+    #[test]
+    fn hit_test_resolves_adjacent_titlebar_edges_unambiguously() {
+        let m = UiModel::new_for_test();
+        let rects = compute_control_center_layout(&m, 960.0 * 1.25, 640.0 * 1.25, 1.25);
+        let min_r = rects
+            .iter()
+            .find(|r| r.target == Target::Minimize)
+            .unwrap()
+            .rect;
+        let max_r = rects
+            .iter()
+            .find(|r| r.target == Target::Maximize)
+            .unwrap()
+            .rect;
+        let close_r = rects
+            .iter()
+            .find(|r| r.target == Target::Close)
+            .unwrap()
+            .rect;
+
+        assert_eq!(hit_test(&rects, min_r.x, 4.0), Some(Target::Minimize));
+        assert_eq!(hit_test(&rects, max_r.x, 4.0), Some(Target::Maximize));
+        assert_eq!(hit_test(&rects, close_r.x, 4.0), Some(Target::Close));
+        assert_eq!(hit_test(&rects, -1.0, -1.0), None);
+        assert_eq!(hit_test(&rects, 960.0 * 1.25, 4.0), None);
+    }
+}

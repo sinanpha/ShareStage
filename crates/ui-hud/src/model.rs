@@ -1,0 +1,1481 @@
+use std::collections::HashSet;
+
+use core_domain::{
+    AppConfig, LiveLayout, MonitorInfo, PrivacyConfig, PrivacyDecision, RuleId, SlotFeed,
+    SplitRatio, StageEvent, StageState, WindowId, WindowInfo,
+};
+
+use crate::layout::LayoutRect;
+use crate::strings;
+use crate::text_input::TextInputState;
+
+const VK_BACK: u16 = 0x08;
+const VK_TAB: u16 = 0x09;
+const VK_RETURN: u16 = 0x0D;
+const VK_ESCAPE: u16 = 0x1B;
+const VK_SPACE: u16 = 0x20;
+const VK_END: u16 = 0x23;
+const VK_HOME: u16 = 0x24;
+const VK_LEFT: u16 = 0x25;
+const VK_RIGHT: u16 = 0x27;
+const VK_DELETE: u16 = 0x2E;
+const VK_A: u16 = 0x41;
+
+/// Ordered hotkey configuration keys corresponding to `Target::HotkeyRow(0..7)`.
+pub const HOTKEY_ACTION_IDS: [&str; 7] = [
+    "quick_switcher",
+    "toggle_freeze",
+    "toggle_curtain",
+    "toggle_hdmi",
+    "toggle_teams_stage",
+    "toggle_split",
+    "resume_shield",
+];
+
+/// Navigation tabs in the ShareStage Control Center window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ControlCenterTab {
+    Present,
+    Privacy,
+    Hotkeys,
+    Display,
+    Settings,
+}
+
+/// Active modal `ContentDialog` state rendered over Control Center or Quick Switcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogState {
+    None,
+    UnlockConfirm {
+        hwnd: WindowId,
+        rule_id: RuleId,
+        app_name: String,
+        rule_label: String,
+    },
+    CloseTeamsConfirm,
+}
+
+/// Active hotkey-recording target in the Hotkeys tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HotkeyRecorderState {
+    pub action_id: Option<String>,
+}
+
+/// Window row shown inside the Spotlight Quick Switcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerWindowEntry {
+    pub info: WindowInfo,
+    pub decision: PrivacyDecision,
+    pub is_active_primary: bool,
+    pub is_active_secondary: bool,
+}
+
+/// Pure, OS-independent UI model for Control Center, Floating Pill, PiP Flyout, and Quick Switcher.
+#[derive(Debug, Clone)]
+pub struct UiModel {
+    pub tab: ControlCenterTab,
+    pub nav_manual_collapsed: bool,
+    pub dialog: DialogState,
+    pub recorder: HotkeyRecorderState,
+    pub config: AppConfig,
+    pub stage_state: StageState,
+    pub hdmi_enabled: bool,
+    pub hdmi_topmost: bool,
+    pub teams_enabled: bool,
+    pub monitors: Vec<MonitorInfo>,
+    pub windows: Vec<PickerWindowEntry>,
+    pub hotkey_conflicts: Vec<(String, String)>,
+    pub switcher_search: TextInputState,
+    pub privacy_add_input: TextInputState,
+    pub curtain_msg_input: TextInputState,
+    pub privacy_show_blocked_in_switcher: bool,
+    pub privacy_manage_open: bool,
+    pub pip_hovered: bool,
+    pub busy_keys: HashSet<String>,
+    pub status_banner: Option<String>,
+    pub hover: Option<Target>,
+    pub pressed: Option<Target>,
+    pub keyboard_focus: Option<Target>,
+    pub scroll_y: f32,
+    pub maximized: bool,
+}
+
+/// Normalized input events delivered from the Win32 message loop or unit tests.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiEvent {
+    MouseMove(f32, f32),
+    MouseLeave,
+    MouseDown(f32, f32),
+    MouseUp(f32, f32),
+    CaptureChanged,
+    Scroll(f32),
+    KeyDown {
+        vk: u16,
+        shift: bool,
+        ctrl: bool,
+        is_repeat: bool,
+    },
+    Char(char),
+    Paste(String),
+    ImeComposition(String),
+    ImeCommit(String),
+    ImeEnd,
+    WindowCloseRequested,
+    TeamsStageCloseRequested {
+        is_live: bool,
+    },
+    WindowActivated,
+    WorkerCompleted {
+        key: String,
+        ok: bool,
+        message: Option<String>,
+    },
+}
+
+/// Side-effect commands emitted by `UiModel::handle` for the platform/runtime layer to execute.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum UiCommand {
+    CloseWindow,
+    MinimizeWindow,
+    MaximizeOrRestore,
+    OpenSwitcher,
+    CloseSwitcher,
+    OpenControlCenter,
+    OpenConfigFile,
+    OpenLogsDir,
+    ExitApp,
+    Stage(StageEvent),
+    ToggleHdmi,
+    SetHdmiTopmost(bool),
+    ToggleTeams,
+    TuckTeams,
+    SaveConfig(AppConfig),
+    SetAutostart(bool),
+    RebindHotkey { action: String, chord: String },
+    ReloadRealState,
+    RestoreMinimizedWindow(WindowId),
+}
+
+/// Interactive hit-test target across all ShareStage HUD surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Target {
+    Minimize,
+    Maximize,
+    Close,
+    NavToggle,
+    NavItem(ControlCenterTab),
+    NavExit,
+    PillStatusDot,
+    PillSwitch,
+    PillFreeze,
+    PillCurtain,
+    PillHdmi,
+    PillTeams,
+    PillSettings,
+    PillResumeShield,
+    PillRestoreMinimized,
+    PresentOpenSwitcher,
+    PresentFreeze,
+    PresentCurtain,
+    PresentSingleLayout,
+    PresentRatio(SplitRatio),
+    PresentToggleHdmi,
+    PresentToggleTeams,
+    PresentTuckTeams,
+    PresentResumeShield,
+    PresentRestoreMinimized,
+    ToggleAutoShield,
+    ToggleAutoResume,
+    ToggleSmartCursor,
+    ToggleShowCursor,
+    PrivacyManageToggle,
+    PrivacyAddInput,
+    PrivacyAddSubmit,
+    PrivacyRemoveProcess(usize),
+    PrivacyRemoveKeyword(usize),
+    PrivacyResetDefaults,
+    HotkeyRow(usize),
+    DisplayCycleMonitor,
+    DisplayCycleTeamsRes,
+    DisplayToggleHdmiTopmost,
+    DisplayCycleCurtainStyle,
+    DisplayCurtainMsgInput,
+    DisplayCurtainMsgSave,
+    SettingsToggleAutostart,
+    SettingsToggleAutoHdmi,
+    SettingsOpenConfig,
+    SettingsOpenLogs,
+    SwitcherSearchInput,
+    SwitcherSelectSafe(usize),
+    SwitcherSplitSafe(usize),
+    SwitcherToggleBlocked,
+    SwitcherUnlockBlocked(usize),
+    DialogPrimary,
+    DialogCancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveInput {
+    SwitcherSearch,
+    PrivacyAdd,
+    CurtainMsg,
+}
+
+impl UiModel {
+    /// Creates a new UI model initialized from `config` in `Standby`.
+    pub fn new(config: AppConfig) -> Self {
+        let curtain_msg = config.stage.curtain_message.clone();
+        let curtain_cursor = curtain_msg.len();
+        Self {
+            tab: ControlCenterTab::Present,
+            nav_manual_collapsed: false,
+            dialog: DialogState::None,
+            recorder: HotkeyRecorderState::default(),
+            config,
+            stage_state: StageState::Standby,
+            hdmi_enabled: false,
+            hdmi_topmost: true,
+            teams_enabled: false,
+            monitors: Vec::new(),
+            windows: Vec::new(),
+            hotkey_conflicts: Vec::new(),
+            switcher_search: TextInputState::default(),
+            privacy_add_input: TextInputState::default(),
+            curtain_msg_input: TextInputState {
+                value: curtain_msg,
+                cursor: curtain_cursor,
+                selection: None,
+                ime_composition: None,
+                focused: false,
+            },
+            privacy_show_blocked_in_switcher: false,
+            privacy_manage_open: false,
+            pip_hovered: false,
+            busy_keys: HashSet::new(),
+            status_banner: None,
+            hover: None,
+            pressed: None,
+            keyboard_focus: None,
+            scroll_y: 0.0,
+            maximized: false,
+        }
+    }
+
+    /// Creates a populated UI model suitable for pure unit, layout, and headless paint tests.
+    pub fn new_for_test() -> Self {
+        let mut model = Self::new(AppConfig::default());
+        model.monitors = vec![
+            MonitorInfo {
+                device_name: r"\\.\DISPLAY1".to_string(),
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                is_primary: true,
+                dpi: 96,
+            },
+            MonitorInfo {
+                device_name: r"\\.\DISPLAY2".to_string(),
+                left: 1920,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                is_primary: false,
+                dpi: 96,
+            },
+        ];
+        model.windows = vec![
+            PickerWindowEntry {
+                info: WindowInfo {
+                    id: WindowId(101),
+                    title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+                    process_name: "excel.exe".to_string(),
+                    class_name: "XLMAIN".to_string(),
+                    width: 1280,
+                    height: 800,
+                    is_minimized: false,
+                },
+                decision: PrivacyDecision::Allowed,
+                is_active_primary: false,
+                is_active_secondary: false,
+            },
+            PickerWindowEntry {
+                info: WindowInfo {
+                    id: WindowId(102),
+                    title: "Google Slides: Kế hoạch Q1".to_string(),
+                    process_name: "chrome.exe".to_string(),
+                    class_name: "Chrome_WidgetWin_1".to_string(),
+                    width: 1440,
+                    height: 900,
+                    is_minimized: false,
+                },
+                decision: PrivacyDecision::Allowed,
+                is_active_primary: false,
+                is_active_secondary: false,
+            },
+            PickerWindowEntry {
+                info: WindowInfo {
+                    id: WindowId(103),
+                    title: "Nhóm Dự án - Zalo".to_string(),
+                    process_name: "zalo.exe".to_string(),
+                    class_name: "Qt5152QWindowIcon".to_string(),
+                    width: 960,
+                    height: 720,
+                    is_minimized: false,
+                },
+                decision: PrivacyDecision::Blocked {
+                    rule_id: RuleId::Process(0),
+                    label: "zalo.exe".to_string(),
+                },
+                is_active_primary: false,
+                is_active_secondary: false,
+            },
+        ];
+        model
+    }
+
+    /// Returns `true` while any asynchronous worker operation is in flight.
+    pub fn is_busy(&self) -> bool {
+        !self.busy_keys.is_empty()
+    }
+
+    /// Returns all safe (`Allowed`) windows matching `switcher_search`.
+    pub fn filtered_safe_windows(&self) -> Vec<&PickerWindowEntry> {
+        let query = self.switcher_search.value.trim().to_lowercase();
+        self.windows
+            .iter()
+            .filter(|entry| {
+                matches!(entry.decision, PrivacyDecision::Allowed)
+                    && matches_query(&entry.info, &query)
+            })
+            .collect()
+    }
+
+    /// Returns all privacy-blocked windows matching `switcher_search`.
+    pub fn filtered_blocked_windows(&self) -> Vec<&PickerWindowEntry> {
+        let query = self.switcher_search.value.trim().to_lowercase();
+        self.windows
+            .iter()
+            .filter(|entry| {
+                matches!(entry.decision, PrivacyDecision::Blocked { .. })
+                    && matches_query(&entry.info, &query)
+            })
+            .collect()
+    }
+
+    /// Processes a UI event against the supplied hit-test `rects` and emits runtime commands.
+    pub fn handle(&mut self, event: UiEvent, rects: &[LayoutRect]) -> Vec<UiCommand> {
+        match event {
+            UiEvent::WindowActivated => vec![UiCommand::ReloadRealState],
+            UiEvent::WorkerCompleted { key, ok, message } => {
+                self.busy_keys.remove(&key);
+                if ok || message.is_some() {
+                    self.status_banner = message;
+                }
+                vec![UiCommand::ReloadRealState]
+            }
+            UiEvent::WindowCloseRequested => {
+                if self.is_busy() {
+                    Vec::new()
+                } else {
+                    vec![UiCommand::CloseWindow]
+                }
+            }
+            UiEvent::TeamsStageCloseRequested { is_live } => {
+                if self.is_busy() {
+                    return Vec::new();
+                }
+                if is_live {
+                    self.dialog = DialogState::CloseTeamsConfirm;
+                    self.keyboard_focus = None;
+                    self.hover = None;
+                    self.pressed = None;
+                    Vec::new()
+                } else {
+                    vec![UiCommand::ToggleTeams]
+                }
+            }
+            UiEvent::MouseMove(x, y) => {
+                let hit = crate::layout::hit_test(rects, x, y);
+                self.hover = hit;
+                self.pip_hovered = matches!(hit, Some(Target::PillStatusDot));
+                Vec::new()
+            }
+            UiEvent::MouseLeave => {
+                self.hover = None;
+                self.pip_hovered = false;
+                Vec::new()
+            }
+            UiEvent::CaptureChanged => {
+                self.pressed = None;
+                Vec::new()
+            }
+            UiEvent::Scroll(delta) => {
+                if !self.is_busy() && matches!(self.dialog, DialogState::None) {
+                    self.scroll_y = (self.scroll_y - delta).max(0.0);
+                }
+                Vec::new()
+            }
+            UiEvent::MouseDown(x, y) => {
+                let hit = crate::layout::hit_test(rects, x, y);
+                if self.is_busy() && !matches!(hit, Some(Target::Minimize)) {
+                    return Vec::new();
+                }
+                self.keyboard_focus = None;
+                self.pressed = hit;
+                self.sync_input_focus_from_target(hit);
+                if !matches!(hit, Some(Target::HotkeyRow(_))) {
+                    self.recorder.action_id = None;
+                }
+                Vec::new()
+            }
+            UiEvent::MouseUp(x, y) => {
+                let pressed = self.pressed.take();
+                let released_on = crate::layout::hit_test(rects, x, y);
+                self.hover = released_on;
+                let Some(target) = pressed else {
+                    return Vec::new();
+                };
+                if released_on != Some(target) {
+                    return Vec::new();
+                }
+                if self.is_busy() && !matches!(target, Target::Minimize) {
+                    return Vec::new();
+                }
+                self.activate_target(target)
+            }
+            UiEvent::KeyDown {
+                vk,
+                shift,
+                ctrl,
+                is_repeat,
+            } => self.handle_key_down(vk, shift, ctrl, is_repeat, rects),
+            UiEvent::Char(c) => {
+                if !self.is_busy()
+                    && matches!(self.dialog, DialogState::None)
+                    && self.recorder.action_id.is_none()
+                    && !c.is_control()
+                {
+                    if let Some(ti) = self.focused_text_input_mut() {
+                        ti.insert_char(c);
+                    }
+                }
+                Vec::new()
+            }
+            UiEvent::Paste(text) => {
+                if !self.is_busy()
+                    && matches!(self.dialog, DialogState::None)
+                    && self.recorder.action_id.is_none()
+                {
+                    if let Some(ti) = self.focused_text_input_mut() {
+                        ti.paste(&text);
+                    }
+                }
+                Vec::new()
+            }
+            UiEvent::ImeComposition(comp) => {
+                if !self.is_busy()
+                    && matches!(self.dialog, DialogState::None)
+                    && self.recorder.action_id.is_none()
+                {
+                    if let Some(ti) = self.focused_text_input_mut() {
+                        ti.set_ime_composition(comp);
+                    }
+                }
+                Vec::new()
+            }
+            UiEvent::ImeCommit(text) => {
+                if !self.is_busy()
+                    && matches!(self.dialog, DialogState::None)
+                    && self.recorder.action_id.is_none()
+                {
+                    if let Some(ti) = self.focused_text_input_mut() {
+                        ti.commit_ime_result(text);
+                    }
+                }
+                Vec::new()
+            }
+            UiEvent::ImeEnd => {
+                if let Some(ti) = self.focused_text_input_mut() {
+                    ti.clear_ime_composition();
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        vk: u16,
+        shift: bool,
+        ctrl: bool,
+        is_repeat: bool,
+        rects: &[LayoutRect],
+    ) -> Vec<UiCommand> {
+        if self.is_busy() {
+            return Vec::new();
+        }
+
+        if let Some(action) = self.recorder.action_id.clone() {
+            if is_repeat {
+                return Vec::new();
+            }
+            if vk == VK_ESCAPE {
+                self.recorder.action_id = None;
+                return Vec::new();
+            }
+            if let Some(chord) = format_recorded_chord(vk, shift, ctrl) {
+                self.recorder.action_id = None;
+                self.busy_keys.insert("rebind_hotkey".to_string());
+                return vec![UiCommand::RebindHotkey { action, chord }];
+            }
+            return Vec::new();
+        }
+
+        if vk == VK_ESCAPE {
+            if is_repeat {
+                return Vec::new();
+            }
+            if !matches!(self.dialog, DialogState::None) {
+                self.dialog = DialogState::None;
+                self.keyboard_focus = None;
+                return Vec::new();
+            }
+            if let Some(ti) = self.focused_text_input_mut() {
+                if ti.ime_composition.is_some() {
+                    ti.clear_ime_composition();
+                    return Vec::new();
+                }
+            }
+            let is_switcher = self.switcher_search.focused
+                || rects
+                    .iter()
+                    .any(|r| matches!(r.target, Target::SwitcherSearchInput));
+            if is_switcher {
+                return vec![UiCommand::CloseSwitcher];
+            }
+            return Vec::new();
+        }
+
+        if vk == VK_TAB {
+            self.advance_tab_focus(rects, shift);
+            return Vec::new();
+        }
+
+        if matches!(self.dialog, DialogState::None) {
+            if let Some(kind) = self.active_input_kind() {
+                match vk {
+                    VK_BACK => {
+                        self.input_by_kind_mut(kind).backspace();
+                        return Vec::new();
+                    }
+                    VK_DELETE => {
+                        self.input_by_kind_mut(kind).delete();
+                        return Vec::new();
+                    }
+                    VK_LEFT => {
+                        self.input_by_kind_mut(kind).move_left();
+                        return Vec::new();
+                    }
+                    VK_RIGHT => {
+                        self.input_by_kind_mut(kind).move_right();
+                        return Vec::new();
+                    }
+                    VK_HOME => {
+                        self.input_by_kind_mut(kind).move_home();
+                        return Vec::new();
+                    }
+                    VK_END => {
+                        self.input_by_kind_mut(kind).move_end();
+                        return Vec::new();
+                    }
+                    VK_A if ctrl => {
+                        self.input_by_kind_mut(kind).select_all();
+                        return Vec::new();
+                    }
+                    VK_RETURN => {
+                        if is_repeat {
+                            return Vec::new();
+                        }
+                        return match kind {
+                            ActiveInput::SwitcherSearch => {
+                                if shift {
+                                    self.activate_target(Target::SwitcherSplitSafe(0))
+                                } else {
+                                    self.activate_target(Target::SwitcherSelectSafe(0))
+                                }
+                            }
+                            ActiveInput::PrivacyAdd => {
+                                self.activate_target(Target::PrivacyAddSubmit)
+                            }
+                            ActiveInput::CurtainMsg => {
+                                self.activate_target(Target::DisplayCurtainMsgSave)
+                            }
+                        };
+                    }
+                    VK_SPACE => {
+                        // Space types into the focused text input via UiEvent::Char(' '), not button activation.
+                        return Vec::new();
+                    }
+                    _ => {}
+                }
+            }
+
+            // Quick Switcher digit hotkeys 1..=9 when search box is not actively capturing digits.
+            let is_switcher = rects
+                .iter()
+                .any(|r| matches!(r.target, Target::SwitcherSearchInput));
+            if is_switcher && (0x31..=0x39).contains(&vk) && (!self.switcher_search.focused || ctrl)
+            {
+                if is_repeat {
+                    return Vec::new();
+                }
+                let idx = (vk - 0x31) as usize;
+                return if shift {
+                    self.activate_target(Target::SwitcherSplitSafe(idx))
+                } else {
+                    self.activate_target(Target::SwitcherSelectSafe(idx))
+                };
+            }
+        }
+
+        if vk == VK_SPACE || vk == VK_RETURN {
+            if is_repeat {
+                return Vec::new();
+            }
+            if let Some(target) = self.keyboard_focus {
+                return self.activate_target(target);
+            }
+            if vk == VK_RETURN && !matches!(self.dialog, DialogState::None) {
+                return self.activate_target(Target::DialogPrimary);
+            }
+        }
+
+        Vec::new()
+    }
+
+    fn advance_tab_focus(&mut self, rects: &[LayoutRect], shift: bool) {
+        let focusables: Vec<Target> = rects
+            .iter()
+            .filter(|r| r.focusable)
+            .map(|r| r.target)
+            .collect();
+        if focusables.is_empty() {
+            self.keyboard_focus = None;
+            self.sync_input_focus_from_target(None);
+            return;
+        }
+
+        let current_focus = self.keyboard_focus.or_else(|| {
+            self.active_input_kind().map(|kind| match kind {
+                ActiveInput::SwitcherSearch => Target::SwitcherSearchInput,
+                ActiveInput::PrivacyAdd => Target::PrivacyAddInput,
+                ActiveInput::CurtainMsg => Target::DisplayCurtainMsgInput,
+            })
+        });
+
+        let next_idx = match current_focus.and_then(|cur| focusables.iter().position(|&t| t == cur))
+        {
+            Some(pos) => {
+                if shift {
+                    (pos + focusables.len() - 1) % focusables.len()
+                } else {
+                    (pos + 1) % focusables.len()
+                }
+            }
+            None => {
+                if shift {
+                    focusables.len() - 1
+                } else {
+                    0
+                }
+            }
+        };
+
+        let next_target = focusables[next_idx];
+        self.keyboard_focus = Some(next_target);
+        self.sync_input_focus_from_target(Some(next_target));
+    }
+
+    fn sync_input_focus_from_target(&mut self, target: Option<Target>) {
+        self.switcher_search.focused = matches!(target, Some(Target::SwitcherSearchInput));
+        self.privacy_add_input.focused = matches!(target, Some(Target::PrivacyAddInput));
+        self.curtain_msg_input.focused = matches!(target, Some(Target::DisplayCurtainMsgInput));
+    }
+
+    fn active_input_kind(&self) -> Option<ActiveInput> {
+        if self.switcher_search.focused
+            || matches!(self.keyboard_focus, Some(Target::SwitcherSearchInput))
+        {
+            Some(ActiveInput::SwitcherSearch)
+        } else if self.privacy_add_input.focused
+            || matches!(self.keyboard_focus, Some(Target::PrivacyAddInput))
+        {
+            Some(ActiveInput::PrivacyAdd)
+        } else if self.curtain_msg_input.focused
+            || matches!(self.keyboard_focus, Some(Target::DisplayCurtainMsgInput))
+        {
+            Some(ActiveInput::CurtainMsg)
+        } else {
+            None
+        }
+    }
+
+    fn input_by_kind_mut(&mut self, kind: ActiveInput) -> &mut TextInputState {
+        match kind {
+            ActiveInput::SwitcherSearch => &mut self.switcher_search,
+            ActiveInput::PrivacyAdd => &mut self.privacy_add_input,
+            ActiveInput::CurtainMsg => &mut self.curtain_msg_input,
+        }
+    }
+
+    fn focused_text_input_mut(&mut self) -> Option<&mut TextInputState> {
+        let kind = self.active_input_kind()?;
+        Some(self.input_by_kind_mut(kind))
+    }
+
+    fn first_minimized_stage_hwnd(&self) -> Option<WindowId> {
+        match &self.stage_state {
+            StageState::Frozen {
+                previous,
+                soft_minimize: true,
+            } => match previous {
+                LiveLayout::Single(s) => Some(s.hwnd),
+                LiveLayout::Split { a, b, .. } => {
+                    if a.feed == SlotFeed::SoftFrozen {
+                        Some(a.hwnd)
+                    } else {
+                        Some(b.hwnd)
+                    }
+                }
+            },
+            StageState::Live(LiveLayout::Split { a, b, .. }) => {
+                if a.feed == SlotFeed::SoftFrozen {
+                    Some(a.hwnd)
+                } else if b.feed == SlotFeed::SoftFrozen {
+                    Some(b.hwnd)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn save_config_with(&mut self, mutate: impl FnOnce(&mut AppConfig)) -> Vec<UiCommand> {
+        let mut next = self.config.clone();
+        mutate(&mut next);
+        self.busy_keys.insert("save_config".to_string());
+        vec![UiCommand::SaveConfig(next)]
+    }
+
+    fn activate_target(&mut self, target: Target) -> Vec<UiCommand> {
+        match target {
+            Target::Minimize => vec![UiCommand::MinimizeWindow],
+            Target::Maximize => {
+                self.maximized = !self.maximized;
+                vec![UiCommand::MaximizeOrRestore]
+            }
+            Target::Close => vec![UiCommand::CloseWindow],
+            Target::NavToggle => {
+                self.nav_manual_collapsed = !self.nav_manual_collapsed;
+                Vec::new()
+            }
+            Target::NavItem(tab) => {
+                if self.tab != tab {
+                    self.tab = tab;
+                    self.hover = None;
+                    self.pressed = None;
+                    self.scroll_y = 0.0;
+                    self.recorder.action_id = None;
+                    self.privacy_add_input.focused = false;
+                    self.curtain_msg_input.focused = false;
+                }
+                self.keyboard_focus = None;
+                Vec::new()
+            }
+            Target::NavExit => vec![UiCommand::ExitApp],
+
+            Target::PillStatusDot | Target::PillSettings => vec![UiCommand::OpenControlCenter],
+            Target::PillSwitch | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
+            Target::PillFreeze | Target::PresentFreeze => {
+                vec![UiCommand::Stage(StageEvent::ToggleFreeze)]
+            }
+            Target::PillCurtain | Target::PresentCurtain => {
+                vec![UiCommand::Stage(StageEvent::ToggleCurtain)]
+            }
+            Target::PillHdmi | Target::PresentToggleHdmi => vec![UiCommand::ToggleHdmi],
+            Target::PillTeams | Target::PresentToggleTeams => vec![UiCommand::ToggleTeams],
+            Target::PresentTuckTeams => vec![UiCommand::TuckTeams],
+            Target::PillResumeShield | Target::PresentResumeShield => {
+                vec![UiCommand::Stage(StageEvent::RequestResume {
+                    allow_temporary_grant: false,
+                })]
+            }
+            Target::PillRestoreMinimized | Target::PresentRestoreMinimized => self
+                .first_minimized_stage_hwnd()
+                .map(|hwnd| vec![UiCommand::RestoreMinimizedWindow(hwnd)])
+                .unwrap_or_default(),
+            Target::PresentSingleLayout => vec![UiCommand::Stage(StageEvent::RemoveSecondary)],
+            Target::PresentRatio(ratio) => {
+                vec![UiCommand::Stage(StageEvent::SetSplitRatio(ratio))]
+            }
+
+            Target::ToggleAutoShield => self.save_config_with(|cfg| {
+                cfg.privacy.auto_shield_on_title_change = !cfg.privacy.auto_shield_on_title_change;
+            }),
+            Target::ToggleAutoResume => self.save_config_with(|cfg| {
+                cfg.privacy.auto_resume_after_shield = !cfg.privacy.auto_resume_after_shield;
+            }),
+            Target::ToggleSmartCursor => self.save_config_with(|cfg| {
+                cfg.stage.smart_cursor_privacy = !cfg.stage.smart_cursor_privacy;
+            }),
+            Target::ToggleShowCursor => self.save_config_with(|cfg| {
+                cfg.stage.show_cursor_when_live = !cfg.stage.show_cursor_when_live;
+            }),
+            Target::PrivacyManageToggle => {
+                self.privacy_manage_open = !self.privacy_manage_open;
+                self.keyboard_focus = None;
+                self.scroll_y = 0.0;
+                self.privacy_add_input.focused = false;
+                Vec::new()
+            }
+            Target::PrivacyAddInput => {
+                self.privacy_add_input.focused = true;
+                Vec::new()
+            }
+            Target::PrivacyAddSubmit => {
+                let trimmed = self.privacy_add_input.value.trim().to_string();
+                if trimmed.is_empty() {
+                    return Vec::new();
+                }
+                self.privacy_add_input.value.clear();
+                self.privacy_add_input.cursor = 0;
+                self.privacy_add_input.selection = None;
+                self.privacy_add_input.ime_composition = None;
+                self.save_config_with(|cfg| {
+                    if trimmed.to_ascii_lowercase().ends_with(".exe") {
+                        if !cfg
+                            .privacy
+                            .blocked_processes
+                            .iter()
+                            .any(|p| p.eq_ignore_ascii_case(&trimmed))
+                        {
+                            cfg.privacy.blocked_processes.push(trimmed);
+                        }
+                    } else if !cfg
+                        .privacy
+                        .blocked_title_keywords
+                        .iter()
+                        .any(|k| k.eq_ignore_ascii_case(&trimmed))
+                    {
+                        cfg.privacy.blocked_title_keywords.push(trimmed);
+                    }
+                })
+            }
+            Target::PrivacyRemoveProcess(idx) => {
+                if idx >= self.config.privacy.blocked_processes.len() {
+                    return Vec::new();
+                }
+                self.save_config_with(|cfg| {
+                    if idx < cfg.privacy.blocked_processes.len() {
+                        cfg.privacy.blocked_processes.remove(idx);
+                    }
+                })
+            }
+            Target::PrivacyRemoveKeyword(idx) => {
+                if idx >= self.config.privacy.blocked_title_keywords.len() {
+                    return Vec::new();
+                }
+                self.save_config_with(|cfg| {
+                    if idx < cfg.privacy.blocked_title_keywords.len() {
+                        cfg.privacy.blocked_title_keywords.remove(idx);
+                    }
+                })
+            }
+            Target::PrivacyResetDefaults => self.save_config_with(|cfg| {
+                cfg.privacy = PrivacyConfig::default();
+            }),
+
+            Target::HotkeyRow(idx) => {
+                if let Some(&action_id) = HOTKEY_ACTION_IDS.get(idx) {
+                    self.recorder.action_id = Some(action_id.to_string());
+                }
+                Vec::new()
+            }
+
+            Target::DisplayCycleMonitor => {
+                let mut candidates: Vec<String> = vec![String::new()];
+                for mon in &self.monitors {
+                    if !mon.is_primary {
+                        candidates.push(mon.device_name.clone());
+                    }
+                }
+                let next_device = match candidates
+                    .iter()
+                    .position(|d| *d == self.config.general.preferred_hdmi_device)
+                {
+                    Some(pos) => candidates[(pos + 1) % candidates.len()].clone(),
+                    None => candidates.into_iter().nth(1).unwrap_or_default(),
+                };
+                self.save_config_with(|cfg| {
+                    cfg.general.preferred_hdmi_device = next_device;
+                })
+            }
+            Target::DisplayCycleTeamsRes => self.save_config_with(|cfg| {
+                cfg.general.teams_stage_resolution =
+                    if cfg.general.teams_stage_resolution == "1920x1080" {
+                        "1280x720".to_string()
+                    } else {
+                        "1920x1080".to_string()
+                    };
+            }),
+            Target::DisplayToggleHdmiTopmost => {
+                self.hdmi_topmost = !self.hdmi_topmost;
+                vec![UiCommand::SetHdmiTopmost(self.hdmi_topmost)]
+            }
+            Target::DisplayCycleCurtainStyle => self.save_config_with(|cfg| {
+                cfg.stage.curtain_style = if cfg.stage.curtain_style == "solid_black" {
+                    "slate_text".to_string()
+                } else {
+                    "solid_black".to_string()
+                };
+            }),
+            Target::DisplayCurtainMsgInput => {
+                self.curtain_msg_input.focused = true;
+                Vec::new()
+            }
+            Target::DisplayCurtainMsgSave => {
+                let trimmed = self.curtain_msg_input.value.trim().to_string();
+                let next_msg = if trimmed.is_empty() {
+                    strings::DISPLAY_CURTAIN_DEFAULT_MSG.to_string()
+                } else {
+                    trimmed
+                };
+                self.save_config_with(|cfg| {
+                    cfg.stage.curtain_message = next_msg;
+                })
+            }
+
+            Target::SettingsToggleAutostart => {
+                let next = !self.config.general.start_with_windows;
+                self.busy_keys.insert("autostart".to_string());
+                vec![UiCommand::SetAutostart(next)]
+            }
+            Target::SettingsToggleAutoHdmi => self.save_config_with(|cfg| {
+                cfg.general.auto_attach_hdmi = !cfg.general.auto_attach_hdmi;
+            }),
+            Target::SettingsOpenConfig => vec![UiCommand::OpenConfigFile],
+            Target::SettingsOpenLogs => vec![UiCommand::OpenLogsDir],
+
+            Target::SwitcherSearchInput => {
+                self.switcher_search.focused = true;
+                Vec::new()
+            }
+            Target::SwitcherSelectSafe(idx) => {
+                let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
+                    return Vec::new();
+                };
+                vec![
+                    UiCommand::Stage(StageEvent::SelectPrimary {
+                        hwnd: entry.info.id,
+                        process_name: entry.info.process_name,
+                        title: entry.info.title,
+                    }),
+                    UiCommand::CloseSwitcher,
+                ]
+            }
+            Target::SwitcherSplitSafe(idx) => {
+                let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
+                    return Vec::new();
+                };
+                let stage_event = if matches!(self.stage_state, StageState::Live(_)) {
+                    StageEvent::SelectSecondary {
+                        hwnd: entry.info.id,
+                        process_name: entry.info.process_name,
+                        title: entry.info.title,
+                    }
+                } else {
+                    StageEvent::SelectPrimary {
+                        hwnd: entry.info.id,
+                        process_name: entry.info.process_name,
+                        title: entry.info.title,
+                    }
+                };
+                vec![UiCommand::Stage(stage_event), UiCommand::CloseSwitcher]
+            }
+            Target::SwitcherToggleBlocked => {
+                self.privacy_show_blocked_in_switcher = !self.privacy_show_blocked_in_switcher;
+                self.keyboard_focus = None;
+                Vec::new()
+            }
+            Target::SwitcherUnlockBlocked(idx) => {
+                let Some(entry) = self.filtered_blocked_windows().get(idx).copied().cloned() else {
+                    return Vec::new();
+                };
+                if let PrivacyDecision::Blocked { rule_id, label } = entry.decision {
+                    self.dialog = DialogState::UnlockConfirm {
+                        hwnd: entry.info.id,
+                        rule_id,
+                        app_name: entry.info.process_name,
+                        rule_label: label,
+                    };
+                    self.keyboard_focus = None;
+                    self.hover = None;
+                    self.pressed = None;
+                }
+                Vec::new()
+            }
+
+            Target::DialogCancel => {
+                self.dialog = DialogState::None;
+                self.keyboard_focus = None;
+                Vec::new()
+            }
+            Target::DialogPrimary => {
+                let dialog = std::mem::replace(&mut self.dialog, DialogState::None);
+                self.keyboard_focus = None;
+                match dialog {
+                    DialogState::None => Vec::new(),
+                    DialogState::CloseTeamsConfirm => vec![UiCommand::ToggleTeams],
+                    DialogState::UnlockConfirm { hwnd, rule_id, .. } => {
+                        let mut cmds = vec![UiCommand::Stage(StageEvent::GrantTemporaryUnlock {
+                            hwnd,
+                            rule_id,
+                        })];
+                        if let Some(entry) = self.windows.iter().find(|w| w.info.id == hwnd) {
+                            cmds.push(UiCommand::Stage(StageEvent::SelectPrimary {
+                                hwnd,
+                                process_name: entry.info.process_name.clone(),
+                                title: entry.info.title.clone(),
+                            }));
+                            cmds.push(UiCommand::CloseSwitcher);
+                        }
+                        cmds
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn matches_query(info: &WindowInfo, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    info.title.to_lowercase().contains(query_lower)
+        || info.process_name.to_lowercase().contains(query_lower)
+}
+
+fn format_recorded_chord(vk: u16, shift: bool, ctrl: bool) -> Option<String> {
+    // Ignore bare modifier keys.
+    if matches!(vk, 0x10..=0x12 | 0x5B..=0x5C | 0xA0..=0xA5) {
+        return None;
+    }
+    let key_name = match vk {
+        VK_SPACE => "Space".to_string(),
+        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x70..=0x7B => format!("F{}", vk - 0x70 + 1),
+        _ => return None,
+    };
+    let is_fn_key = (0x70..=0x7B).contains(&vk);
+    if !ctrl && !shift && !is_fn_key {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(3);
+    if ctrl {
+        parts.push("Ctrl".to_string());
+    }
+    if shift {
+        parts.push("Shift".to_string());
+    }
+    parts.push(key_name);
+    Some(parts.join("+"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{
+        compute_control_center_layout, compute_pill_layout, compute_switcher_layout,
+    };
+
+    #[test]
+    fn key_repeat_space_does_not_toggle_and_busy_blocks_close() {
+        let mut m = UiModel::new_for_test();
+        m.tab = ControlCenterTab::Privacy;
+        m.keyboard_focus = Some(Target::ToggleAutoShield);
+        let initial_shield = m.config.privacy.auto_shield_on_title_change;
+
+        // Key repeat (is_repeat = true) must be ignored completely.
+        let cmds = m.handle(
+            UiEvent::KeyDown {
+                vk: 0x20,
+                shift: false,
+                ctrl: false,
+                is_repeat: true,
+            },
+            &[],
+        );
+        assert!(cmds.is_empty());
+        assert!(!m.is_busy());
+
+        // Real press enters busy state and emits SaveConfig WITHOUT prematurely flipping toggle.
+        let cmds2 = m.handle(
+            UiEvent::KeyDown {
+                vk: 0x20,
+                shift: false,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &[],
+        );
+        assert!(matches!(cmds2.as_slice(), [UiCommand::SaveConfig(_)]));
+        assert_eq!(m.config.privacy.auto_shield_on_title_change, initial_shield);
+        assert!(m.is_busy());
+
+        // While busy, WindowCloseRequested and other clicks are blocked, but Minimize works!
+        assert!(m.handle(UiEvent::WindowCloseRequested, &[]).is_empty());
+        let cc_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        let min_rect = cc_rects
+            .iter()
+            .find(|r| r.target == Target::Minimize)
+            .expect("minimize rect")
+            .rect;
+        let mx = min_rect.x + min_rect.width * 0.5;
+        let my = min_rect.y + min_rect.height * 0.5;
+        assert!(m.handle(UiEvent::MouseDown(mx, my), &cc_rects).is_empty());
+        assert_eq!(
+            m.handle(UiEvent::MouseUp(mx, my), &cc_rects),
+            vec![UiCommand::MinimizeWindow]
+        );
+
+        // WorkerCompleted clears busy and requests ReloadRealState.
+        let done_cmds = m.handle(
+            UiEvent::WorkerCompleted {
+                key: "save_config".to_string(),
+                ok: true,
+                message: None,
+            },
+            &[],
+        );
+        assert!(!m.is_busy());
+        assert_eq!(done_cmds, vec![UiCommand::ReloadRealState]);
+    }
+
+    #[test]
+    fn mouse_drag_out_cancels_click_esc_closes_dialog_and_live_teams_close_prompts() {
+        let mut m = UiModel::new_for_test();
+
+        // Review Focus #3: closing TeamsStageSink while Live opens CloseTeamsConfirm dialog.
+        let cmds_live = m.handle(UiEvent::TeamsStageCloseRequested { is_live: true }, &[]);
+        assert!(cmds_live.is_empty());
+        assert!(matches!(m.dialog, DialogState::CloseTeamsConfirm));
+
+        // Esc closes dialog without emitting close commands.
+        let cmds = m.handle(
+            UiEvent::KeyDown {
+                vk: 0x1B,
+                shift: false,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &[],
+        );
+        assert!(cmds.is_empty());
+        assert!(matches!(m.dialog, DialogState::None));
+
+        // Closing TeamsStageSink when NOT live emits ToggleTeams directly.
+        let cmds_idle = m.handle(UiEvent::TeamsStageCloseRequested { is_live: false }, &[]);
+        assert_eq!(cmds_idle, vec![UiCommand::ToggleTeams]);
+
+        // Drag-out mouse release cancels click and clears `pressed`.
+        let (_, _, pill_rects) = compute_pill_layout(&m, 1.0);
+        let freeze_rect = pill_rects
+            .iter()
+            .find(|r| r.target == Target::PillFreeze)
+            .expect("pill freeze rect")
+            .rect;
+        let fx = freeze_rect.x + freeze_rect.width * 0.5;
+        let fy = freeze_rect.y + freeze_rect.height * 0.5;
+        m.handle(UiEvent::MouseDown(fx, fy), &pill_rects);
+        assert_eq!(m.pressed, Some(Target::PillFreeze));
+
+        let cmds2 = m.handle(UiEvent::MouseUp(-10.0, -10.0), &pill_rects);
+        assert!(cmds2.is_empty());
+        assert!(m.pressed.is_none());
+    }
+
+    #[test]
+    fn tab_cycles_focusable_skipping_titlebar_and_activated_reloads_state() {
+        let mut m = UiModel::new_for_test();
+        let rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        let focusable_count = rects.iter().filter(|r| r.focusable).count();
+        assert!(focusable_count > 3);
+
+        // Press Tab across all focusable controls + 1 wrap-around; never lands on titlebar buttons.
+        for _ in 0..(focusable_count + 2) {
+            let cmds = m.handle(
+                UiEvent::KeyDown {
+                    vk: 0x09,
+                    shift: false,
+                    ctrl: false,
+                    is_repeat: false,
+                },
+                &rects,
+            );
+            assert!(cmds.is_empty());
+            let focused = m.keyboard_focus.expect("focus should be set after Tab");
+            assert!(!matches!(
+                focused,
+                Target::Minimize | Target::Maximize | Target::Close
+            ));
+        }
+
+        // Shift+Tab cycles backward cleanly.
+        let before_shift = m.keyboard_focus;
+        m.handle(
+            UiEvent::KeyDown {
+                vk: 0x09,
+                shift: true,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &rects,
+        );
+        assert_ne!(m.keyboard_focus, before_shift);
+
+        // Switching tabs clears keyboard_focus.
+        let nav_privacy = rects
+            .iter()
+            .find(|r| r.target == Target::NavItem(ControlCenterTab::Privacy))
+            .expect("privacy nav")
+            .rect;
+        let px = nav_privacy.x + nav_privacy.width * 0.5;
+        let py = nav_privacy.y + nav_privacy.height * 0.5;
+        m.handle(UiEvent::MouseDown(px, py), &rects);
+        m.handle(UiEvent::MouseUp(px, py), &rects);
+        assert_eq!(m.tab, ControlCenterTab::Privacy);
+        assert!(m.keyboard_focus.is_none());
+
+        // WindowActivated always emits ReloadRealState.
+        assert_eq!(
+            m.handle(UiEvent::WindowActivated, &rects),
+            vec![UiCommand::ReloadRealState]
+        );
+    }
+
+    #[test]
+    fn unlock_dialog_and_switcher_filtering_behave_cleanly() {
+        let mut m = UiModel::new_for_test();
+        m.privacy_show_blocked_in_switcher = true;
+        let (_, _, sw_rects) = compute_switcher_layout(&m, 1.0);
+        let unlock_btn = sw_rects
+            .iter()
+            .find(|r| matches!(r.target, Target::SwitcherUnlockBlocked(0)))
+            .expect("blocked unlock button")
+            .rect;
+        let ux = unlock_btn.x + unlock_btn.width * 0.5;
+        let uy = unlock_btn.y + unlock_btn.height * 0.5;
+        m.handle(UiEvent::MouseDown(ux, uy), &sw_rects);
+        let open_cmds = m.handle(UiEvent::MouseUp(ux, uy), &sw_rects);
+        assert!(open_cmds.is_empty());
+        assert!(matches!(m.dialog, DialogState::UnlockConfirm { .. }));
+
+        let (_, _, dlg_rects) = compute_switcher_layout(&m, 1.0);
+        let ok_btn = dlg_rects
+            .iter()
+            .find(|r| r.target == Target::DialogPrimary)
+            .expect("dialog primary")
+            .rect;
+        let ox = ok_btn.x + ok_btn.width * 0.5;
+        let oy = ok_btn.y + ok_btn.height * 0.5;
+        m.handle(UiEvent::MouseDown(ox, oy), &dlg_rects);
+        let confirm_cmds = m.handle(UiEvent::MouseUp(ox, oy), &dlg_rects);
+        assert!(matches!(m.dialog, DialogState::None));
+        assert!(confirm_cmds
+            .iter()
+            .any(|c| matches!(c, UiCommand::Stage(StageEvent::GrantTemporaryUnlock { .. }))));
+        assert!(confirm_cmds
+            .iter()
+            .any(|c| matches!(c, UiCommand::Stage(StageEvent::SelectPrimary { .. }))));
+        assert!(confirm_cmds.contains(&UiCommand::CloseSwitcher));
+
+        // Search filtering narrows safe and blocked lists.
+        m.switcher_search.paste("slides");
+        assert_eq!(m.filtered_safe_windows().len(), 1);
+        assert_eq!(m.filtered_blocked_windows().len(), 0);
+    }
+
+    #[test]
+    fn hotkey_recorder_privacy_manage_and_pip_hover_work() {
+        let mut m = UiModel::new_for_test();
+        m.tab = ControlCenterTab::Hotkeys;
+        let cc_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        let hk0 = cc_rects
+            .iter()
+            .find(|r| r.target == Target::HotkeyRow(0))
+            .unwrap()
+            .rect;
+        let hx = hk0.x + hk0.width * 0.5;
+        let hy = hk0.y + hk0.height * 0.5;
+        m.handle(UiEvent::MouseDown(hx, hy), &cc_rects);
+        m.handle(UiEvent::MouseUp(hx, hy), &cc_rects);
+        assert_eq!(m.recorder.action_id.as_deref(), Some("quick_switcher"));
+
+        // Esc cancels recorder cleanly.
+        m.handle(
+            UiEvent::KeyDown {
+                vk: VK_ESCAPE,
+                shift: false,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &cc_rects,
+        );
+        assert!(m.recorder.action_id.is_none());
+
+        // Recording Ctrl+Shift+K emits RebindHotkey and enters busy.
+        m.recorder.action_id = Some("toggle_freeze".to_string());
+        let cmds = m.handle(
+            UiEvent::KeyDown {
+                vk: b'K' as u16,
+                shift: true,
+                ctrl: true,
+                is_repeat: false,
+            },
+            &cc_rects,
+        );
+        assert_eq!(
+            cmds,
+            vec![UiCommand::RebindHotkey {
+                action: "toggle_freeze".to_string(),
+                chord: "Ctrl+Shift+K".to_string(),
+            }]
+        );
+        assert!(m.is_busy());
+        m.handle(
+            UiEvent::WorkerCompleted {
+                key: "rebind_hotkey".to_string(),
+                ok: true,
+                message: None,
+            },
+            &cc_rects,
+        );
+        assert!(!m.is_busy());
+
+        // Privacy add process & keyword via IME + Enter.
+        m.tab = ControlCenterTab::Privacy;
+        m.privacy_manage_open = true;
+        let manage_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        let add_in = manage_rects
+            .iter()
+            .find(|r| r.target == Target::PrivacyAddInput)
+            .unwrap()
+            .rect;
+        m.handle(
+            UiEvent::MouseDown(add_in.x + 8.0, add_in.y + 8.0),
+            &manage_rects,
+        );
+        m.handle(
+            UiEvent::MouseUp(add_in.x + 8.0, add_in.y + 8.0),
+            &manage_rects,
+        );
+        assert!(m.privacy_add_input.focused);
+        m.handle(UiEvent::ImeCommit("Lương".to_string()), &manage_rects);
+        let save_kw = m.handle(
+            UiEvent::KeyDown {
+                vk: VK_RETURN,
+                shift: false,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &manage_rects,
+        );
+        match save_kw.as_slice() {
+            [UiCommand::SaveConfig(cfg)] => {
+                assert!(cfg
+                    .privacy
+                    .blocked_title_keywords
+                    .contains(&"Lương".to_string()));
+            }
+            other => panic!("expected SaveConfig with keyword, got {other:?}"),
+        }
+
+        // Hovering PillStatusDot sets pip_hovered; MouseLeave clears it.
+        let (_, _, pill_rects) = compute_pill_layout(&m, 1.0);
+        let dot = pill_rects
+            .iter()
+            .find(|r| r.target == Target::PillStatusDot)
+            .unwrap()
+            .rect;
+        m.handle(UiEvent::MouseMove(dot.x + 4.0, dot.y + 4.0), &pill_rects);
+        assert!(m.pip_hovered);
+        m.handle(UiEvent::MouseLeave, &pill_rects);
+        assert!(!m.pip_hovered);
+    }
+
+    #[test]
+    fn mouse_click_clears_focus_and_settings_autostart_does_not_flicker() {
+        let mut m = UiModel::new_for_test();
+        m.tab = ControlCenterTab::Settings;
+        let rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        m.handle(
+            UiEvent::KeyDown {
+                vk: VK_TAB,
+                shift: false,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &rects,
+        );
+        assert!(m.keyboard_focus.is_some());
+
+        let auto_r = rects
+            .iter()
+            .find(|r| r.target == Target::SettingsToggleAutostart)
+            .unwrap()
+            .rect;
+        let ax = auto_r.x + auto_r.width * 0.5;
+        let ay = auto_r.y + auto_r.height * 0.5;
+        m.handle(UiEvent::MouseDown(ax, ay), &rects);
+        assert!(m.keyboard_focus.is_none());
+        let cmds = m.handle(UiEvent::MouseUp(ax, ay), &rects);
+        assert_eq!(cmds, vec![UiCommand::SetAutostart(true)]);
+        // Must not flip start_with_windows before WorkerCompleted / ReloadRealState.
+        assert!(!m.config.general.start_with_windows);
+        assert!(m.is_busy());
+
+        // Clicking a TextInput and pressing Tab advances focus to the next control.
+        let mut sw = UiModel::new_for_test();
+        let (_, _, sw_rects) = compute_switcher_layout(&sw, 1.0);
+        let search_r = sw_rects
+            .iter()
+            .find(|r| r.target == Target::SwitcherSearchInput)
+            .unwrap()
+            .rect;
+        sw.handle(
+            UiEvent::MouseDown(search_r.x + 8.0, search_r.y + 8.0),
+            &sw_rects,
+        );
+        sw.handle(
+            UiEvent::MouseUp(search_r.x + 8.0, search_r.y + 8.0),
+            &sw_rects,
+        );
+        assert!(sw.switcher_search.focused);
+        assert!(sw.keyboard_focus.is_none());
+        sw.handle(
+            UiEvent::KeyDown {
+                vk: VK_TAB,
+                shift: false,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &sw_rects,
+        );
+        assert_eq!(sw.keyboard_focus, Some(Target::SwitcherSelectSafe(0)));
+        assert!(!sw.switcher_search.focused);
+    }
+}

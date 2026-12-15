@@ -1,0 +1,223 @@
+use std::path::Path;
+
+use core_domain::{LiveLayout, RuleId, SlotFeed, SlotId, SlotState, StageState, WindowId};
+use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
+use ui_hud::{
+    compute_control_center_layout, compute_pill_layout, compute_pip_layout,
+    compute_switcher_layout, paint_control_center, paint_floating_pill, paint_pip_flyout,
+    paint_quick_switcher, ControlCenterTab, DialogState, PipFrameRef, Theme, UiModel,
+};
+
+const DARK_ACCENT: [u8; 4] = [0x4C, 0xC2, 0xFF, 0xFF];
+const LIGHT_ACCENT: [u8; 4] = [0x00, 0x67, 0xC0, 0xFF];
+
+fn synthetic_pip_rgba() -> Vec<u8> {
+    let mut out = Vec::with_capacity(240 * 135 * 4);
+    for y in 0..135u32 {
+        for x in 0..240u32 {
+            // Crisp synthetic presentation slide preview: dark header + two content bars + gradient.
+            let (r, g, b) = if y < 22 {
+                (28u8, 52u8, 96u8)
+            } else if (20..108).contains(&x) && (36..115).contains(&y) {
+                (238u8, 244u8, 252u8)
+            } else if (122..220).contains(&x) && (36..115).contains(&y) {
+                let gx = ((x - 122) * 180 / 98) as u8;
+                let gy = ((y - 36) * 140 / 79) as u8;
+                (
+                    40u8.saturating_add(gx / 2),
+                    120u8.saturating_add(gy / 2),
+                    210u8,
+                )
+            } else {
+                let r = (24 + (x * 40 / 239)) as u8;
+                let g = (32 + (y * 45 / 134)) as u8;
+                let b = (56 + (x * 60 / 239)) as u8;
+                (r, g, b)
+            };
+            out.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    out
+}
+
+fn composite_over_fallback(fg: &Pixmap, bg_rgba: [u8; 4]) -> Pixmap {
+    let mut out = Pixmap::new(fg.width(), fg.height()).expect("Pixmap::new");
+    out.fill(Color::from_rgba8(bg_rgba[0], bg_rgba[1], bg_rgba[2], 255));
+    out.draw_pixmap(
+        0,
+        0,
+        fg.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    out
+}
+
+fn save_png_rgba(path: &Path, pm: &Pixmap) {
+    let file = std::fs::File::create(path).expect("create PNG file");
+    let w = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(w, pm.width(), pm.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("write PNG header");
+    // Un-premultiply if any translucent pixels remain (over opaque fallback all alpha == 255).
+    let mut straight = Vec::with_capacity(pm.data().len());
+    for px in pm.pixels() {
+        let c = px.demultiply();
+        straight.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    writer.write_image_data(&straight).expect("write PNG data");
+}
+
+fn populated_model() -> UiModel {
+    let mut m = UiModel::new_for_test();
+    m.hdmi_enabled = true;
+    m.teams_enabled = true;
+    m.stage_state = StageState::Live(LiveLayout::Single(SlotState {
+        hwnd: WindowId(101),
+        process_name: "excel.exe".to_string(),
+        title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+        feed: SlotFeed::Live,
+    }));
+    m
+}
+
+/// Dumps every ShareStage HUD screen in Light and Dark themes at 1x and 2x DPI over `fallback_bg`
+/// without altering the user's Windows system theme.
+///
+/// Run with:
+/// `$env:SHARESTAGE_UI_DUMP="<dir>"; cargo test -p ui-hud --test dump_png -- --ignored`
+#[test]
+#[ignore]
+fn dump_png() {
+    let Ok(dir) = std::env::var("SHARESTAGE_UI_DUMP") else {
+        return;
+    };
+    let out_dir = Path::new(&dir);
+    std::fs::create_dir_all(out_dir).expect("create SHARESTAGE_UI_DUMP dir");
+
+    let pip_rgba = synthetic_pip_rgba();
+    let pip = PipFrameRef {
+        width: 240,
+        height: 135,
+        rgba: &pip_rgba,
+    };
+
+    let themes = [
+        ("dark", Theme::dark(DARK_ACCENT)),
+        ("light", Theme::light(LIGHT_ACCENT)),
+    ];
+    let scales = [("1x", 1.0f32), ("2x", 2.0f32)];
+
+    for (theme_name, theme) in themes {
+        for (scale_name, scale) in scales {
+            let cc_w = (960.0 * scale).round() as u32;
+            let cc_h = (640.0 * scale).round() as u32;
+
+            // Control Center tabs.
+            for (tab_name, tab) in [
+                ("present", ControlCenterTab::Present),
+                ("privacy", ControlCenterTab::Privacy),
+                ("hotkeys", ControlCenterTab::Hotkeys),
+                ("display", ControlCenterTab::Display),
+                ("settings", ControlCenterTab::Settings),
+            ] {
+                let mut m = populated_model();
+                m.tab = tab;
+                if tab == ControlCenterTab::Hotkeys {
+                    m.hotkey_conflicts = vec![(
+                        "toggle_freeze".to_string(),
+                        "Đã đăng ký bởi ứng dụng khác".to_string(),
+                    )];
+                }
+                let rects = compute_control_center_layout(&m, cc_w as f32, cc_h as f32, scale);
+                let mut fg = Pixmap::new(cc_w, cc_h).unwrap();
+                paint_control_center(&mut fg.as_mut(), &m, &rects, &theme, Some(pip), true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("{tab_name}-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+
+            // ContentDialog (UnlockConfirm) over Control Center.
+            {
+                let mut m = populated_model();
+                m.dialog = DialogState::UnlockConfirm {
+                    hwnd: WindowId(103),
+                    rule_id: RuleId::Process(0),
+                    app_name: "Zalo".to_string(),
+                    rule_label: "zalo.exe".to_string(),
+                };
+                let rects = compute_control_center_layout(&m, cc_w as f32, cc_h as f32, scale);
+                let mut fg = Pixmap::new(cc_w, cc_h).unwrap();
+                paint_control_center(&mut fg.as_mut(), &m, &rects, &theme, Some(pip), true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("dialog_unlock-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+
+            // Floating Pill.
+            {
+                let mut m = populated_model();
+                m.stage_state = StageState::AutoShielded {
+                    previous: LiveLayout::Single(SlotState {
+                        hwnd: WindowId(102),
+                        process_name: "chrome.exe".to_string(),
+                        title: "Gmail".to_string(),
+                        feed: SlotFeed::Live,
+                    }),
+                    slot: SlotId::A,
+                    rule_id: RuleId::TitleKeyword(0),
+                    rule_label: "Gmail".to_string(),
+                };
+                let (pw, ph, rects) = compute_pill_layout(&m, scale);
+                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
+                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("pill-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+
+            // Live PiP Flyout.
+            {
+                let (pw, ph, _) = compute_pip_layout(scale);
+                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
+                paint_pip_flyout(
+                    &mut fg.as_mut(),
+                    "Đang phát tới HDMI và Teams",
+                    Some(pip),
+                    &theme,
+                    true,
+                    scale,
+                );
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("pip-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+
+            // Quick Switcher.
+            {
+                let mut m = populated_model();
+                m.privacy_show_blocked_in_switcher = true;
+                m.switcher_search.focused = true;
+                m.switcher_search.set_ime_composition("baos".to_string());
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("switcher-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+        }
+    }
+}

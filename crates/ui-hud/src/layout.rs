@@ -331,11 +331,13 @@ pub fn compute_control_center_layout(
                 true,
             );
             if model.teams_enabled {
-                let tuck_w = BUTTON_MIN_WIDTH.min((sw_x - content_x - 16.0).max(60.0));
+                let switch_label_reserve = 52.0;
+                let tuck_w = BUTTON_MIN_WIDTH
+                    .min((sw_x - content_x - switch_label_reserve - 16.0).max(60.0));
                 ctx.push(
                     Target::PresentTuckTeams,
                     RectF {
-                        x: sw_x - CARD_PADDING - tuck_w,
+                        x: sw_x - switch_label_reserve - tuck_w,
                         y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
                         width: tuck_w,
                         height: BUTTON_HEIGHT,

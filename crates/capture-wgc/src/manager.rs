@@ -1,6 +1,7 @@
 use crate::gate::FrameGate;
 use crate::slot::{CapturedFrame, LatestFrameSlot};
 use core_domain::{SlotId, WindowId};
+use parking_lot::Mutex;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -79,6 +80,7 @@ impl Drop for ActiveSession {
 struct SlotEntry {
     gate: Arc<FrameGate>,
     frame_slot: Arc<LatestFrameSlot<CapturedFrame>>,
+    publish_lock: Arc<Mutex<()>>,
     active: Option<ActiveSession>,
 }
 
@@ -87,6 +89,7 @@ impl SlotEntry {
         Self {
             gate: Arc::new(FrameGate::new_blocked()),
             frame_slot: Arc::new(LatestFrameSlot::new()),
+            publish_lock: Arc::new(Mutex::new(())),
             active: None,
         }
     }
@@ -217,6 +220,7 @@ impl WgcCaptureManager {
         let entry = &mut self.slots[slot_idx];
         let gate = Arc::clone(&entry.gate);
         let frame_slot = Arc::clone(&entry.frame_slot);
+        let publish_lock = Arc::clone(&entry.publish_lock);
         let alive = Arc::new(AtomicBool::new(true));
         let pool_size = Arc::new(AtomicU64::new(pack_size(initial_size)));
         let d3d_device_ref = AgileReference::new(&self.d3d_device)
@@ -227,6 +231,7 @@ impl WgcCaptureManager {
             d3d_device_ref,
             gate,
             frame_slot,
+            publish_lock,
             Arc::clone(&alive),
             pool_size,
             self.notify_hwnd,
@@ -285,7 +290,14 @@ impl WgcCaptureManager {
         if let Some(mut active) = entry.active.take() {
             active.shutdown();
         }
-        entry.frame_slot.clear();
+        // Acquire publish_lock *after* active.shutdown() (WinRT Close/token revocation) so
+        // no lock is held across WinRT calls and any in-flight FrameArrived publish finishes or
+        // observes alive == false before clearing the shared LatestFrameSlot.
+        let stale = {
+            let _guard = entry.publish_lock.lock();
+            entry.frame_slot.take_latest()
+        };
+        drop(stale);
     }
 
     /// Toggles cursor capture for an active session on `slot` when supported by the OS.
@@ -337,6 +349,7 @@ fn build_frame_arrived_handler(
     d3d_device_ref: AgileReference<IDirect3DDevice>,
     gate: Arc<FrameGate>,
     frame_slot: Arc<LatestFrameSlot<CapturedFrame>>,
+    publish_lock: Arc<Mutex<()>>,
     alive: Arc<AtomicBool>,
     pool_size: Arc<AtomicU64>,
     notify_hwnd: isize,
@@ -427,19 +440,47 @@ fn build_frame_arrived_handler(
             return Ok(());
         }
 
-        // Re-check gate right before publishing to avoid leaking a frame across a concurrent stop/block.
-        if !alive.load(Ordering::SeqCst) || !gate.is_accepting() {
-            return Ok(());
+        // Re-check alive + gate under publish_lock so an in-flight callback from a stopped
+        // session cannot publish after stop_slot() clears the slot; drop un-published frames
+        // and call PostMessageW strictly outside publish_lock.
+        if publish_if_live(
+            &alive,
+            &gate,
+            &publish_lock,
+            &frame_slot,
+            CapturedFrame {
+                texture,
+                width: desc.Width,
+                height: desc.Height,
+            },
+        ) {
+            post_slot_message(notify_hwnd, frame_msg, slot_idx);
         }
-
-        frame_slot.publish(CapturedFrame {
-            texture,
-            width: desc.Width,
-            height: desc.Height,
-        });
-        post_slot_message(notify_hwnd, frame_msg, slot_idx);
         Ok(())
     })
+}
+
+fn publish_if_live<T>(
+    alive: &AtomicBool,
+    gate: &FrameGate,
+    publish_lock: &Mutex<()>,
+    frame_slot: &LatestFrameSlot<T>,
+    item: T,
+) -> bool {
+    let mut pending = Some(item);
+    let published = {
+        let _guard = publish_lock.lock();
+        if alive.load(Ordering::SeqCst) && gate.is_accepting() {
+            if let Some(frame) = pending.take() {
+                frame_slot.publish(frame);
+            }
+            true
+        } else {
+            false
+        }
+    };
+    drop(pending);
+    published
 }
 
 fn build_closed_handler(
@@ -510,6 +551,48 @@ mod tests {
         assert_eq!(WgcCaptureManager::slot_from_index(0), Some(SlotId::A));
         assert_eq!(WgcCaptureManager::slot_from_index(1), Some(SlotId::B));
         assert_eq!(WgcCaptureManager::slot_from_index(2), None);
+    }
+
+    #[test]
+    fn publish_if_live_never_leaks_frame_across_shutdown_and_clear() {
+        let gate = Arc::new(FrameGate::new_blocked());
+        let frame_slot = Arc::new(LatestFrameSlot::<u32>::new());
+        let publish_lock = Arc::new(Mutex::new(()));
+
+        for round in 0..200_u32 {
+            let alive = Arc::new(AtomicBool::new(true));
+            gate.set_accepting(true);
+
+            let cb_gate = Arc::clone(&gate);
+            let cb_slot = Arc::clone(&frame_slot);
+            let cb_lock = Arc::clone(&publish_lock);
+            let cb_alive = Arc::clone(&alive);
+            let handle = std::thread::spawn(move || {
+                for seq in 0..50_u32 {
+                    let _ =
+                        publish_if_live(&cb_alive, &cb_gate, &cb_lock, &cb_slot, round * 100 + seq);
+                }
+            });
+
+            // Mirror stop_slot: close gate, flip alive=false, then clear under publish_lock.
+            std::thread::yield_now();
+            gate.set_accepting(false);
+            alive.store(false, Ordering::SeqCst);
+            let _stale = {
+                let _guard = publish_lock.lock();
+                frame_slot.take_latest()
+            };
+
+            // Simulate immediate start_slot reuse + gate re-opening before the old callback exits.
+            gate.set_accepting(true);
+            handle.join().expect("callback thread should finish");
+            assert_eq!(
+                frame_slot.take_latest(),
+                None,
+                "stale frame leaked from stopped session in round {round}"
+            );
+            gate.set_accepting(false);
+        }
     }
 
     #[cfg(feature = "win-integration")]

@@ -45,7 +45,7 @@ use crate::layout::{
     compute_switcher_layout, hit_test, LayoutRect,
 };
 use crate::menu::{
-    app_hinstance, clamp_popup_origin, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
+    app_hinstance, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
     monitor_work_and_scale_for_hwnd, primary_monitor_work_and_scale, register_class_once,
     to_wide_nul, AcrylicMenu, MenuAction, MenuItem,
 };
@@ -487,7 +487,7 @@ impl HudWindowSet {
                     (pill_logical_pos[1] as f32 * scale).round() as i32,
                 )
             };
-            let (pill_x, pill_y) = clamp_popup_origin(raw_pill_x, raw_pill_y, pill_w, pill_h, work);
+            let (pill_x, pill_y) = clamp_rect_origin(raw_pill_x, raw_pill_y, pill_w, pill_h, work);
             let pill_class_w = to_wide_nul(PILL_CLASS);
             let pill_hwnd = unsafe {
                 CreateWindowExW(
@@ -514,8 +514,7 @@ impl HudWindowSet {
             let (pip_wf, pip_hf, _) = compute_pip_layout(scale);
             let pip_w = pip_wf.round() as i32;
             let pip_h = pip_hf.round() as i32;
-            let (pip_x, pip_y) =
-                clamp_popup_origin(pill_x, pill_y + pill_h + 6, pip_w, pip_h, work);
+            let (pip_x, pip_y) = clamp_rect_origin(pill_x, pill_y + pill_h + 6, pip_w, pip_h, work);
             let pip_class_w = to_wide_nul(PIP_CLASS);
             let pip_hwnd = unsafe {
                 CreateWindowExW(
@@ -686,7 +685,7 @@ impl HudWindowSet {
             let s = unsafe { &*self.storage.inner.get() };
             compute_pill_layout(&s.model, scale)
         };
-        let (x, y) = clamp_popup_origin(
+        let (x, y) = clamp_rect_origin(
             (logical_pos[0] as f32 * scale).round() as i32,
             (logical_pos[1] as f32 * scale).round() as i32,
             w.round() as i32,
@@ -1073,7 +1072,7 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
     } else {
         pill_rc.bottom + gap
     };
-    let (x, y) = clamp_popup_origin(pill_rc.left, raw_y, pip_w, pip_h, work);
+    let (x, y) = clamp_rect_origin(pill_rc.left, raw_y, pip_w, pip_h, work);
 
     storage.with_mut(|s| {
         s.pip.scale = scale;
@@ -1272,6 +1271,15 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
             }
         }
     }
+}
+
+/// Clamps a top-left `(x, y)` origin for a `w × h` rectangle smoothly inside `work = (left, top, right, bottom)`
+/// without flipping across anchor edges.
+fn clamp_rect_origin(x: i32, y: i32, w: i32, h: i32, work: (i32, i32, i32, i32)) -> (i32, i32) {
+    let (left, top, right, bottom) = work;
+    let max_x = (right - w.max(0)).max(left);
+    let max_y = (bottom - h.max(0)).max(top);
+    (x.clamp(left, max_x), y.clamp(top, max_y))
 }
 
 /// Formats a recorded hotkey chord including `Alt` (`VK_MENU`) for Control Center's recorder.
@@ -1663,9 +1671,9 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             post.set_capture = Some(hwnd);
                         }
                         if drag.active {
-                            let (work, scale) = monitor_work_and_scale_for_hwnd(hwnd);
+                            let (work, scale) = monitor_work_and_scale_at(pt);
                             let (cw, ch) = client_size_i32(hwnd);
-                            let (nx, ny) = clamp_popup_origin(
+                            let (nx, ny) = clamp_rect_origin(
                                 drag.start_win_x + dx,
                                 drag.start_win_y + dy,
                                 cw,
@@ -1992,6 +2000,32 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamp_rect_origin_clamps_smoothly_without_flipping() {
+        let work = (0, 0, 1920, 1032);
+        let (pw, ph) = (580, 44);
+
+        // Dragging past right/bottom edges must clamp flush with (right - w, bottom - h), NOT flip!
+        assert_eq!(clamp_rect_origin(1500, 1000, pw, ph, work), (1340, 988));
+        assert_eq!(clamp_rect_origin(2000, 1200, pw, ph, work), (1340, 988));
+
+        // Dragging past left/top edges clamps to (left, top).
+        assert_eq!(clamp_rect_origin(-40, -10, pw, ph, work), (0, 0));
+
+        // Dragging onto an adjacent monitor clamps cleanly within that monitor's work area.
+        let right_mon = (1920, 0, 3840, 1040);
+        assert_eq!(
+            clamp_rect_origin(3400, 1010, pw, ph, right_mon),
+            (3260, 996)
+        );
+
+        // Oversized rect clamps cleanly to (left, top) without panicking.
+        assert_eq!(
+            clamp_rect_origin(500, 400, 2500, 1500, (100, 50, 1920, 1032)),
+            (100, 50)
+        );
+    }
 
     #[test]
     fn alt_chord_formatter_formats_ctrl_alt_and_rejects_bare_modifiers() {

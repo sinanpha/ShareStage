@@ -296,14 +296,16 @@ pub struct ShareStageRuntime {
     privacy_engine: PrivacyRuleEngine,
     watchdog: TitleWatchdog,
     cursor_guard: SmartCursorGuard,
-    controller: ControllerWindow,
-    hud: HudWindowSet,
+    // Drop-order invariant: tray, hooks, worker, GPU/sinks, and hotkeys MUST tear down
+    // while `hud` (`cc_hwnd`) and `controller` (`controller.hwnd`) are still alive.
     tray: Option<TrayController>,
-    hotkeys: HotkeyManager,
-    _win_hooks: Option<WinEventHooks>,
+    win_hooks: Option<WinEventHooks>,
     win_hook_rx: Receiver<WinHookEvent>,
-    worker: BackgroundWorker,
+    worker: Option<BackgroundWorker>,
     gpu: Option<GpuPipeline>,
+    hotkeys: HotkeyManager,
+    hud: HudWindowSet,
+    controller: ControllerWindow,
     recovery: Option<DeviceRecoveryState>,
     sink_hwnds: Arc<Mutex<Vec<isize>>>,
     window_icons: HashMap<WindowId, Vec<u8>>,
@@ -395,14 +397,14 @@ impl ShareStageRuntime {
             privacy_engine,
             watchdog: TitleWatchdog::new(),
             cursor_guard: SmartCursorGuard::new(),
-            controller,
-            hud,
             tray,
-            hotkeys,
-            _win_hooks: win_hooks,
+            win_hooks,
             win_hook_rx,
-            worker,
+            worker: Some(worker),
             gpu: Some(gpu),
+            hotkeys,
+            hud,
+            controller,
             recovery: None,
             sink_hwnds,
             window_icons: HashMap::new(),
@@ -666,17 +668,15 @@ impl ShareStageRuntime {
                         self.check_title_now_if_watched(hwnd);
                     }
                 }
-                WinHookEvent::MinimizeStart(hwnd) => {
-                    self.handle_stage_event(StageEvent::WindowMinimized(hwnd));
-                }
-                WinHookEvent::MinimizeEnd(hwnd) => {
-                    self.handle_stage_event(StageEvent::WindowRestored(hwnd));
-                }
-                WinHookEvent::Destroyed(hwnd) => {
-                    self.handle_stage_event(StageEvent::WindowClosed(hwnd));
-                }
                 WinHookEvent::ForegroundChanged(_) => {
                     self.force_update_cursor_guard();
+                }
+                lifecycle_ev => {
+                    if let Some(stage_ev) =
+                        filter_tracked_win_hook_event(self.stage.state(), lifecycle_ev)
+                    {
+                        self.handle_stage_event(stage_ev);
+                    }
                 }
             }
         }
@@ -752,8 +752,10 @@ impl ShareStageRuntime {
 
     fn handle_worker_done(&mut self) {
         let mut results = Vec::new();
-        while let Ok(res) = self.worker.try_recv() {
-            results.push(res);
+        if let Some(worker) = &self.worker {
+            while let Ok(res) = worker.try_recv() {
+                results.push(res);
+            }
         }
 
         for res in results {
@@ -1516,7 +1518,11 @@ impl ShareStageRuntime {
             config: next_cfg,
             busy_key: busy_key.to_string(),
         };
-        if let Err(err) = self.worker.try_send(cmd) {
+        let send_res = match &self.worker {
+            Some(worker) => worker.try_send(cmd),
+            None => Err("background worker has shut down".to_string()),
+        };
+        if let Err(err) = send_res {
             tracing::error!(busy_key, error = %err, "failed_to_enqueue_save_config");
             let cmds = self.hud.model_mut().handle(
                 UiEvent::WorkerCompleted {
@@ -1536,7 +1542,11 @@ impl ShareStageRuntime {
             config_path: self.config_path.clone(),
             config: self.config.clone(),
         };
-        if let Err(err) = self.worker.try_send(cmd) {
+        let send_res = match &self.worker {
+            Some(worker) => worker.try_send(cmd),
+            None => Err("background worker has shut down".to_string()),
+        };
+        if let Err(err) = send_res {
             tracing::error!(error = %err, "failed_to_enqueue_set_autostart");
             let cmds = self.hud.model_mut().handle(
                 UiEvent::WorkerCompleted {
@@ -1708,9 +1718,9 @@ impl ShareStageRuntime {
         }
         excluded.insert(WindowId(self.controller.hwnd_raw() as usize as u64));
         let excluded_hwnds: Vec<WindowId> = excluded.into_iter().collect();
-        let _ = self
-            .worker
-            .try_send(WorkerCommand::RefreshWindowList { excluded_hwnds });
+        if let Some(worker) = &self.worker {
+            let _ = worker.try_send(WorkerCommand::RefreshWindowList { excluded_hwnds });
+        }
     }
 
     fn apply_refreshed_window_list(&mut self, entries: Vec<EnumeratedWindow>) {
@@ -1999,6 +2009,12 @@ impl ShareStageRuntime {
 
 impl Drop for ShareStageRuntime {
     fn drop(&mut self) {
+        // 1. Delete tray icon while `hud.main_hwnd()` (`cc_hwnd`) is still valid.
+        drop(self.tray.take());
+        // 2. Unhook WinEvents and stop worker thread while `controller.hwnd` is still valid.
+        drop(self.win_hooks.take());
+        drop(self.worker.take());
+        // 3. Unregister output sink HWNDs from panic hook and tear down GPU/WGC/sinks.
         if let Some(mut gpu) = self.gpu.take() {
             if let Some(sink) = gpu.hdmi_sink.take() {
                 unregister_sink_hwnd(&self.sink_hwnds, sink.hwnd());
@@ -2008,7 +2024,9 @@ impl Drop for ShareStageRuntime {
                 unregister_sink_hwnd(&self.sink_hwnds, sink.hwnd());
                 drop(sink);
             }
+            drop(gpu);
         }
+        // Remaining fields (`hotkeys`, `hud`, `controller`) drop in field declaration order.
     }
 }
 
@@ -2166,6 +2184,33 @@ fn active_primary_secondary_hwnds(state: &StageState) -> (Option<WindowId>, Opti
     }
 }
 
+fn is_tracked_stage_hwnd(state: &StageState, hwnd: WindowId) -> bool {
+    hwnd.0 != 0
+        && stage_slots_snapshot(state)
+            .into_iter()
+            .any(|(_, tracked, _)| tracked == hwnd)
+}
+
+fn filter_tracked_win_hook_event(state: &StageState, ev: WinHookEvent) -> Option<StageEvent> {
+    let hwnd = match ev {
+        WinHookEvent::MinimizeStart(hwnd)
+        | WinHookEvent::MinimizeEnd(hwnd)
+        | WinHookEvent::Destroyed(hwnd) => hwnd,
+        WinHookEvent::NameChanged(_) | WinHookEvent::ForegroundChanged(_) => return None,
+    };
+
+    if !is_tracked_stage_hwnd(state, hwnd) {
+        return None;
+    }
+
+    match ev {
+        WinHookEvent::MinimizeStart(hwnd) => Some(StageEvent::WindowMinimized(hwnd)),
+        WinHookEvent::MinimizeEnd(hwnd) => Some(StageEvent::WindowRestored(hwnd)),
+        WinHookEvent::Destroyed(hwnd) => Some(StageEvent::WindowClosed(hwnd)),
+        WinHookEvent::NameChanged(_) | WinHookEvent::ForegroundChanged(_) => None,
+    }
+}
+
 fn stage_event_log_meta(event: &StageEvent) -> Option<(&'static str, WindowId, String, String)> {
     match event {
         StageEvent::SelectPrimary {
@@ -2247,5 +2292,98 @@ mod tests {
         assert_eq!(map_curtain_style("slate_text"), CurtainStyle::SlateText);
         assert_eq!(parse_teams_resolution("1920x1080"), (1920, 1080));
         assert_eq!(parse_teams_resolution("1280x720"), (1280, 720));
+    }
+
+    #[test]
+    fn win_hook_filter_ignores_unrelated_hwnds_and_forwards_tracked_stage_slots() {
+        use core_domain::{RuleId, SplitRatio};
+
+        let slot_a = SlotState {
+            hwnd: WindowId(101),
+            process_name: "excel.exe".to_string(),
+            title: "Q4.xlsx".to_string(),
+            feed: SlotFeed::Live,
+        };
+        let slot_b = SlotState {
+            hwnd: WindowId(202),
+            process_name: "code.exe".to_string(),
+            title: "main.rs".to_string(),
+            feed: SlotFeed::SoftFrozen,
+        };
+        let unrelated = WindowId(999);
+
+        let states = [
+            StageState::Live(LiveLayout::Split {
+                a: slot_a.clone(),
+                b: slot_b.clone(),
+                ratio: SplitRatio::Even50,
+            }),
+            StageState::Frozen {
+                previous: LiveLayout::Split {
+                    a: slot_a.clone(),
+                    b: slot_b.clone(),
+                    ratio: SplitRatio::Left60,
+                },
+                soft_minimize: false,
+            },
+            StageState::Curtain {
+                previous: Some(LiveLayout::Split {
+                    a: slot_a.clone(),
+                    b: slot_b.clone(),
+                    ratio: SplitRatio::Left40,
+                }),
+            },
+            StageState::AutoShielded {
+                previous: LiveLayout::Split {
+                    a: slot_a,
+                    b: slot_b,
+                    ratio: SplitRatio::Even50,
+                },
+                slot: SlotId::A,
+                rule_id: RuleId::TitleKeyword(0),
+                rule_label: "Gmail".to_string(),
+            },
+        ];
+
+        for state in &states {
+            assert!(!is_tracked_stage_hwnd(state, WindowId(0)));
+            assert!(!is_tracked_stage_hwnd(state, unrelated));
+            assert!(is_tracked_stage_hwnd(state, WindowId(101)));
+            assert!(is_tracked_stage_hwnd(state, WindowId(202)));
+
+            assert_eq!(
+                filter_tracked_win_hook_event(state, WinHookEvent::MinimizeStart(unrelated)),
+                None
+            );
+            assert_eq!(
+                filter_tracked_win_hook_event(state, WinHookEvent::MinimizeEnd(unrelated)),
+                None
+            );
+            assert_eq!(
+                filter_tracked_win_hook_event(state, WinHookEvent::Destroyed(unrelated)),
+                None
+            );
+
+            assert_eq!(
+                filter_tracked_win_hook_event(state, WinHookEvent::MinimizeStart(WindowId(101))),
+                Some(StageEvent::WindowMinimized(WindowId(101)))
+            );
+            assert_eq!(
+                filter_tracked_win_hook_event(state, WinHookEvent::MinimizeEnd(WindowId(202))),
+                Some(StageEvent::WindowRestored(WindowId(202)))
+            );
+            assert_eq!(
+                filter_tracked_win_hook_event(state, WinHookEvent::Destroyed(WindowId(101))),
+                Some(StageEvent::WindowClosed(WindowId(101)))
+            );
+        }
+
+        for empty_state in [StageState::Standby, StageState::Curtain { previous: None }] {
+            assert!(!is_tracked_stage_hwnd(&empty_state, WindowId(101)));
+            assert_eq!(
+                filter_tracked_win_hook_event(&empty_state, WinHookEvent::Destroyed(WindowId(101))),
+                None
+            );
+        }
     }
 }

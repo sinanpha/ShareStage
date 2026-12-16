@@ -36,8 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
     WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR,
-    WM_SYSKEYDOWN, WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE,
+    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE,
+    WM_SYSCHAR, WM_SYSKEYDOWN, WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
     WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
 };
@@ -1899,6 +1899,18 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             apply_post_actions(&storage, post);
             LRESULT(0)
         }
+        // Hiding the Control Center or the switcher frees its paint surface (several MB at
+        // their size); every WM_PAINT redraws fully, so the next show allocates a fresh one.
+        WM_SHOWWINDOW
+            if wp.0 == 0
+                && matches!(
+                    kind,
+                    SurfaceKind::ControlCenter | SurfaceKind::QuickSwitcher
+                ) =>
+        {
+            storage.with_mut(|s| s.slot_mut(kind).dib = None);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_ACTIVATE => {
             let state = (wp.0 & 0xFFFF) as u32;
             let mut post = PostActions::default();
@@ -2475,6 +2487,47 @@ mod tests {
         }
         assert!(hud.is_pip_visible());
         assert!(needs_paint(&mut hud));
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn hidden_control_center_and_switcher_free_their_paint_surfaces() {
+        use windows::Win32::Graphics::Gdi::UpdateWindow;
+
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let (cc, sw) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            (s.cc.hwnd, s.switcher.hwnd)
+        };
+        let has_dib = |hud: &HudWindowSet, kind: SurfaceKind| {
+            let s = unsafe { &*hud.storage.inner.get() };
+            s.slot(kind).dib.is_some()
+        };
+
+        hud.show_control_center();
+        unsafe {
+            let _ = UpdateWindow(cc);
+        }
+        assert!(has_dib(&hud, SurfaceKind::ControlCenter));
+        hud.hide_control_center();
+        assert!(!has_dib(&hud, SurfaceKind::ControlCenter));
+
+        hud.open_switcher();
+        unsafe {
+            let _ = UpdateWindow(sw);
+        }
+        assert!(has_dib(&hud, SurfaceKind::QuickSwitcher));
+        hud.close_switcher();
+        assert!(!has_dib(&hud, SurfaceKind::QuickSwitcher));
+
+        // Showing again paints into a fresh surface.
+        hud.open_switcher();
+        unsafe {
+            let _ = UpdateWindow(sw);
+        }
+        assert!(has_dib(&hud, SurfaceKind::QuickSwitcher));
     }
 
     #[cfg(feature = "win-integration")]

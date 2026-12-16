@@ -161,7 +161,7 @@ fn dump_png() {
                 );
             }
 
-            // Floating Pill.
+            // Floating Pill (AutoShielded, Live pinned, Standby unpinned).
             {
                 let mut m = populated_model();
                 m.stage_state = StageState::AutoShielded {
@@ -181,6 +181,34 @@ fn dump_png() {
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("pill-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+            {
+                let mut m = populated_model();
+                m.hdmi_enabled = false;
+                m.teams_enabled = true;
+                m.config.general.pill_pinned = true;
+                let (pw, ph, rects) = compute_pill_layout(&m, scale);
+                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
+                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("pill_live-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+            {
+                let mut m = UiModel::new_for_test();
+                m.config.general.pill_pinned = false;
+                let (pw, ph, rects) = compute_pill_layout(&m, scale);
+                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
+                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!(
+                        "pill_standby_unpinned-{theme_name}-{scale_name}.png"
+                    )),
                     &out,
                 );
             }

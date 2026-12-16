@@ -725,57 +725,55 @@ pub fn compute_control_center_layout(
     out
 }
 
-/// Computes `(width_px, height_px, rects)` for the Floating Control Pill at DPI `scale`.
+/// Computes `(width_px, height_px, rects)` for the compact Floating Control Pill at DPI `scale`.
 pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
     let scale = normalize_scale(scale);
     let logical_h = 44.0;
     let btn_y = 6.0;
     let btn_h = BUTTON_HEIGHT;
 
-    let mut rects = Vec::with_capacity(10);
-    let mut x = 8.0;
+    let mut rects = Vec::with_capacity(9);
+    let mut x = 6.0;
 
+    // Clickable source-selector chip (opens Quick Switcher on click, drags Pill on drag >= 4px, shows PiP on hover).
     rects.push(LayoutRect {
         target: Target::PillStatusDot,
-        rect: snap_rect(x, btn_y, 200.0, btn_h, scale),
+        rect: snap_rect(x, btn_y, 184.0, btn_h, scale),
         focusable: true,
     });
-    x += 200.0 + 12.0;
+    x += 184.0 + 6.0;
 
-    for (target, w) in [
-        (Target::PillSwitch, 64.0),
-        (Target::PillFreeze, 92.0),
-        (Target::PillCurtain, 64.0),
-    ] {
+    for (target, w) in [(Target::PillFreeze, 84.0), (Target::PillCurtain, 50.0)] {
         rects.push(LayoutRect {
             target,
             rect: snap_rect(x, btn_y, w, btn_h, scale),
             focusable: true,
         });
-        x += w + 6.0;
+        x += w + 4.0;
     }
 
     if matches!(model.stage_state, StageState::AutoShielded { .. }) {
         rects.push(LayoutRect {
             target: Target::PillResumeShield,
-            rect: snap_rect(x, btn_y, 84.0, btn_h, scale),
+            rect: snap_rect(x, btn_y, 74.0, btn_h, scale),
             focusable: true,
         });
-        x += 84.0 + 6.0;
+        x += 74.0 + 4.0;
     } else if is_soft_minimized(&model.stage_state) {
         rects.push(LayoutRect {
             target: Target::PillRestoreMinimized,
-            rect: snap_rect(x, btn_y, 84.0, btn_h, scale),
+            rect: snap_rect(x, btn_y, 74.0, btn_h, scale),
             focusable: true,
         });
-        x += 84.0 + 6.0;
+        x += 74.0 + 4.0;
     }
 
-    x += 6.0; // Total 12 px divider gap before sink toggles.
+    x += 7.0; // Total 11 px divider gap before sink toggles.
 
     for (target, w) in [
-        (Target::PillHdmi, 64.0),
-        (Target::PillTeams, 68.0),
+        (Target::PillHdmi, 54.0),
+        (Target::PillTeams, 58.0),
+        (Target::PillPin, 32.0),
         (Target::PillSettings, 32.0),
     ] {
         rects.push(LayoutRect {
@@ -783,7 +781,7 @@ pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<Layout
             rect: snap_rect(x, btn_y, w, btn_h, scale),
             focusable: true,
         });
-        x += w + 6.0;
+        x += w + 4.0;
     }
 
     let logical_w = x + 2.0;
@@ -1029,6 +1027,8 @@ mod tests {
             // Floating Pill (normal and AutoShielded).
             let (pw, ph, pill_rects) = compute_pill_layout(&m, scale);
             assert_no_overlaps(&pill_rects, pw, ph, &format!("pill scale={scale}"));
+            assert!(pill_rects.iter().any(|r| r.target == Target::PillPin));
+            assert!(pill_rects.iter().any(|r| r.target == Target::PillStatusDot));
 
             let mut m_shield = m.clone();
             m_shield.stage_state = StageState::AutoShielded {

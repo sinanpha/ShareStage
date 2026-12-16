@@ -68,6 +68,9 @@ const GLYPH_SETTINGS: char = '\u{E713}';
 const GLYPH_EXIT: char = '\u{E7E8}';
 const GLYPH_SEARCH: char = '\u{E721}';
 const GLYPH_LOCK: char = '\u{E72E}';
+const GLYPH_CHEVRON_DOWN: char = '\u{E70D}';
+const GLYPH_PIN: char = '\u{E718}';
+const GLYPH_PINNED: char = '\u{E840}';
 
 /// Borrowed straight-RGBA pixel slice for a live `240x135` PiP preview frame.
 #[derive(Debug, Clone, Copy)]
@@ -764,6 +767,7 @@ fn is_switch_target(target: Target) -> bool {
             | Target::ToggleAutoResume
             | Target::ToggleSmartCursor
             | Target::ToggleShowCursor
+            | Target::ToggleHideHudFromCapture
             | Target::DisplayToggleHdmiTopmost
             | Target::SettingsToggleAutostart
             | Target::SettingsToggleAutoHdmi
@@ -1945,10 +1949,10 @@ fn paint_tab_display(
     );
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
-    let res_desc = if model.config.general.teams_stage_resolution == "1920x1080" {
-        strings::DISPLAY_TEAMS_RES_1080P
-    } else {
-        strings::DISPLAY_TEAMS_RES_720P
+    let res_desc = match model.config.general.teams_stage_resolution.as_str() {
+        "1920x1080" => strings::DISPLAY_TEAMS_RES_1080P,
+        "1280x720" => strings::DISPLAY_TEAMS_RES_720P,
+        _ => strings::DISPLAY_TEAMS_RES_NATIVE,
     };
     draw_action_card(
         pm,
@@ -2240,15 +2244,18 @@ pub fn paint_floating_pill(
     fill_popup_backdrop(pm, &cx, has_acrylic);
 
     if let Some(dot_r) = find_rect(rects, Target::PillStatusDot) {
+        let rad = RADIUS_CONTROL * cx.scale;
+        fill_rounded_rect(pm, dot_r, rad, cx.pal.control);
         if cx.is_pressed(Target::PillStatusDot) {
-            fill_rounded_rect(pm, dot_r, RADIUS_CONTROL * cx.scale, cx.pal.pressed);
+            fill_rounded_rect(pm, dot_r, rad, cx.pal.pressed);
         } else if cx.is_hovered(Target::PillStatusDot) {
-            fill_rounded_rect(pm, dot_r, RADIUS_CONTROL * cx.scale, cx.pal.hover);
+            fill_rounded_rect(pm, dot_r, rad, cx.pal.hover);
         }
+        stroke_rounded_rect_inset(pm, dot_r, rad, cx.pal.control_stroke);
 
         let mid_y = dot_r.y + dot_r.height * 0.5;
-        let r_dot = 4.5 * cx.scale;
-        let dot_cx = dot_r.x + cx.px(10.0);
+        let r_dot = 4.0 * cx.scale;
+        let dot_cx = dot_r.x + cx.px(12.0);
         fill_circle(
             pm,
             dot_cx,
@@ -2257,26 +2264,37 @@ pub fn paint_floating_pill(
             stage_dot_color(cx.pal, &model.stage_state),
         );
 
-        let status_label = match &model.stage_state {
-            StageState::Standby => strings::PILL_STANDBY.to_string(),
-            StageState::Live(LiveLayout::Single(s)) => strings::pill_now_presenting(&s.title),
+        let (status_label, label_col) = match &model.stage_state {
+            StageState::Standby => (strings::PILL_PICK_WINDOW.to_string(), cx.pal.text2),
+            StageState::Live(LiveLayout::Single(s)) => {
+                let lbl = if !s.title.trim().is_empty() {
+                    s.title.clone()
+                } else if !s.process_name.is_empty() {
+                    s.process_name.clone()
+                } else {
+                    strings::PILL_LIVE_PREFIX.to_string()
+                };
+                (lbl, cx.pal.text)
+            }
             StageState::Live(LiveLayout::Split { a, b, .. }) => {
-                strings::pill_now_presenting(&format!("{} + {}", a.title, b.title))
+                (format!("{} + {}", a.title, b.title), cx.pal.text)
             }
             StageState::Frozen {
                 soft_minimize: true,
                 ..
-            } => strings::PILL_SOFT_MINIMIZED.to_string(),
+            } => (strings::PILL_SOFT_MINIMIZED.to_string(), cx.pal.text),
             StageState::Frozen {
                 soft_minimize: false,
                 ..
-            } => strings::PILL_FROZEN.to_string(),
-            StageState::Curtain { .. } => strings::PILL_CURTAIN.to_string(),
-            StageState::AutoShielded { .. } => strings::PILL_AUTO_SHIELDED.to_string(),
+            } => (strings::PILL_FROZEN.to_string(), cx.pal.text),
+            StageState::Curtain { .. } => (strings::PILL_CURTAIN.to_string(), cx.pal.text),
+            StageState::AutoShielded { .. } => {
+                (strings::PILL_AUTO_SHIELDED.to_string(), cx.pal.text)
+            }
         };
 
-        let label_x = dot_cx + r_dot + cx.px(8.0);
-        let max_w = (dot_r.x + dot_r.width - cx.px(6.0) - label_x).max(16.0);
+        let label_x = dot_cx + r_dot + cx.px(7.0);
+        let max_w = (dot_r.x + dot_r.width - cx.px(22.0) - label_x).max(16.0);
         let fitted = fit_text(FontFace::Regular, cx.fs(FS_BODY), &status_label, max_w);
         text_mid(
             pm,
@@ -2285,20 +2303,19 @@ pub fn paint_floating_pill(
             label_x,
             mid_y,
             &fitted,
-            cx.pal.text,
+            label_col,
+        );
+
+        draw_glyph_centered(
+            pm,
+            cx.fs(10.0),
+            GLYPH_CHEVRON_DOWN,
+            dot_r.x + dot_r.width - cx.px(12.0),
+            mid_y,
+            cx.pal.text2,
         );
     }
 
-    if let Some(r) = find_rect(rects, Target::PillSwitch) {
-        draw_button(
-            pm,
-            &cx,
-            r,
-            strings::PILL_BTN_SWITCH,
-            ButtonKind::Secondary,
-            Target::PillSwitch,
-        );
-    }
     if let Some(r) = find_rect(rects, Target::PillFreeze) {
         let (kind, lbl) = match &model.stage_state {
             StageState::Frozen { .. } => (ButtonKind::Primary, strings::PILL_BTN_RESUME),
@@ -2380,6 +2397,45 @@ pub fn paint_floating_pill(
                 ButtonKind::Secondary
             },
             Target::PillTeams,
+        );
+    }
+    if let Some(pin_r) = find_rect(rects, Target::PillPin) {
+        let rad = RADIUS_CONTROL * cx.scale;
+        let pinned = model.config.general.pill_pinned;
+        fill_rounded_rect(pm, pin_r, rad, cx.pal.control);
+        if pinned {
+            fill_rounded_rect(
+                pm,
+                pin_r,
+                rad,
+                [cx.accent[0], cx.accent[1], cx.accent[2], 38],
+            );
+        }
+        if cx.is_pressed(Target::PillPin) {
+            fill_rounded_rect(pm, pin_r, rad, cx.pal.pressed);
+        } else if cx.is_hovered(Target::PillPin) {
+            fill_rounded_rect(pm, pin_r, rad, cx.pal.hover);
+        }
+        let stroke = if pinned {
+            [cx.accent[0], cx.accent[1], cx.accent[2], 140]
+        } else {
+            cx.pal.control_stroke
+        };
+        stroke_rounded_rect_inset(pm, pin_r, rad, stroke);
+        let (glyph, ink) = if pinned {
+            (GLYPH_PINNED, cx.accent)
+        } else if cx.is_pressed(Target::PillPin) {
+            (GLYPH_PIN, cx.pal.text)
+        } else {
+            (GLYPH_PIN, cx.pal.text2)
+        };
+        draw_glyph_centered(
+            pm,
+            cx.fs(13.0),
+            glyph,
+            pin_r.x + pin_r.width * 0.5,
+            pin_r.y + pin_r.height * 0.5,
+            ink,
         );
     }
     if let Some(set_r) = find_rect(rects, Target::PillSettings) {

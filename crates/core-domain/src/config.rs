@@ -20,6 +20,7 @@ pub struct GeneralConfig {
     pub preferred_hdmi_device: String,
     pub teams_stage_resolution: String,
     pub pill_position: [i32; 2],
+    pub pill_pinned: bool,
 }
 
 impl Default for GeneralConfig {
@@ -28,8 +29,9 @@ impl Default for GeneralConfig {
             start_with_windows: false,
             auto_attach_hdmi: true,
             preferred_hdmi_device: String::new(),
-            teams_stage_resolution: "1280x720".to_string(),
+            teams_stage_resolution: "native".to_string(),
             pill_position: [760, 12],
+            pill_pinned: true,
         }
     }
 }
@@ -159,7 +161,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             general: GeneralConfig::default(),
             stage: StageConfig::default(),
             privacy: PrivacyConfig::default(),
@@ -202,6 +204,12 @@ pub fn load_config_or_default(path: &Path) -> (AppConfig, Option<String>) {
         Ok(mut cfg) => {
             if cfg.stage.curtain_style == "solid_black" {
                 cfg.stage.curtain_style = "pure_black".to_string();
+            }
+            if cfg.schema_version < 2 {
+                if cfg.general.teams_stage_resolution == "1280x720" {
+                    cfg.general.teams_stage_resolution = "native".to_string();
+                }
+                cfg.schema_version = 2;
             }
             (cfg, None)
         }
@@ -314,21 +322,26 @@ mod tests {
 
         let (missing_cfg, missing_warn) = load_config_or_default(&cfg_path);
         assert!(missing_warn.is_none());
+        assert_eq!(missing_cfg.schema_version, 2);
         assert_eq!(missing_cfg.privacy.blocked_processes.len(), 12);
         assert_eq!(missing_cfg.privacy.blocked_title_keywords.len(), 15);
-        assert_eq!(missing_cfg.general.teams_stage_resolution, "1280x720");
+        assert_eq!(missing_cfg.general.teams_stage_resolution, "native");
+        assert!(missing_cfg.general.pill_pinned);
 
         std::fs::create_dir_all(cfg_path.parent().expect("parent")).expect("create parent");
         std::fs::write(&cfg_path, "this is = [not valid toml").expect("write corrupt toml");
 
         let (corrupt_cfg, corrupt_warn) = load_config_or_default(&cfg_path);
         assert!(corrupt_warn.is_some());
+        assert_eq!(corrupt_cfg.schema_version, 2);
         assert_eq!(corrupt_cfg.privacy.blocked_processes.len(), 12);
         assert_eq!(corrupt_cfg.privacy.blocked_title_keywords.len(), 15);
-        assert_eq!(corrupt_cfg.general.teams_stage_resolution, "1280x720");
+        assert_eq!(corrupt_cfg.general.teams_stage_resolution, "native");
+        assert!(corrupt_cfg.general.pill_pinned);
 
         let mut custom = AppConfig::default();
         custom.general.teams_stage_resolution = "1920x1080".to_string();
+        custom.general.pill_pinned = false;
         custom.privacy.blocked_title_regexes.push(NamedRegexRule {
             label: "Internal".to_string(),
             pattern: r"(?i)\bconfidential\b".to_string(),
@@ -376,13 +389,41 @@ mod tests {
 
         let (cfg, warn) = load_config_or_default(&cfg_path);
         assert!(warn.is_none());
-        assert_eq!(cfg.schema_version, 1);
+        assert_eq!(cfg.schema_version, 2);
         assert_eq!(cfg.general.teams_stage_resolution, "1920x1080");
         assert_eq!(cfg.general.pill_position, [760, 12]);
+        assert!(cfg.general.pill_pinned);
         assert_eq!(cfg.privacy.blocked_processes.len(), 12);
         assert_eq!(cfg.privacy.blocked_title_keywords.len(), 15);
         assert!(cfg.privacy.hide_hud_from_capture);
         assert_eq!(cfg.hotkeys.quick_switcher, "Ctrl+Alt+Space");
+    }
+
+    #[test]
+    fn v1_config_migrates_legacy_720p_default_to_native_while_v2_keeps_720p() {
+        let dir = TempDirGuard::new("schema_v2_migration");
+        let cfg_path = dir.path().join("config.toml");
+
+        std::fs::write(
+            &cfg_path,
+            "schema_version = 1\n[general]\nteams_stage_resolution = \"1280x720\"\n",
+        )
+        .expect("write v1 config");
+        let (migrated, warn1) = load_config_or_default(&cfg_path);
+        assert!(warn1.is_none());
+        assert_eq!(migrated.schema_version, 2);
+        assert_eq!(migrated.general.teams_stage_resolution, "native");
+        assert!(migrated.general.pill_pinned);
+
+        std::fs::write(
+            &cfg_path,
+            "schema_version = 2\n[general]\nteams_stage_resolution = \"1280x720\"\n",
+        )
+        .expect("write v2 config");
+        let (kept, warn2) = load_config_or_default(&cfg_path);
+        assert!(warn2.is_none());
+        assert_eq!(kept.schema_version, 2);
+        assert_eq!(kept.general.teams_stage_resolution, "1280x720");
     }
 
     #[test]

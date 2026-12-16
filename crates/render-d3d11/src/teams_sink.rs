@@ -1,5 +1,5 @@
 use crate::sinks::{
-    clamp_stage_client_size, destroy_sink_window, module_hinstance, register_sink_class,
+    clamp_stage_resolution, destroy_sink_window, module_hinstance, register_sink_class,
     to_wide_nul, SwapChainTarget, WindowCreateGuard, DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH,
 };
 use crate::{D3d11Context, RenderError, RenderPlan, StageCompositor};
@@ -30,6 +30,8 @@ const TEAMS_CLASS_NAME: &str = "ShareStageTeamsStageSink";
 const TEAMS_WINDOW_TITLE: &str = "ShareStage — Chọn cửa sổ này để share";
 const MIN_STAGE_WIDTH: i32 = 320;
 const MIN_STAGE_HEIGHT: i32 = 180;
+const MAX_STAGE_TRACK_WIDTH: i32 = 4096;
+const MAX_STAGE_TRACK_HEIGHT: i32 = 2304;
 static TEAMS_CLASS_ONCE: OnceLock<Result<(), String>> = OnceLock::new();
 
 struct TeamsWndState {
@@ -61,22 +63,11 @@ impl TeamsStageSink {
         let work_h = (work_rect.bottom - work_rect.top).max(1) as u32;
         let (chrome_w, chrome_h) = estimate_overlapped_chrome(primary_mon);
 
-        let req_w = if req_w == 0 {
-            DEFAULT_STAGE_WIDTH
-        } else {
-            req_w
-        };
-        let req_h = if req_h == 0 {
-            DEFAULT_STAGE_HEIGHT
-        } else {
-            req_h
-        };
-        let (client_w, client_h) =
-            clamp_stage_client_size(req_w, req_h, work_w, work_h, chrome_w, chrome_h);
+        let (client_w, client_h) = clamp_stage_resolution(req_w, req_h);
 
         let win_w = client_w.saturating_add(chrome_w);
         let win_h = client_h.saturating_add(chrome_h);
-        let win_x = work_rect.left + ((work_w as i32 - win_w as i32).max(0) / 2);
+        let win_x = work_rect.left + ((work_w as i32 - win_w as i32) / 2);
         let win_y = work_rect.top + ((work_h as i32 - win_h as i32).max(0) / 2);
 
         let title_wide = to_wide_nul(TEAMS_WINDOW_TITLE);
@@ -157,7 +148,7 @@ impl TeamsStageSink {
         }
     }
 
-    /// Resizes the window and DXGI swapchain to `(req_w, req_h)` clamped cleanly inside its monitor work area.
+    /// Resizes the window and DXGI swapchain to `(req_w, req_h)` clamped to `[320..=3840] x [180..=2160]`.
     pub fn set_client_size(
         &mut self,
         ctx: &D3d11Context,
@@ -169,22 +160,24 @@ impl TeamsStageSink {
         let work_h = (work_rect.bottom - work_rect.top).max(1) as u32;
         let (chrome_w, chrome_h) = estimate_overlapped_chrome(mon);
 
-        let (client_w, client_h) =
-            clamp_stage_client_size(req_w, req_h, work_w, work_h, chrome_w, chrome_h);
+        let (client_w, client_h) = clamp_stage_resolution(req_w, req_h);
         let win_w = client_w.saturating_add(chrome_w);
         let win_h = client_h.saturating_add(chrome_h);
 
         let mut cur_rc = RECT::default();
         let (win_x, win_y) = if unsafe { GetWindowRect(self.hwnd, &mut cur_rc) }.is_ok() {
-            let max_x = (work_rect.right - win_w as i32).max(work_rect.left);
+            let x = if win_w <= work_w {
+                let max_x = (work_rect.right - win_w as i32).max(work_rect.left);
+                cur_rc.left.clamp(work_rect.left, max_x)
+            } else {
+                work_rect.left + ((work_w as i32 - win_w as i32) / 2)
+            };
             let max_y = (work_rect.bottom - win_h as i32).max(work_rect.top);
-            (
-                cur_rc.left.clamp(work_rect.left, max_x),
-                cur_rc.top.clamp(work_rect.top, max_y),
-            )
+            let y = cur_rc.top.clamp(work_rect.top, max_y);
+            (x, y)
         } else {
             (
-                work_rect.left + ((work_w as i32 - win_w as i32).max(0) / 2),
+                work_rect.left + ((work_w as i32 - win_w as i32) / 2),
                 work_rect.top + ((work_h as i32 - win_h as i32).max(0) / 2),
             )
         };
@@ -389,8 +382,8 @@ unsafe extern "system" fn teams_wnd_proc(
                     let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
                     mmi.ptMinTrackSize.x = MIN_STAGE_WIDTH.min(work_w);
                     mmi.ptMinTrackSize.y = MIN_STAGE_HEIGHT.min(work_h);
-                    mmi.ptMaxTrackSize.x = mmi.ptMaxTrackSize.x.min(work_w);
-                    mmi.ptMaxTrackSize.y = mmi.ptMaxTrackSize.y.min(work_h);
+                    mmi.ptMaxTrackSize.x = mmi.ptMaxTrackSize.x.max(MAX_STAGE_TRACK_WIDTH);
+                    mmi.ptMaxTrackSize.y = mmi.ptMaxTrackSize.y.max(MAX_STAGE_TRACK_HEIGHT);
                 }
             }
             res
@@ -613,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn teams_sink_clamps_1080p_request_within_work_area() {
+    fn teams_sink_honors_exact_1080p_client_resolution_with_accessible_titlebar() {
         let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
         let sink = TeamsStageSink::create(&ctx, 1920, 1080, 0, 0)
             .expect("TeamsStageSink::create(1920, 1080) should succeed");
@@ -625,21 +618,14 @@ mod tests {
             windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut win_rc)
                 .expect("GetWindowRect should succeed");
         }
-        let win_w = win_rc.right - win_rc.left;
-        let win_h = win_rc.bottom - win_rc.top;
-        let work_w = work_rc.right - work_rc.left;
-        let work_h = work_rc.bottom - work_rc.top;
         assert!(
-            win_w <= work_w,
-            "window width {win_w} exceeds work_w {work_w}"
-        );
-        assert!(
-            win_h <= work_h,
-            "window height {win_h} exceeds work_h {work_h}"
+            win_rc.top >= work_rc.top,
+            "window titlebar top {} went above work_rc.top {}",
+            win_rc.top,
+            work_rc.top
         );
 
-        let (cw, ch) = sink.swapchain_size();
-        assert!(((cw as f32 / ch as f32) - (16.0 / 9.0)).abs() < 0.02);
+        assert_eq!(sink.swapchain_size(), (1920, 1080));
         drop(sink);
         crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
     }

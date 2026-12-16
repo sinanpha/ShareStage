@@ -111,8 +111,9 @@ define_strings! {
     DISPLAY_HDMI_TARGET_TITLE = "Màn hình HDMI đích";
     DISPLAY_HDMI_TARGET_AUTO = "Tự chọn màn hình phụ đầu tiên";
     DISPLAY_TEAMS_RES_TITLE = "Độ phân giải cửa sổ Teams / Meet";
-    DISPLAY_TEAMS_RES_720P = "1280 × 720 (Khuyên dùng)";
-    DISPLAY_TEAMS_RES_1080P = "1920 × 1080";
+    DISPLAY_TEAMS_RES_NATIVE = "Khớp cửa sổ gốc (Nét nhất)";
+    DISPLAY_TEAMS_RES_1080P = "1920 × 1080 (Full HD)";
+    DISPLAY_TEAMS_RES_720P = "1280 × 720 (Tiết kiệm băng thông)";
     DISPLAY_HDMI_TOPMOST_TITLE = "Luôn nổi trên thanh tác vụ màn phụ";
     DISPLAY_HDMI_TOPMOST_DESC = "Giữ màn chiếu HDMI không bị thanh tác vụ che khuất";
     DISPLAY_CURTAIN_STYLE_TITLE = "Kiểu màn che riêng tư";
@@ -137,6 +138,7 @@ define_strings! {
 
     // Floating Control Pill & Live PiP Flyout
     PILL_STANDBY = "Sẵn sàng chiếu";
+    PILL_PICK_WINDOW = "Chọn cửa sổ…";
     PILL_LIVE_PREFIX = "Đang chiếu";
     PILL_FROZEN = "Đang đóng băng";
     PILL_SOFT_MINIMIZED = "Đang thu nhỏ — giữ khung hình";
@@ -181,6 +183,10 @@ define_strings! {
 
     // System Tray & Acrylic Context Menu
     TRAY_TOOLTIP = "ShareStage — Trình chiếu riêng tư";
+    MENU_SHOW_PILL = "Hiện thanh nổi";
+    MENU_HIDE_PILL = "Ẩn thanh nổi";
+    MENU_PIN_PILL = "Ghim thanh nổi trên cùng";
+    MENU_UNPIN_PILL = "Bỏ ghim thanh nổi";
     MENU_OPEN_CONTROL_CENTER = "Mở bảng điều khiển";
     MENU_OPEN_SWITCHER = "Đổi cửa sổ nhanh";
     MENU_FREEZE = "Đóng băng màn chiếu";

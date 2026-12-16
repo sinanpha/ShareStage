@@ -6,6 +6,7 @@ use std::rc::Rc;
 use core_domain::{StageEvent, StageState, WindowId};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, HDC,
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
@@ -24,9 +25,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA,
-    HICON, HTCAPTION, HTCLIENT, HWND_TOPMOST, ICON_BIG, ICON_SMALL, MA_NOACTIVATE, MINMAXINFO,
+    GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, PostMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDPREV, HICON, HTCAPTION, HTCLIENT,
+    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL, MA_NOACTIVATE, MINMAXINFO,
     NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
     SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
@@ -36,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
     WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR,
     WM_SYSKEYDOWN, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
+    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
@@ -57,10 +59,11 @@ use crate::strings;
 use crate::theme::Theme;
 use crate::tray::create_sharestage_hicon;
 
-/// Registered Win32 class name for ShareStage Control Center (used for single-instance focus).
+/// Registered Win32 class name for ShareStage Control Center.
 pub const CONTROL_CENTER_CLASS: &str = "ShareStage.ControlCenter";
 
-const PILL_CLASS: &str = "ShareStage.FloatingPill";
+/// Registered Win32 class name for ShareStage Floating Control Pill (used for single-instance wake).
+pub const PILL_CLASS: &str = "ShareStage.FloatingPill";
 const PIP_CLASS: &str = "ShareStage.PipFlyout";
 const SWITCHER_CLASS: &str = "ShareStage.QuickSwitcher";
 
@@ -151,6 +154,7 @@ struct PostActions {
     open_control_center: bool,
     open_switcher: bool,
     close_switcher: bool,
+    toggle_pill: bool,
     sync_pill_size: bool,
     sync_pip_flyout: bool,
     sync_switcher_size: bool,
@@ -331,6 +335,16 @@ impl HudShared {
         let actions: Vec<MenuAction> = self.queued_menu_actions.borrow_mut().drain(..).collect();
         for action in actions {
             match action {
+                MenuAction::TogglePill => {
+                    post.toggle_pill = true;
+                }
+                MenuAction::TogglePinPill => {
+                    if !self.model.is_busy() {
+                        let cmds = self.model.toggle_pill_pinned();
+                        post.apply_commands(&cmds);
+                        self.pending_commands.extend(cmds);
+                    }
+                }
                 MenuAction::OpenControlCenter => {
                     post.open_control_center = true;
                     self.pending_commands.push(UiCommand::OpenControlCenter);
@@ -486,8 +500,8 @@ impl HudWindowSet {
             let cc_scale = dpi_scale_for_hwnd(cc_hwnd);
             let cc_has_mica = style_mica_alt_window(cc_hwnd, theme.is_dark);
 
-            // 2. Floating Control Pill: Acrylic, topmost, toolwindow, no-activate.
-            let (pill_w, pill_h, raw_pill_x, raw_pill_y) = {
+            // 2. Floating Control Pill: Acrylic, toolwindow, no-activate, topmost when pinned.
+            let (pill_w, pill_h, raw_pill_x, raw_pill_y, pill_pinned) = {
                 let s = unsafe { &*storage.inner.get() };
                 let (pw, ph, _) = compute_pill_layout(&s.model, scale);
                 (
@@ -495,13 +509,18 @@ impl HudWindowSet {
                     ph.round() as i32,
                     (pill_logical_pos[0] as f32 * scale).round() as i32,
                     (pill_logical_pos[1] as f32 * scale).round() as i32,
+                    s.model.config.general.pill_pinned,
                 )
             };
             let (pill_x, pill_y) = clamp_rect_origin(raw_pill_x, raw_pill_y, pill_w, pill_h, work);
             let pill_class_w = to_wide_nul(PILL_CLASS);
+            let mut pill_ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            if pill_pinned {
+                pill_ex |= WS_EX_TOPMOST;
+            }
             let pill_hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    pill_ex,
                     PCWSTR(pill_class_w.as_ptr()),
                     PCWSTR(empty_title.as_ptr()),
                     WS_POPUP,
@@ -680,40 +699,57 @@ impl HudWindowSet {
         }
     }
 
-    /// Shows the Floating Control Pill without stealing foreground focus.
+    /// Shows the Floating Control Pill without stealing foreground focus, honoring `pill_pinned`.
     pub fn show_pill(&mut self) {
-        let (pill_hwnd, scale, logical_pos) = {
+        show_pill_window(&self.storage);
+    }
+
+    /// Hides the Floating Control Pill and dismisses any open Live PiP Flyout.
+    pub fn hide_pill(&mut self) {
+        hide_pill_window(&self.storage);
+    }
+
+    /// Returns `true` when the Floating Control Pill is currently visible.
+    pub fn is_pill_visible(&self) -> bool {
+        let pill_hwnd = unsafe { (*self.storage.inner.get()).pill.hwnd };
+        !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() }
+    }
+
+    /// Updates whether the Floating Control Pill stays always-on-top (`HWND_TOPMOST` vs `HWND_NOTOPMOST`).
+    pub fn set_pill_pinned(&mut self, pinned: bool) {
+        let pill_hwnd = unsafe { (*self.storage.inner.get()).pill.hwnd };
+        if pill_hwnd.is_invalid() {
+            return;
+        }
+        let z = if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        unsafe {
+            let _ = SetWindowPos(
+                pill_hwnd,
+                Some(z),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = InvalidateRect(Some(pill_hwnd), None, false);
+        }
+    }
+
+    /// Quickly toggles or raises the Floating Control Pill (used by System Tray left-click):
+    /// shows if hidden, raises to front if unpinned and covered, or hides if already visible on top.
+    pub fn toggle_or_raise_pill(&mut self) {
+        let (pill_hwnd, pill_pinned) = {
             let s = unsafe { &*self.storage.inner.get() };
-            (s.pill.hwnd, s.pill.scale, s.pill_logical_pos)
+            (s.pill.hwnd, s.model.config.general.pill_pinned)
         };
         if pill_hwnd.is_invalid() {
             return;
         }
-        sync_pill_size(&self.storage);
-        let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
-        let (w, h, _) = {
-            let s = unsafe { &*self.storage.inner.get() };
-            compute_pill_layout(&s.model, scale)
-        };
-        let (x, y) = clamp_rect_origin(
-            (logical_pos[0] as f32 * scale).round() as i32,
-            (logical_pos[1] as f32 * scale).round() as i32,
-            w.round() as i32,
-            h.round() as i32,
-            work,
-        );
-        unsafe {
-            let _ = SetWindowPos(
-                pill_hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                w.round() as i32,
-                h.round() as i32,
-                SWP_NOACTIVATE,
-            );
-            let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
-            let _ = InvalidateRect(Some(pill_hwnd), None, false);
+        if !self.is_pill_visible() || (!pill_pinned && is_window_occluded(pill_hwnd)) {
+            self.show_pill();
+        } else {
+            self.hide_pill();
         }
     }
 
@@ -822,27 +858,14 @@ impl HudWindowSet {
         }
     }
 
-    /// Handles `WM_APP_TRAY` callbacks: left-click toggles Control Center, right-click opens `AcrylicMenu`.
+    /// Handles `WM_APP_TRAY` callbacks: left-click toggles/raises Floating Pill, right-click opens `AcrylicMenu`.
     pub fn handle_tray_event(&mut self, lparam: isize, menu_items: Vec<MenuItem>) {
         let msg = (lparam as usize & 0xFFFF) as u32;
         match msg {
             WM_LBUTTONUP => {
                 let prev_menu = self.storage.with_mut(|s| s.active_menu.take()).flatten();
                 drop(prev_menu);
-
-                let cc_hwnd = self.main_hwnd();
-                let visible_and_unminimized = !cc_hwnd.is_invalid()
-                    && unsafe { IsWindowVisible(cc_hwnd).as_bool() }
-                    && !unsafe { IsIconic(cc_hwnd).as_bool() };
-
-                if visible_and_unminimized {
-                    self.hide_control_center();
-                } else {
-                    self.show_control_center();
-                    self.storage.with_mut(|s| {
-                        s.pending_commands.push(UiCommand::OpenControlCenter);
-                    });
-                }
+                self.toggle_or_raise_pill();
             }
             WM_RBUTTONUP | WM_CONTEXTMENU => {
                 let prev_menu = self.storage.with_mut(|s| s.active_menu.take()).flatten();
@@ -977,13 +1000,120 @@ fn show_cc_window(hwnd: HWND) {
     }
 }
 
+fn show_pill_window(storage: &Rc<HudStorage>) {
+    let (pill_hwnd, scale, logical_pos, pill_pinned) = {
+        let s = unsafe { &*storage.inner.get() };
+        (
+            s.pill.hwnd,
+            s.pill.scale,
+            s.pill_logical_pos,
+            s.model.config.general.pill_pinned,
+        )
+    };
+    if pill_hwnd.is_invalid() {
+        return;
+    }
+    sync_pill_size(storage);
+    let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
+    let (w, h, _) = {
+        let s = unsafe { &*storage.inner.get() };
+        compute_pill_layout(&s.model, scale)
+    };
+    let (x, y) = clamp_rect_origin(
+        (logical_pos[0] as f32 * scale).round() as i32,
+        (logical_pos[1] as f32 * scale).round() as i32,
+        w.round() as i32,
+        h.round() as i32,
+        work,
+    );
+    let z = if pill_pinned { HWND_TOPMOST } else { HWND_TOP };
+    unsafe {
+        let _ = SetWindowPos(
+            pill_hwnd,
+            Some(z),
+            x,
+            y,
+            w.round() as i32,
+            h.round() as i32,
+            SWP_NOACTIVATE,
+        );
+        let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
+        let _ = InvalidateRect(Some(pill_hwnd), None, false);
+    }
+}
+
+fn hide_pill_window(storage: &Rc<HudStorage>) {
+    let (pill_hwnd, pip_hwnd) = storage
+        .with_mut(|s| {
+            s.model.pip_hovered = false;
+            (s.pill.hwnd, s.pip.hwnd)
+        })
+        .unwrap_or_default();
+    if !pip_hwnd.is_invalid() && unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
+        unsafe {
+            let _ = ShowWindow(pip_hwnd, SW_HIDE);
+        }
+    }
+    if !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() } {
+        unsafe {
+            let _ = ShowWindow(pill_hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn is_window_occluded(hwnd: HWND) -> bool {
+    let mut self_rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut self_rc) }.is_err() {
+        return false;
+    }
+    let mut cur = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
+    let mut steps = 0usize;
+    while let Ok(prev) = cur {
+        if prev.is_invalid() || steps >= 64 {
+            break;
+        }
+        steps += 1;
+        if unsafe { IsWindowVisible(prev).as_bool() } {
+            let ex = unsafe { GetWindowLongW(prev, GWL_EXSTYLE) as u32 };
+            let is_transparent = (ex & WS_EX_TRANSPARENT.0) != 0;
+            if !is_transparent {
+                let mut rc = RECT::default();
+                if unsafe { GetWindowRect(prev, &mut rc) }.is_ok() {
+                    let non_empty = rc.right > rc.left && rc.bottom > rc.top;
+                    let intersects = rc.left < self_rc.right
+                        && rc.right > self_rc.left
+                        && rc.top < self_rc.bottom
+                        && rc.bottom > self_rc.top;
+                    if non_empty && intersects {
+                        let mut cloaked: u32 = 0;
+                        let _ = unsafe {
+                            DwmGetWindowAttribute(
+                                prev,
+                                DWMWA_CLOAKED,
+                                (&raw mut cloaked).cast(),
+                                std::mem::size_of::<u32>() as u32,
+                            )
+                        };
+                        if cloaked == 0 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        cur = unsafe { GetWindow(prev, GW_HWNDPREV) };
+    }
+    false
+}
+
 fn open_switcher_window(storage: &Rc<HudStorage>) {
     let (work, mon_scale) = primary_monitor_work_and_scale();
-    let (sw_hwnd, sw_w, sw_h) = {
-        let mut out = (HWND::default(), 680, 240);
+    let (sw_hwnd, pip_hwnd, sw_w, sw_h) = {
+        let mut out = (HWND::default(), HWND::default(), 680, 240);
         storage.with_mut(|s| {
             s.switcher.scale = mon_scale;
             s.model.dialog = DialogState::None;
+            s.model.pip_hovered = false;
             s.model.switcher_search.focused = true;
             s.model.privacy_add_input.focused = false;
             s.model.curtain_msg_input.focused = false;
@@ -991,10 +1121,20 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
             s.model.hover = None;
             s.model.pressed = None;
             let (wf, hf, _) = compute_switcher_layout(&s.model, mon_scale);
-            out = (s.switcher.hwnd, wf.round() as i32, hf.round() as i32);
+            out = (
+                s.switcher.hwnd,
+                s.pip.hwnd,
+                wf.round() as i32,
+                hf.round() as i32,
+            );
         });
         out
     };
+    if !pip_hwnd.is_invalid() && unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
+        unsafe {
+            let _ = ShowWindow(pip_hwnd, SW_HIDE);
+        }
+    }
     if sw_hwnd.is_invalid() {
         return;
     }
@@ -1307,6 +1447,15 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
     }
     if post.close_switcher {
         close_switcher_window(storage);
+    }
+    if post.toggle_pill {
+        let pill_hwnd = unsafe { (*storage.inner.get()).pill.hwnd };
+        let visible = !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() };
+        if visible {
+            hide_pill_window(storage);
+        } else {
+            show_pill_window(storage);
+        }
     }
     if post.sync_pill_size {
         sync_pill_size(storage);
@@ -2303,6 +2452,23 @@ mod tests {
         hud.close_switcher();
         hud.hide_control_center();
         assert!(!hud.is_pip_visible());
+
+        // Pin/unpin toggles WS_EX_TOPMOST on Floating Pill, and hide_pill/toggle_or_raise_pill toggle visibility.
+        let pill_hwnd = hwnds.iter().copied().find(|&h| h != cc_hwnd).unwrap();
+        assert!(hud.is_pill_visible());
+        hud.set_pill_pinned(false);
+        let ex_unpinned = unsafe { GetWindowLongW(pill_hwnd, GWL_EXSTYLE) as u32 };
+        assert_eq!(ex_unpinned & WS_EX_TOPMOST.0, 0);
+        hud.set_pill_pinned(true);
+        let ex_pinned = unsafe { GetWindowLongW(pill_hwnd, GWL_EXSTYLE) as u32 };
+        assert_ne!(ex_pinned & WS_EX_TOPMOST.0, 0);
+
+        hud.hide_pill();
+        assert!(!hud.is_pill_visible());
+        hud.toggle_or_raise_pill();
+        assert!(hud.is_pill_visible());
+        hud.toggle_or_raise_pill();
+        assert!(!hud.is_pill_visible());
 
         // Toggling set_exclude_from_capture(false) switches live HUD windows to WDA_NONE,
         // and set_exclude_from_capture(true) restores WDA_EXCLUDEFROMCAPTURE immediately.

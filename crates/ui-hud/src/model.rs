@@ -171,11 +171,11 @@ pub enum Target {
     NavItem(ControlCenterTab),
     NavExit,
     PillStatusDot,
-    PillSwitch,
     PillFreeze,
     PillCurtain,
     PillHdmi,
     PillTeams,
+    PillPin,
     PillSettings,
     PillResumeShield,
     PillRestoreMinimized,
@@ -803,6 +803,13 @@ impl UiModel {
         }
     }
 
+    /// Emits a `SaveConfig` command toggling whether the Floating Pill stays pinned on top.
+    pub fn toggle_pill_pinned(&mut self) -> Vec<UiCommand> {
+        self.save_config_with(|cfg| {
+            cfg.general.pill_pinned = !cfg.general.pill_pinned;
+        })
+    }
+
     fn save_config_with(&mut self, mutate: impl FnOnce(&mut AppConfig)) -> Vec<UiCommand> {
         let mut next = self.config.clone();
         mutate(&mut next);
@@ -837,8 +844,9 @@ impl UiModel {
             }
             Target::NavExit => vec![UiCommand::ExitApp],
 
-            Target::PillStatusDot | Target::PillSettings => vec![UiCommand::OpenControlCenter],
-            Target::PillSwitch | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
+            Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
+            Target::PillSettings => vec![UiCommand::OpenControlCenter],
+            Target::PillPin => self.toggle_pill_pinned(),
             Target::PillFreeze | Target::PresentFreeze => {
                 vec![UiCommand::Stage(StageEvent::ToggleFreeze)]
             }
@@ -968,10 +976,10 @@ impl UiModel {
             }
             Target::DisplayCycleTeamsRes => self.save_config_with(|cfg| {
                 cfg.general.teams_stage_resolution =
-                    if cfg.general.teams_stage_resolution == "1920x1080" {
-                        "1280x720".to_string()
-                    } else {
-                        "1920x1080".to_string()
+                    match cfg.general.teams_stage_resolution.as_str() {
+                        "native" => "1920x1080".to_string(),
+                        "1920x1080" => "1280x720".to_string(),
+                        _ => "native".to_string(),
                     };
             }),
             Target::DisplayToggleHdmiTopmost => {
@@ -1748,6 +1756,78 @@ mod tests {
                 assert!(!cfg.privacy.hide_hud_from_capture);
             }
             other => panic!("expected SaveConfig with hide_hud_from_capture=false, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pill_source_chip_opens_switcher_settings_opens_cc_and_pin_toggles_config() {
+        let mut m = UiModel::new_for_test();
+        assert!(m.config.general.pill_pinned);
+        let (_, _, pill_rects) = compute_pill_layout(&m, 1.0);
+
+        // Clicking source chip directly opens Quick Switcher (not Control Center).
+        let dot = pill_rects
+            .iter()
+            .find(|r| r.target == Target::PillStatusDot)
+            .expect("pill source chip")
+            .rect;
+        m.handle(UiEvent::MouseDown(dot.x + 8.0, dot.y + 8.0), &pill_rects);
+        assert_eq!(
+            m.handle(UiEvent::MouseUp(dot.x + 8.0, dot.y + 8.0), &pill_rects),
+            vec![UiCommand::OpenSwitcher]
+        );
+
+        // Clicking Settings gear opens Control Center.
+        let gear = pill_rects
+            .iter()
+            .find(|r| r.target == Target::PillSettings)
+            .expect("pill settings")
+            .rect;
+        m.handle(UiEvent::MouseDown(gear.x + 8.0, gear.y + 8.0), &pill_rects);
+        assert_eq!(
+            m.handle(UiEvent::MouseUp(gear.x + 8.0, gear.y + 8.0), &pill_rects),
+            vec![UiCommand::OpenControlCenter]
+        );
+
+        // Clicking Pin toggles pill_pinned via SaveConfig without premature flip.
+        let pin = pill_rects
+            .iter()
+            .find(|r| r.target == Target::PillPin)
+            .expect("pill pin")
+            .rect;
+        m.handle(UiEvent::MouseDown(pin.x + 8.0, pin.y + 8.0), &pill_rects);
+        let pin_cmds = m.handle(UiEvent::MouseUp(pin.x + 8.0, pin.y + 8.0), &pill_rects);
+        assert!(m.is_busy());
+        assert!(m.config.general.pill_pinned);
+        match pin_cmds.as_slice() {
+            [UiCommand::SaveConfig(cfg)] => assert!(!cfg.general.pill_pinned),
+            other => panic!("expected SaveConfig with pill_pinned=false, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn display_teams_resolution_cycles_native_1080p_720p() {
+        let mut m = UiModel::new_for_test();
+        m.tab = ControlCenterTab::Display;
+        assert_eq!(m.config.general.teams_stage_resolution, "native");
+        let rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        let btn = rects
+            .iter()
+            .find(|r| r.target == Target::DisplayCycleTeamsRes)
+            .expect("teams res button")
+            .rect;
+
+        for expected in ["1920x1080", "1280x720", "native"] {
+            m.busy_keys.clear();
+            m.handle(UiEvent::MouseDown(btn.x + 4.0, btn.y + 4.0), &rects);
+            let cmds = m.handle(UiEvent::MouseUp(btn.x + 4.0, btn.y + 4.0), &rects);
+            match cmds.as_slice() {
+                [UiCommand::SaveConfig(cfg)] => {
+                    assert_eq!(cfg.general.teams_stage_resolution, expected);
+                    m.config = cfg.clone();
+                }
+                other => panic!("expected SaveConfig with {expected}, got {other:?}"),
+            }
         }
     }
 }

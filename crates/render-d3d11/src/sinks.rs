@@ -21,6 +21,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub(crate) const DEFAULT_STAGE_WIDTH: u32 = 1280;
 pub(crate) const DEFAULT_STAGE_HEIGHT: u32 = 720;
+pub(crate) const MIN_STAGE_CLIENT_WIDTH: u32 = 320;
+pub(crate) const MIN_STAGE_CLIENT_HEIGHT: u32 = 180;
+pub(crate) const MAX_STAGE_CLIENT_WIDTH: u32 = 3840;
+pub(crate) const MAX_STAGE_CLIENT_HEIGHT: u32 = 2160;
+pub(crate) const NATIVE_FALLBACK_STAGE_WIDTH: u32 = 1920;
+pub(crate) const NATIVE_FALLBACK_STAGE_HEIGHT: u32 = 1080;
+
+/// Clamps a requested stage client resolution to `[320..=3840] x [180..=2160]`,
+/// defaulting to `1920x1080` when either dimension is zero.
+pub fn clamp_stage_resolution(req_w: u32, req_h: u32) -> (u32, u32) {
+    if req_w == 0 || req_h == 0 {
+        return (NATIVE_FALLBACK_STAGE_WIDTH, NATIVE_FALLBACK_STAGE_HEIGHT);
+    }
+    (
+        req_w.clamp(MIN_STAGE_CLIENT_WIDTH, MAX_STAGE_CLIENT_WIDTH),
+        req_h.clamp(MIN_STAGE_CLIENT_HEIGHT, MAX_STAGE_CLIENT_HEIGHT),
+    )
+}
 
 /// Clamps a requested Teams Stage client area (`req_w` x `req_h`) so that adding non-client
 /// window chrome (`chrome_w` x `chrome_h`) fits inside the target monitor work area
@@ -401,6 +419,17 @@ mod tests {
         // Degenerate work area never returns 0x0 or panics
         let (dw, dh) = clamp_stage_client_size(1280, 720, 10, 20, 16, 39);
         assert!(dw >= 1 && dh >= 1);
+    }
+
+    #[test]
+    fn clamp_stage_resolution_preserves_exact_native_and_bounds_extremes() {
+        assert_eq!(clamp_stage_resolution(0, 0), (1920, 1080));
+        assert_eq!(clamp_stage_resolution(1920, 0), (1920, 1080));
+        assert_eq!(clamp_stage_resolution(1920, 1080), (1920, 1080));
+        assert_eq!(clamp_stage_resolution(1920, 1032), (1920, 1032));
+        assert_eq!(clamp_stage_resolution(2560, 1440), (2560, 1440));
+        assert_eq!(clamp_stage_resolution(100, 50), (320, 180));
+        assert_eq!(clamp_stage_resolution(7680, 4320), (3840, 2160));
     }
 
     #[test]

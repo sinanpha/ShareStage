@@ -36,4 +36,4 @@ pub use text::{
 pub use text_input::TextInputState;
 pub use theme::{Palette, Rgba, Theme};
 pub use tray::{TrayController, WM_APP_TRAY};
-pub use window::{HudWindowSet, CONTROL_CENTER_CLASS};
+pub use window::{HudWindowSet, CONTROL_CENTER_CLASS, PILL_CLASS};

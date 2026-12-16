@@ -12,8 +12,8 @@ use core_domain::{
 use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
 use render_d3d11::{
-    CurtainStyle, D3d11Context, HdmiSink, PipDownsampler, RenderError, RenderMode, RenderPlan,
-    StageCompositor, TeamsStageSink,
+    clamp_stage_resolution, CurtainStyle, D3d11Context, HdmiSink, PipDownsampler, RenderError,
+    RenderMode, RenderPlan, StageCompositor, TeamsStageSink,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -316,6 +316,9 @@ pub struct ShareStageRuntime {
     window_icons: HashMap<WindowId, Vec<u8>>,
     auto_resume_safe_since: Option<Instant>,
     last_nonlive_title_poll: Option<Instant>,
+    last_teams_native_size: Option<(u32, u32)>,
+    last_teams_native_hwnd: Option<WindowId>,
+    last_teams_native_resize_at: Option<Instant>,
     last_tray_status: &'static str,
     quit_requested: bool,
 }
@@ -423,6 +426,9 @@ impl ShareStageRuntime {
             window_icons: HashMap::new(),
             auto_resume_safe_since: None,
             last_nonlive_title_poll: None,
+            last_teams_native_size: None,
+            last_teams_native_hwnd: None,
+            last_teams_native_resize_at: None,
             last_tray_status: strings::PRESENT_STATUS_STANDBY,
             quit_requested: false,
         };
@@ -440,9 +446,8 @@ impl ShareStageRuntime {
             }
         }
 
-        runtime.hud.show_pill();
-        if !start_minimized {
-            runtime.hud.show_control_center();
+        if !start_minimized || runtime.config.general.pill_pinned {
+            runtime.hud.show_pill();
         }
         runtime.request_window_list_refresh();
         runtime.present_active_sinks(false);
@@ -656,6 +661,7 @@ impl ShareStageRuntime {
         }
 
         if got_new_frame {
+            self.sync_teams_native_size_if_needed();
             self.present_active_sinks(false);
             self.refresh_pip_preview();
         }
@@ -1242,6 +1248,7 @@ impl ShareStageRuntime {
         self.sync_timer_interval();
 
         if need_render {
+            self.sync_teams_native_size_if_needed();
             let immediate = !matches!(self.stage.state(), StageState::Live(_));
             self.present_active_sinks(immediate);
             self.refresh_pip_preview();
@@ -1376,8 +1383,127 @@ impl ShareStageRuntime {
         }
     }
 
+    fn desired_teams_resolution(&self) -> (u32, u32) {
+        if let Some(fixed) =
+            parse_fixed_teams_resolution(&self.config.general.teams_stage_resolution)
+        {
+            return fixed;
+        }
+        if let Some(gpu) = &self.gpu {
+            match self.stage.state() {
+                StageState::Live(LiveLayout::Single(_)) => {
+                    if let Some(frame) = &gpu.latest_frames[0] {
+                        return clamp_stage_resolution(frame.width, frame.height);
+                    }
+                }
+                StageState::Frozen {
+                    previous: LiveLayout::Single(_),
+                    ..
+                } => {
+                    if let Some((_, size)) = gpu.compositor.freeze_texture(SlotId::A) {
+                        return clamp_stage_resolution(size.0, size.1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (1920, 1080)
+    }
+
+    fn clear_teams_native_tracking(&mut self) {
+        self.last_teams_native_size = None;
+        self.last_teams_native_hwnd = None;
+        self.last_teams_native_resize_at = None;
+    }
+
+    fn sync_teams_native_size_if_needed(&mut self) {
+        if parse_fixed_teams_resolution(&self.config.general.teams_stage_resolution).is_some() {
+            return;
+        }
+        let has_teams = self.gpu.as_ref().is_some_and(|g| g.teams_sink.is_some());
+        if !has_teams {
+            return;
+        }
+
+        let now = Instant::now();
+        match self.stage.state().clone() {
+            StageState::Live(LiveLayout::Single(slot)) => {
+                let Some(target) = self
+                    .gpu
+                    .as_ref()
+                    .and_then(|g| g.latest_frames[0].as_ref())
+                    .map(|f| clamp_stage_resolution(f.width, f.height))
+                else {
+                    return;
+                };
+                if self.last_teams_native_size == Some(target)
+                    && self.last_teams_native_hwnd == Some(slot.hwnd)
+                {
+                    return;
+                }
+                let hwnd_changed = self.last_teams_native_hwnd != Some(slot.hwnd);
+                let cooldown_ok = self.last_teams_native_resize_at.is_none_or(|prev| {
+                    now.saturating_duration_since(prev) >= Duration::from_millis(250)
+                });
+                if !hwnd_changed && !cooldown_ok {
+                    return;
+                }
+                let res = if let Some(gpu) = &mut self.gpu {
+                    gpu.teams_sink
+                        .as_mut()
+                        .map(|t| t.set_client_size(&gpu.d3d, target.0, target.1))
+                } else {
+                    None
+                };
+                match res {
+                    Some(Ok(())) => {
+                        self.last_teams_native_size = Some(target);
+                        self.last_teams_native_hwnd = Some(slot.hwnd);
+                        self.last_teams_native_resize_at = Some(now);
+                    }
+                    Some(Err(RenderError::DeviceRemoved)) => {
+                        self.begin_device_recovery();
+                    }
+                    Some(Err(err)) => {
+                        tracing::warn!(error = %err, "teams_stage_native_resize_failed");
+                    }
+                    None => {}
+                }
+            }
+            StageState::Live(LiveLayout::Split { .. }) if self.last_teams_native_hwnd.is_some() => {
+                let target = (1920, 1080);
+                if self.last_teams_native_size != Some(target) {
+                    let res = if let Some(gpu) = &mut self.gpu {
+                        gpu.teams_sink
+                            .as_mut()
+                            .map(|t| t.set_client_size(&gpu.d3d, target.0, target.1))
+                    } else {
+                        None
+                    };
+                    match res {
+                        Some(Ok(())) => {
+                            self.last_teams_native_size = Some(target);
+                            self.last_teams_native_hwnd = None;
+                            self.last_teams_native_resize_at = Some(now);
+                        }
+                        Some(Err(RenderError::DeviceRemoved)) => {
+                            self.begin_device_recovery();
+                        }
+                        Some(Err(err)) => {
+                            tracing::warn!(error = %err, "teams_stage_split_resize_failed");
+                        }
+                        None => {}
+                    }
+                } else {
+                    self.last_teams_native_hwnd = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn try_open_teams_sink(&mut self) -> Result<(), RenderError> {
-        let (req_w, req_h) = parse_teams_resolution(&self.config.general.teams_stage_resolution);
+        let (req_w, req_h) = self.desired_teams_resolution();
         let controller_hwnd = self.controller.hwnd_raw();
         let Some(gpu) = &mut self.gpu else {
             return Ok(());
@@ -1391,6 +1517,16 @@ impl ShareStageRuntime {
         )?;
         register_sink_hwnd(&self.sink_hwnds, sink.hwnd());
         gpu.teams_sink = Some(sink);
+        if parse_fixed_teams_resolution(&self.config.general.teams_stage_resolution).is_none() {
+            self.last_teams_native_size = Some((req_w, req_h));
+            self.last_teams_native_hwnd = match self.stage.state() {
+                StageState::Live(LiveLayout::Single(slot)) => Some(slot.hwnd),
+                _ => None,
+            };
+            self.last_teams_native_resize_at = Some(Instant::now());
+        } else {
+            self.clear_teams_native_tracking();
+        }
         self.hud.model_mut().teams_enabled = true;
         if !self.try_present_active_sinks(true) {
             return Err(RenderError::DeviceRemoved);
@@ -1405,6 +1541,7 @@ impl ShareStageRuntime {
                 drop(sink);
             }
         }
+        self.clear_teams_native_tracking();
         self.hud.model_mut().teams_enabled = false;
     }
 
@@ -1494,6 +1631,7 @@ impl ShareStageRuntime {
     }
 
     fn teardown_gpu_pipeline(&mut self) -> (bool, bool) {
+        self.clear_teams_native_tracking();
         if let Some(mut gpu) = self.gpu.take() {
             let had_hdmi = gpu.hdmi_sink.is_some();
             let had_teams = gpu.teams_sink.is_some();
@@ -1758,6 +1896,7 @@ impl ShareStageRuntime {
 
         let hide_hud_changed =
             next_cfg.privacy.hide_hud_from_capture != prev_cfg.privacy.hide_hud_from_capture;
+        let pill_pinned_changed = next_cfg.general.pill_pinned != prev_cfg.general.pill_pinned;
         let privacy_rules_changed = next_cfg.privacy.blocked_processes
             != prev_cfg.privacy.blocked_processes
             || next_cfg.privacy.blocked_title_keywords != prev_cfg.privacy.blocked_title_keywords
@@ -1806,6 +1945,9 @@ impl ShareStageRuntime {
             self.hud
                 .set_exclude_from_capture(self.config.privacy.hide_hud_from_capture);
         }
+        if pill_pinned_changed {
+            self.hud.set_pill_pinned(self.config.general.pill_pinned);
+        }
 
         if curtain_message_changed {
             self.sync_curtain_overlay();
@@ -1839,8 +1981,8 @@ impl ShareStageRuntime {
         }
 
         if self.config.general.teams_stage_resolution != prev_cfg.general.teams_stage_resolution {
-            let (req_w, req_h) =
-                parse_teams_resolution(&self.config.general.teams_stage_resolution);
+            self.clear_teams_native_tracking();
+            let (req_w, req_h) = self.desired_teams_resolution();
             let resize_res = if let Some(gpu) = &mut self.gpu {
                 if let Some(teams) = &mut gpu.teams_sink {
                     Some(teams.set_client_size(&gpu.d3d, req_w, req_h))
@@ -1859,6 +2001,16 @@ impl ShareStageRuntime {
                     tracing::warn!(error = %err, "teams_stage_live_resize_failed");
                 }
                 Some(Ok(())) => {
+                    if parse_fixed_teams_resolution(&self.config.general.teams_stage_resolution)
+                        .is_none()
+                    {
+                        self.last_teams_native_size = Some((req_w, req_h));
+                        self.last_teams_native_hwnd = match self.stage.state() {
+                            StageState::Live(LiveLayout::Single(slot)) => Some(slot.hwnd),
+                            _ => None,
+                        };
+                        self.last_teams_native_resize_at = Some(Instant::now());
+                    }
                     self.present_active_sinks(true);
                 }
                 None => {}
@@ -2148,12 +2300,28 @@ impl ShareStageRuntime {
         let is_curtain = matches!(state, StageState::Curtain { .. });
         let has_secondary_monitor = self.monitors.iter().any(|m| !m.is_primary);
         let hdmi_enabled = self.hud.model().hdmi_enabled;
+        let pill_visible = self.hud.is_pill_visible();
+        let pill_pinned = self.config.general.pill_pinned;
 
         vec![
             MenuItem {
-                id: MenuAction::OpenControlCenter,
-                icon: '\u{E713}',
-                label: strings::MENU_OPEN_CONTROL_CENTER,
+                id: MenuAction::TogglePill,
+                icon: '\u{E8A1}',
+                label: if pill_visible {
+                    strings::MENU_HIDE_PILL
+                } else {
+                    strings::MENU_SHOW_PILL
+                },
+                enabled: true,
+            },
+            MenuItem {
+                id: MenuAction::TogglePinPill,
+                icon: if pill_pinned { '\u{E77A}' } else { '\u{E718}' },
+                label: if pill_pinned {
+                    strings::MENU_UNPIN_PILL
+                } else {
+                    strings::MENU_PIN_PILL
+                },
                 enabled: true,
             },
             MenuItem {
@@ -2192,6 +2360,12 @@ impl ShareStageRuntime {
                 id: MenuAction::ToggleTeams,
                 icon: '\u{E8A7}',
                 label: strings::MENU_TOGGLE_TEAMS,
+                enabled: true,
+            },
+            MenuItem {
+                id: MenuAction::OpenControlCenter,
+                icon: '\u{E713}',
+                label: strings::MENU_OPEN_CONTROL_CENTER,
                 enabled: true,
             },
             MenuItem {
@@ -2342,11 +2516,11 @@ fn map_curtain_style(raw: &str) -> CurtainStyle {
     }
 }
 
-fn parse_teams_resolution(raw: &str) -> (u32, u32) {
-    if raw.trim() == "1920x1080" {
-        (1920, 1080)
-    } else {
-        (1280, 720)
+fn parse_fixed_teams_resolution(raw: &str) -> Option<(u32, u32)> {
+    match raw.trim() {
+        "1920x1080" => Some((1920, 1080)),
+        "1280x720" => Some((1280, 720)),
+        _ => None,
     }
 }
 
@@ -2741,8 +2915,12 @@ mod tests {
         assert_eq!(map_curtain_style("pure_black"), CurtainStyle::PureBlack);
         assert_eq!(map_curtain_style("solid_black"), CurtainStyle::PureBlack);
         assert_eq!(map_curtain_style("slate_text"), CurtainStyle::SlateText);
-        assert_eq!(parse_teams_resolution("1920x1080"), (1920, 1080));
-        assert_eq!(parse_teams_resolution("1280x720"), (1280, 720));
+        assert_eq!(parse_fixed_teams_resolution("native"), None);
+        assert_eq!(
+            parse_fixed_teams_resolution("1920x1080"),
+            Some((1920, 1080))
+        );
+        assert_eq!(parse_fixed_teams_resolution("1280x720"), Some((1280, 720)));
     }
 
     #[test]

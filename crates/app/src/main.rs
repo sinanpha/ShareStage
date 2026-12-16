@@ -61,10 +61,18 @@ fn resolve_app_paths() -> (PathBuf, PathBuf) {
 }
 
 fn main() -> ExitCode {
-    let Some(_instance_guard) = win_platform::SingleInstanceGuard::acquire(
-        "Local\\ShareStage.UI",
-        ui_hud::CONTROL_CENTER_CLASS,
-    ) else {
+    // Defensively enforce PerMonitorV2 DPI awareness at startup so WGC and output sinks
+    // always operate in exact physical pixels even if manifest resolution is bypassed.
+    // SAFETY: Called once on the main thread before creating any Win32 windows.
+    unsafe {
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+
+    let Some(_instance_guard) =
+        win_platform::SingleInstanceGuard::acquire("Local\\ShareStage.UI", ui_hud::PILL_CLASS)
+    else {
         return ExitCode::SUCCESS;
     };
 

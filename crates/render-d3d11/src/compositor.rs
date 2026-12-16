@@ -35,6 +35,8 @@ struct DrawParams {
     solid_color: [f32; 4],
     uv_scale: [f32; 2],
     uv_max: [f32; 2],
+    valid_size: [f32; 2],
+    dst_size: [f32; 2],
 }
 
 /// Background visual style used for `Standby` and `Curtain` modes.
@@ -90,7 +92,9 @@ struct CurtainOverlay {
 /// Per-sink direct D3D11 compositor with independent per-slot GPU freeze textures.
 pub struct StageCompositor {
     vs: ID3D11VertexShader,
-    ps_textured: ID3D11PixelShader,
+    ps_textured_point: ID3D11PixelShader,
+    ps_textured_bicubic: ID3D11PixelShader,
+    ps_textured_area: ID3D11PixelShader,
     ps_solid: ID3D11PixelShader,
     cbuffer: ID3D11Buffer,
     sampler: ID3D11SamplerState,
@@ -108,7 +112,9 @@ impl StageCompositor {
         let device = ctx.device();
 
         let mut vs: Option<ID3D11VertexShader> = None;
-        let mut ps_textured: Option<ID3D11PixelShader> = None;
+        let mut ps_textured_point: Option<ID3D11PixelShader> = None;
+        let mut ps_textured_bicubic: Option<ID3D11PixelShader> = None;
+        let mut ps_textured_area: Option<ID3D11PixelShader> = None;
         let mut ps_solid: Option<ID3D11PixelShader> = None;
         // SAFETY: Bytecode slices come directly from successful `D3DCompile` invocations.
         unsafe {
@@ -116,9 +122,31 @@ impl StageCompositor {
                 .CreateVertexShader(&compiled.vs_bytecode, None, Some(&mut vs))
                 .map_err(|e| RenderError::ResourceCreation(format!("CreateVertexShader: {e}")))?;
             device
-                .CreatePixelShader(&compiled.ps_textured_bytecode, None, Some(&mut ps_textured))
+                .CreatePixelShader(
+                    &compiled.ps_textured_point_bytecode,
+                    None,
+                    Some(&mut ps_textured_point),
+                )
                 .map_err(|e| {
-                    RenderError::ResourceCreation(format!("CreatePixelShader(tex): {e}"))
+                    RenderError::ResourceCreation(format!("CreatePixelShader(point): {e}"))
+                })?;
+            device
+                .CreatePixelShader(
+                    &compiled.ps_textured_bicubic_bytecode,
+                    None,
+                    Some(&mut ps_textured_bicubic),
+                )
+                .map_err(|e| {
+                    RenderError::ResourceCreation(format!("CreatePixelShader(bicubic): {e}"))
+                })?;
+            device
+                .CreatePixelShader(
+                    &compiled.ps_textured_area_bytecode,
+                    None,
+                    Some(&mut ps_textured_area),
+                )
+                .map_err(|e| {
+                    RenderError::ResourceCreation(format!("CreatePixelShader(area): {e}"))
                 })?;
             device
                 .CreatePixelShader(&compiled.ps_solid_bytecode, None, Some(&mut ps_solid))
@@ -136,7 +164,7 @@ impl StageCompositor {
             StructureByteStride: 0,
         };
         let mut cbuffer: Option<ID3D11Buffer> = None;
-        // SAFETY: `cb_desc.ByteWidth` (32 bytes) is a multiple of 16 as required by D3D11 constant buffers.
+        // SAFETY: `cb_desc.ByteWidth` (48 bytes) is a multiple of 16 as required by D3D11 constant buffers.
         unsafe {
             device
                 .CreateBuffer(&cb_desc, None, Some(&mut cbuffer))
@@ -207,8 +235,12 @@ impl StageCompositor {
 
         Ok(Self {
             vs: vs.ok_or_else(|| RenderError::ResourceCreation("missing VS".into()))?,
-            ps_textured: ps_textured
-                .ok_or_else(|| RenderError::ResourceCreation("missing PS textured".into()))?,
+            ps_textured_point: ps_textured_point
+                .ok_or_else(|| RenderError::ResourceCreation("missing PS point".into()))?,
+            ps_textured_bicubic: ps_textured_bicubic
+                .ok_or_else(|| RenderError::ResourceCreation("missing PS bicubic".into()))?,
+            ps_textured_area: ps_textured_area
+                .ok_or_else(|| RenderError::ResourceCreation("missing PS area".into()))?,
             ps_solid: ps_solid
                 .ok_or_else(|| RenderError::ResourceCreation("missing PS solid".into()))?,
             cbuffer: cbuffer
@@ -457,7 +489,13 @@ impl StageCompositor {
                             height: box_h,
                         };
                         let fit = compute_aspect_fit(overlay.size.0, overlay.size.1, dst_box);
-                        self.draw_textured(ctx, &overlay.texture, overlay.size, fit)?;
+                        self.draw_textured(
+                            ctx,
+                            &overlay.texture,
+                            overlay.size,
+                            fit,
+                            (dst_w, dst_h),
+                        )?;
                     } else {
                         self.draw_slate_indicator(ctx, dst_w, dst_h)?;
                     }
@@ -471,15 +509,15 @@ impl StageCompositor {
                     height: dst_h as f32,
                 };
                 let fit = compute_aspect_fit(size.0, size.1, dst);
-                self.draw_textured(ctx, tex, size, fit)?;
+                self.draw_textured(ctx, tex, size, fit, (dst_w, dst_h))?;
             }
             RenderMode::Split { left, right, ratio } => {
                 let split = compute_split_layout(dst_w, dst_h, ratio, SPLIT_DIVIDER_PX);
                 let left_fit = compute_aspect_fit(left.1 .0, left.1 .1, split.left);
-                self.draw_textured(ctx, left.0, left.1, left_fit)?;
+                self.draw_textured(ctx, left.0, left.1, left_fit, (dst_w, dst_h))?;
                 self.draw_solid(ctx, split.divider, SPLIT_DIVIDER_COLOR)?;
                 let right_fit = compute_aspect_fit(right.1 .0, right.1 .1, split.right);
-                self.draw_textured(ctx, right.0, right.1, right_fit)?;
+                self.draw_textured(ctx, right.0, right.1, right_fit, (dst_w, dst_h))?;
             }
         }
         Ok(())
@@ -522,8 +560,14 @@ impl StageCompositor {
         tex: &ID3D11Texture2D,
         size: (u32, u32),
         dst_rect: RectF,
+        target_bounds: (u32, u32),
     ) -> Result<(), RenderError> {
-        if !is_drawable_rect(dst_rect) || size.0 == 0 || size.1 == 0 {
+        if !is_drawable_rect(dst_rect)
+            || size.0 == 0
+            || size.1 == 0
+            || target_bounds.0 == 0
+            || target_bounds.1 == 0
+        {
             return Ok(());
         }
 
@@ -539,13 +583,17 @@ impl StageCompositor {
             ));
         }
 
-        // Clamp sampling UVs strictly within valid `ContentSize` so WGC window-shrink transition
-        // textures never expose stale padding texels, even under bilinear upscaling.
+        // Clamp sampling strictly within valid `ContentSize` so WGC window-shrink transition
+        // textures never expose stale padding texels, even under bicubic/area resampling.
         let valid_w = size.0.min(desc.Width);
         let valid_h = size.1.min(desc.Height);
         if valid_w == 0 || valid_h == 0 {
             return Ok(());
         }
+        let snapped = snap_rect_to_pixels(dst_rect, target_bounds.0, target_bounds.1);
+        let dst_w_px = snapped.width as u32;
+        let dst_h_px = snapped.height as u32;
+
         let tex_w = desc.Width as f32;
         let tex_h = desc.Height as f32;
         let uv_scale = [valid_w as f32 / tex_w, valid_h as f32 / tex_h];
@@ -563,15 +611,25 @@ impl StageCompositor {
                 solid_color: [1.0; 4],
                 uv_scale,
                 uv_max,
+                valid_size: [valid_w as f32, valid_h as f32],
+                dst_size: [snapped.width, snapped.height],
             },
         )?;
 
-        let vp = viewport_from_rect(dst_rect);
+        let ps = if dst_w_px == valid_w && dst_h_px == valid_h {
+            &self.ps_textured_point
+        } else if dst_w_px.saturating_mul(2) < valid_w || dst_h_px.saturating_mul(2) < valid_h {
+            &self.ps_textured_area
+        } else {
+            &self.ps_textured_bicubic
+        };
+
+        let vp = viewport_from_rect(snapped);
         let context = ctx.context();
         // SAFETY: `srv` is valid for `tex`; SRV slot 0 is unbound immediately after `Draw`.
         unsafe {
             context.RSSetViewports(Some(&[vp]));
-            context.PSSetShader(&self.ps_textured, None);
+            context.PSSetShader(ps, None);
             context.PSSetShaderResources(0, Some(&[Some(srv)]));
             context.Draw(3, 0);
             context.PSSetShaderResources(0, Some(&[None]));
@@ -595,6 +653,8 @@ impl StageCompositor {
                 solid_color: color,
                 uv_scale: [1.0, 1.0],
                 uv_max: [1.0, 1.0],
+                valid_size: [1.0, 1.0],
+                dst_size: [dst_rect.width, dst_rect.height],
             },
         )?;
 
@@ -642,6 +702,21 @@ fn is_drawable_rect(rect: RectF) -> bool {
         && rect.height.is_finite()
         && rect.width > 0.0
         && rect.height > 0.0
+}
+
+fn snap_rect_to_pixels(rect: RectF, bounds_w: u32, bounds_h: u32) -> RectF {
+    let bw = bounds_w as f32;
+    let bh = bounds_h as f32;
+    let w = rect.width.round().clamp(1.0, bw);
+    let h = rect.height.round().clamp(1.0, bh);
+    let x = rect.x.round().clamp(0.0, (bw - w).max(0.0));
+    let y = rect.y.round().clamp(0.0, (bh - h).max(0.0));
+    RectF {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
 }
 
 fn viewport_from_rect(rect: RectF) -> D3D11_VIEWPORT {
@@ -1092,6 +1167,147 @@ mod tests {
             },
         )
         .expect("0x0 target should be a safe no-op");
+
+        assert_no_d3d11_debug_warnings(&ctx);
+    }
+
+    #[test]
+    fn compositor_point_1to1_is_bit_exact_and_bicubic_area_prevent_padding_bleed() {
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let comp = StageCompositor::new(&ctx).expect("StageCompositor::new should succeed");
+
+        // 1. Exact 1:1 64x64 checkerboard must reproduce every single pixel bit-for-bit.
+        let checker = create_bgra_source_texture(&ctx, 64, 64, |x, y| {
+            if (x + y) % 2 == 0 {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        let (rt64, rtv64) = create_target_rtv(&ctx, 64, 64);
+        comp.render_to_target(
+            &ctx,
+            &rtv64,
+            64,
+            64,
+            &RenderPlan {
+                mode: RenderMode::Single {
+                    tex: &checker,
+                    size: (64, 64),
+                },
+                curtain_style: CurtainStyle::PureBlack,
+            },
+        )
+        .expect("1:1 checkerboard render failed");
+        let px64 = readback_bgra(&ctx, &rt64, 64, 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let expected = if (x + y) % 2 == 0 {
+                    [0, 0, 0, 255]
+                } else {
+                    [255, 255, 255, 255]
+                };
+                assert_eq!(
+                    px64[(y * 64 + x) as usize],
+                    expected,
+                    "1:1 pixel mismatch at ({x}, {y})"
+                );
+            }
+        }
+
+        // 2. Odd-height 64x63 checkerboard inside 64x64 must snap viewport to integer y and stay bit-exact.
+        let checker_odd = create_bgra_source_texture(&ctx, 64, 63, |x, y| {
+            if (x + y) % 2 == 0 {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        comp.render_to_target(
+            &ctx,
+            &rtv64,
+            64,
+            64,
+            &RenderPlan {
+                mode: RenderMode::Single {
+                    tex: &checker_odd,
+                    size: (64, 63),
+                },
+                curtain_style: CurtainStyle::PureBlack,
+            },
+        )
+        .expect("odd-height 1:1 checkerboard render failed");
+        let px_odd = readback_bgra(&ctx, &rt64, 64, 64);
+        // compute_aspect_fit(64, 63, 64x64) -> y = 0.5 -> snapped y = 1, h = 63.
+        for y in 0..63u32 {
+            for x in 0..64u32 {
+                let expected = if (x + y) % 2 == 0 {
+                    [0, 0, 0, 255]
+                } else {
+                    [255, 255, 255, 255]
+                };
+                assert_eq!(
+                    px_odd[((y + 1) * 64 + x) as usize],
+                    expected,
+                    "odd-height 1:1 pixel mismatch at ({x}, {y})"
+                );
+            }
+        }
+
+        // 3. Fractional bicubic downscale (128x128 valid inside 160x128 padded -> 96x96)
+        // must keep pure green with zero red bleed from stale padding x >= 128.
+        let bicubic_src = create_bgra_source_texture(&ctx, 160, 128, |x, _| {
+            if x < 128 {
+                [0, 255, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        });
+        let (rt96, rtv96) = create_target_rtv(&ctx, 96, 96);
+        comp.render_to_target(
+            &ctx,
+            &rtv96,
+            96,
+            96,
+            &RenderPlan {
+                mode: RenderMode::Single {
+                    tex: &bicubic_src,
+                    size: (128, 128),
+                },
+                curtain_style: CurtainStyle::PureBlack,
+            },
+        )
+        .expect("bicubic downscale failed");
+        let px96 = readback_bgra(&ctx, &rt96, 96, 96);
+        assert_eq!(px96[48 * 96 + 95], [0, 255, 0, 255]);
+
+        // 4. Heavy >2x area downscale (160x90 valid inside 200x90 padded -> 40x22)
+        // must stay pure green with zero red bleed from stale padding x >= 160.
+        let area_src = create_bgra_source_texture(&ctx, 200, 90, |x, _| {
+            if x < 160 {
+                [0, 255, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        });
+        let (rt40, rtv40) = create_target_rtv(&ctx, 40, 22);
+        comp.render_to_target(
+            &ctx,
+            &rtv40,
+            40,
+            22,
+            &RenderPlan {
+                mode: RenderMode::Single {
+                    tex: &area_src,
+                    size: (160, 90),
+                },
+                curtain_style: CurtainStyle::PureBlack,
+            },
+        )
+        .expect("area downscale failed");
+        let px40 = readback_bgra(&ctx, &rt40, 40, 22);
+        assert_eq!(px40[11 * 40 + 20], [0, 255, 0, 255]);
+        assert_eq!(px40[11 * 40 + 38][2], 0);
 
         assert_no_d3d11_debug_warnings(&ctx);
     }

@@ -1722,11 +1722,9 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         crate::tray::WM_APP_TRAY if kind == SurfaceKind::ControlCenter => {
             // Explorer delivers tray callbacks as sent (non-queued) messages that never
             // surface from `GetMessageW`. Re-queue them so the runtime pump can route them
-            // with full runtime state (tray menu items, quit handling). Only re-queue genuinely
-            // sent messages: a posted copy dispatched by a nested modal loop must not bounce forever.
-            if windows::Win32::UI::WindowsAndMessaging::InSendMessage().as_bool() {
-                let _ = PostMessageW(Some(hwnd), msg, wp, lp);
-            }
+            // with full runtime state (tray menu items, quit handling). The copy uses a distinct
+            // message id that this arm never re-posts, so a nested modal loop cannot bounce it.
+            let _ = PostMessageW(Some(hwnd), crate::tray::WM_APP_TRAY_REQUEUED, wp, lp);
             LRESULT(0)
         }
         WM_PAINT => {
@@ -2256,6 +2254,7 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 mod tests {
     use super::*;
 
+    #[cfg(feature = "win-integration")]
     #[test]
     fn pill_survives_control_center_minimize_and_sent_tray_click_is_requeued() {
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -2321,8 +2320,8 @@ mod tests {
                 PeekMessageW(
                     &mut msg,
                     Some(cc_hwnd),
-                    crate::tray::WM_APP_TRAY,
-                    crate::tray::WM_APP_TRAY,
+                    crate::tray::WM_APP_TRAY_REQUEUED,
+                    crate::tray::WM_APP_TRAY_REQUEUED,
                     PM_REMOVE,
                 )
             }
@@ -2332,7 +2331,10 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(requeued, "sent WM_APP_TRAY must be re-posted to the queue");
+        assert!(
+            requeued,
+            "sent WM_APP_TRAY must be re-posted as WM_APP_TRAY_REQUEUED"
+        );
         assert_eq!(msg.lParam.0 & 0xFFFF, WM_LBUTTONUP as isize);
 
         drop(hud);

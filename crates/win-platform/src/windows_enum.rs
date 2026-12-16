@@ -48,6 +48,12 @@ pub(crate) fn hwnd_to_window_id(hwnd: HWND) -> WindowId {
     WindowId(hwnd.0 as usize as u64)
 }
 
+/// Returns whether `id` still refers to an existing window (`IsWindow`), regardless of
+/// visibility, cloaking, or virtual desktop.
+pub fn is_window_alive(id: WindowId) -> bool {
+    window_id_to_hwnd(id).is_some_and(|hwnd| unsafe { IsWindow(Some(hwnd)).as_bool() })
+}
+
 /// Queries the full Win32 executable path for the process owning `hwnd`.
 pub(crate) fn query_process_image_path(hwnd: HWND) -> Option<String> {
     let mut pid: u32 = 0;

@@ -363,10 +363,28 @@ impl UiModel {
     }
 
     /// Replaces the window list and drops pins for windows that no longer exist.
-    pub fn set_windows(&mut self, entries: Vec<PickerWindowEntry>) {
-        self.pinned_windows
-            .retain(|pin| entries.iter().any(|e| e.info.id == *pin));
+    ///
+    /// A pin survives while its window is in `entries` or `is_alive` still reports it (cloaked,
+    /// on another virtual desktop, hidden to tray, briefly untitled). An empty `entries` list
+    /// (e.g. a failed enumeration) prunes nothing.
+    pub fn set_windows(
+        &mut self,
+        entries: Vec<PickerWindowEntry>,
+        is_alive: impl Fn(WindowId) -> bool,
+    ) {
+        if !entries.is_empty() {
+            self.pinned_windows
+                .retain(|pin| entries.iter().any(|e| e.info.id == *pin) || is_alive(*pin));
+        }
         self.windows = entries;
+    }
+
+    /// Index of the visible safe row the pinned/unpinned divider sits above, if any: `Some(k)`
+    /// means the divider goes between rows `k - 1` and `k` (`0 < k <` visible safe rows, max 9).
+    pub fn pinned_divider_after(&self) -> Option<usize> {
+        let pinned = self.visible_pinned_count();
+        let visible = self.filtered_safe_windows().len().min(9);
+        (pinned > 0 && pinned < visible).then_some(pinned)
     }
 
     /// Number of pinned entries within the (at most 9) visible safe rows.
@@ -399,7 +417,13 @@ impl UiModel {
             .into_iter()
             .filter(|e| !self.is_pinned(e.info.id))
             .collect();
-        rest.sort_by_key(|e| e.info.process_name.to_lowercase());
+        // Stable: recency is kept within an app. Entries without a process name go last.
+        rest.sort_by_cached_key(|e| {
+            (
+                e.info.process_name.is_empty(),
+                e.info.process_name.to_lowercase(),
+            )
+        });
         ordered.extend(rest);
         ordered
     }
@@ -765,7 +789,10 @@ impl UiModel {
     }
 
     fn sync_input_focus_from_target(&mut self, target: Option<Target>) {
-        self.switcher_search.focused = matches!(target, Some(Target::SwitcherSearchInput));
+        // Pin buttons are a mouse-only side action: keep the search box focused so typing continues.
+        if !matches!(target, Some(Target::SwitcherTogglePin(_))) {
+            self.switcher_search.focused = matches!(target, Some(Target::SwitcherSearchInput));
+        }
         self.privacy_add_input.focused = matches!(target, Some(Target::PrivacyAddInput));
         self.curtain_msg_input.focused = matches!(target, Some(Target::DisplayCurtainMsgInput));
     }
@@ -1927,13 +1954,16 @@ mod tests {
     #[test]
     fn pinned_first_in_pin_order_then_sorted_by_app_stable_within_app() {
         let mut m = UiModel::new_for_test();
-        m.set_windows(vec![
-            safe_entry(1, "Doc A", "WINWORD.EXE"),
-            safe_entry(2, "Tab 1", "chrome.exe"),
-            safe_entry(3, "Book", "EXCEL.EXE"),
-            safe_entry(4, "Tab 2", "chrome.exe"),
-            safe_entry(5, "Doc B", "winword.exe"),
-        ]);
+        m.set_windows(
+            vec![
+                safe_entry(1, "Doc A", "WINWORD.EXE"),
+                safe_entry(2, "Tab 1", "chrome.exe"),
+                safe_entry(3, "Book", "EXCEL.EXE"),
+                safe_entry(4, "Tab 2", "chrome.exe"),
+                safe_entry(5, "Doc B", "winword.exe"),
+            ],
+            |_| true,
+        );
         m.toggle_pin(WindowId(5));
         m.toggle_pin(WindowId(3));
         assert_eq!(safe_ids(&m), vec![5, 3, 2, 4, 1]);
@@ -1954,9 +1984,85 @@ mod tests {
             .filter(|e| e.info.id != WindowId(101))
             .cloned()
             .collect();
-        m.set_windows(kept);
+        // 101 is absent and no longer alive (closed): pruned. 103 stays in the list (blocked).
+        m.set_windows(kept, |_| false);
         assert!(!m.is_pinned(WindowId(101)));
         assert!(m.is_pinned(WindowId(103)));
+    }
+
+    #[test]
+    fn set_windows_keeps_pin_for_absent_but_alive_window() {
+        let mut m = UiModel::new_for_test();
+        m.toggle_pin(WindowId(101));
+        let kept: Vec<PickerWindowEntry> = m
+            .windows
+            .iter()
+            .filter(|e| e.info.id != WindowId(101))
+            .cloned()
+            .collect();
+        // Cloaked / other virtual desktop / briefly untitled: missing from enumeration but alive.
+        m.set_windows(kept, |id| id == WindowId(101));
+        assert!(m.is_pinned(WindowId(101)));
+    }
+
+    #[test]
+    fn set_windows_with_empty_list_prunes_nothing() {
+        let mut m = UiModel::new_for_test();
+        m.toggle_pin(WindowId(101));
+        m.toggle_pin(WindowId(102));
+        m.set_windows(Vec::new(), |_| false);
+        assert!(m.is_pinned(WindowId(101)));
+        assert!(m.is_pinned(WindowId(102)));
+    }
+
+    #[test]
+    fn pin_click_keeps_search_box_focused() {
+        let mut m = UiModel::new_for_test();
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        let search = rects
+            .iter()
+            .find(|r| r.target == Target::SwitcherSearchInput)
+            .expect("search input")
+            .rect;
+        m.handle(UiEvent::MouseDown(search.x + 4.0, search.y + 4.0), &rects);
+        assert!(m.switcher_search.focused);
+        let pin = rects
+            .iter()
+            .find(|r| r.target == Target::SwitcherTogglePin(0))
+            .expect("pin button")
+            .rect;
+        m.handle(UiEvent::MouseDown(pin.x + 4.0, pin.y + 4.0), &rects);
+        m.handle(UiEvent::MouseUp(pin.x + 4.0, pin.y + 4.0), &rects);
+        assert!(m.is_pinned(WindowId(102)));
+        assert!(m.switcher_search.focused, "pin click must not blur search");
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        let cmds = m.handle(UiEvent::Char('e'), &rects);
+        assert!(select_primary_id(&cmds).is_none());
+        assert_eq!(m.switcher_search.value, "e");
+    }
+
+    #[test]
+    fn pinned_divider_after_only_between_pinned_and_unpinned() {
+        let mut m = UiModel::new_for_test();
+        assert_eq!(m.pinned_divider_after(), None);
+        m.toggle_pin(WindowId(102));
+        assert_eq!(m.pinned_divider_after(), Some(1));
+        m.toggle_pin(WindowId(101));
+        assert_eq!(m.pinned_divider_after(), None, "all pinned: no divider");
+    }
+
+    #[test]
+    fn empty_process_name_sorts_after_named_apps() {
+        let mut m = UiModel::new_for_test();
+        m.set_windows(
+            vec![
+                safe_entry(1, "Nameless", ""),
+                safe_entry(2, "Zed", "zed.exe"),
+                safe_entry(3, "Alpha", "alpha.exe"),
+            ],
+            |_| true,
+        );
+        assert_eq!(safe_ids(&m), vec![3, 2, 1]);
     }
 
     #[test]
@@ -2005,6 +2111,7 @@ mod tests {
             (1..=11u64)
                 .map(|i| safe_entry(i, &format!("Win {i}"), "app.exe"))
                 .collect(),
+            |_| true,
         );
         for id in (1..=11u64).rev() {
             m.toggle_pin(WindowId(id));

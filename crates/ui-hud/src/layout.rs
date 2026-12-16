@@ -826,7 +826,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         let pin_w = BUTTON_HEIGHT;
         let pin_x = split_x - 8.0 - pin_w;
         let main_w = pin_x - pad - 8.0;
-        let pinned_visible = model.visible_pinned_count();
+        let divider_after = model.pinned_divider_after();
         for i in 0..safe_count {
             rects.push(LayoutRect {
                 target: Target::SwitcherSelectSafe(i),
@@ -845,7 +845,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             });
             y += 44.0;
             // Divider band between the pinned group and the rest.
-            if pinned_visible > 0 && pinned_visible < safe_count && i + 1 == pinned_visible {
+            if divider_after == Some(i + 1) {
                 y += 9.0;
             }
         }

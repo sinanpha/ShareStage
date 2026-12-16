@@ -21,6 +21,10 @@ use crate::theme::Theme;
 /// Window message delivered to `owner_hwnd` on system tray icon mouse/keyboard events.
 pub const WM_APP_TRAY: u32 = WM_APP + 10;
 
+/// Re-posted copy of `WM_APP_TRAY` that the Control Center wndproc queues so the runtime pump
+/// (not the sent-message path) handles it. Never re-posted again, so it cannot bounce.
+pub const WM_APP_TRAY_REQUEUED: u32 = WM_APP + 12;
+
 const TRAY_ICON_UID: u32 = 1;
 
 fn copy_utf16_z(dst: &mut [u16], text: &str) {

@@ -25,7 +25,7 @@ use ui_hud::{
     draw_glyph_centered, draw_text_centered, fill_circle, fill_rounded_rect, strings,
     stroke_rounded_rect_inset, wrap_text, DialogState, FontFace, HotkeyAction, HotkeyConflict,
     HotkeyManager, HudWindowSet, MenuAction, MenuItem, PickerWindowEntry, Theme, TrayController,
-    UiCommand, UiEvent, UiModel, WM_APP_TRAY,
+    UiCommand, UiEvent, UiModel, WM_APP_TRAY, WM_APP_TRAY_REQUEUED,
 };
 use win_platform::{
     apply_exclude_from_capture, enumerate_monitors, get_window_title, is_window_minimized,
@@ -472,7 +472,9 @@ impl ShareStageRuntime {
                 break;
             }
 
-            if msg.message == WM_APP_TRAY && msg.hwnd == self.hud.main_hwnd() {
+            if (msg.message == WM_APP_TRAY || msg.message == WM_APP_TRAY_REQUEUED)
+                && msg.hwnd == self.hud.main_hwnd()
+            {
                 let items = self.build_tray_menu_items();
                 self.hud.handle_tray_event(msg.lParam.0, items);
                 self.drain_hud_commands();
@@ -2098,7 +2100,9 @@ impl ShareStageRuntime {
                 is_active_secondary: secondary_hwnd == Some(id),
             });
         }
-        self.hud.model_mut().set_windows(picker_entries);
+        self.hud
+            .model_mut()
+            .set_windows(picker_entries, win_platform::is_window_alive);
     }
 
     fn sync_ui_stage_state(&mut self) {

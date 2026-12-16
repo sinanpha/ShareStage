@@ -2718,8 +2718,7 @@ fn paint_quick_switcher_inner(
             }
         }
 
-        let pinned_visible = model.visible_pinned_count();
-        if pinned_visible > 0 && pinned_visible < safe.len().min(9) {
+        if let Some(pinned_visible) = model.pinned_divider_after() {
             if let (Some(above), Some(below)) = (
                 find_rect(rects, Target::SwitcherSelectSafe(pinned_visible - 1)),
                 find_rect(rects, Target::SwitcherSelectSafe(pinned_visible)),

@@ -16,15 +16,13 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ValidateRect, HMONITOR, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, EnumThreadWindows, GetClientRect, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, PostMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    CREATESTRUCTW, GWLP_USERDATA, GW_HWNDPREV, GW_OWNER, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, HWND_TOP, MINMAXINFO,
-    NCCALCSIZE_PARAMS, SC_MINIMIZE, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsIconic,
+    IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT,
+    HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, HWND_TOP,
+    MINMAXINFO, NCCALCSIZE_PARAMS, SC_MINIMIZE, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
     SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SW_RESTORE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE,
     WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
@@ -291,35 +289,6 @@ fn tuck_behind_hwnd(hwnd: HWND) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
-    // Windows the stage owns (the app's presenter frame) do not follow it down by themselves:
-    // put each one right above it.
-    unsafe {
-        let _ = EnumThreadWindows(
-            GetCurrentThreadId(),
-            Some(sink_owned_just_above),
-            LPARAM(hwnd.0 as isize),
-        );
-    }
-}
-
-unsafe extern "system" fn sink_owned_just_above(hwnd: HWND, owner: LPARAM) -> windows::core::BOOL {
-    let stage = HWND(owner.0 as *mut c_void);
-    if GetWindow(hwnd, GW_OWNER).ok() == Some(stage) {
-        if let Ok(above) = GetWindow(stage, GW_HWNDPREV) {
-            if above != hwnd {
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(above),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
-        }
-    }
-    true.into()
 }
 
 fn window_work_area(hwnd: HWND) -> (RECT, HMONITOR) {
@@ -799,50 +768,6 @@ mod tests {
         assert_eq!(stage_hit_test(rc, 899, 549, 8, false), HTBOTTOMRIGHT);
         assert_eq!(stage_hit_test(rc, 500, 101, 8, false), HTTOP);
         assert_eq!(stage_hit_test(rc, 102, 101, 8, true), HTCAPTION);
-    }
-
-    #[test]
-    fn tucking_the_stage_takes_the_windows_it_owns_along() {
-        use windows::Win32::UI::WindowsAndMessaging::WS_POPUP;
-        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
-        let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0, TEST_TITLE)
-            .expect("TeamsStageSink::create should succeed");
-        let stage = HWND(sink.hwnd() as *mut c_void);
-        let owned = unsafe {
-            CreateWindowExW(
-                Default::default(),
-                windows::core::w!("STATIC"),
-                windows::core::w!("frame"),
-                WS_POPUP,
-                0,
-                0,
-                10,
-                10,
-                Some(stage),
-                None,
-                None,
-                None,
-            )
-            .expect("owned window")
-        };
-        unsafe {
-            let _ = ShowWindow(owned, SW_SHOWNOACTIVATE);
-        }
-        sink.bring_to_front();
-        sink.tuck_behind();
-        // The first visible window above the stage is the one it owns (hidden IME helper
-        // windows may sit in between).
-        let mut above = unsafe { GetWindow(stage, GW_HWNDPREV) }.ok();
-        while let Some(h) = above {
-            if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h) }.as_bool() {
-                break;
-            }
-            above = unsafe { GetWindow(h, GW_HWNDPREV) }.ok();
-        }
-        assert_eq!(above, Some(owned));
-        drop(sink);
-        assert!(!unsafe { IsWindow(Some(owned)) }.as_bool());
-        crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
     }
 
     #[test]

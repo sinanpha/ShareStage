@@ -563,9 +563,9 @@ fn sync(hwnd: HWND) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
     }
-    // Owned popups do not follow their owner when it is sent to the bottom, so both kinds
-    // restack themselves right above their window.
-    keep_just_above(hwnd, owner);
+    if kind == FrameKind::Share {
+        keep_just_above(hwnd, owner);
+    }
 }
 
 fn is_cloaked(hwnd: HWND) -> bool {
@@ -638,24 +638,11 @@ fn share_border_place(target: HWND, scale: f32) -> (Option<(i32, i32, i32, i32)>
     )
 }
 
-/// The first visible window above `hwnd` in the Z-order (hidden helper windows skipped).
-fn visible_above(hwnd: HWND) -> Option<HWND> {
-    let mut above = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
-    while let Some(h) = above {
-        if unsafe { IsWindowVisible(h) }.as_bool() {
-            return Some(h);
-        }
-        above = unsafe { GetWindow(h, GW_HWNDPREV) }.ok();
-    }
-    None
-}
-
 /// Restacks the border right above `target` unless it already is.
 fn keep_just_above(frame: HWND, target: HWND) {
     unsafe {
         let above = GetWindow(target, GW_HWNDPREV).ok();
-        // Already right above it, give or take hidden helper windows (IME) in between.
-        if visible_above(target) == Some(frame) {
+        if above == Some(frame) {
             return;
         }
         let topmost = |h: HWND| GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
@@ -843,7 +830,6 @@ unsafe extern "system" fn frame_proc(
             }
             if let Some(state) = state_mut(hwnd) {
                 if IsWindowVisible(hwnd).as_bool() {
-                    keep_just_above(hwnd, state.owner);
                     let mut pt = POINT::default();
                     if GetCursorPos(&mut pt).is_ok() {
                         let mut rc = RECT::default();
@@ -1036,30 +1022,6 @@ mod win_tests {
             client
         );
 
-        // Sending the stage to the bottom takes the frame along, right above it.
-        unsafe {
-            let _ = SetWindowPos(
-                stage,
-                Some(windows::Win32::UI::WindowsAndMessaging::HWND_BOTTOM),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
-        // The frame's own check puts it back right above the stage within a tick.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-        while visible_above(stage) != Some(frame) && std::time::Instant::now() < deadline {
-            pump();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert_eq!(
-            visible_above(stage),
-            Some(frame),
-            "the frame sinks with the stage"
-        );
-
         // Moving the stage moves the frame.
         unsafe {
             let _ = SetWindowPos(
@@ -1128,7 +1090,7 @@ mod win_tests {
             GetWindowDisplayAffinity(border, &mut affinity).unwrap();
             assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
             assert_eq!(
-                visible_above(target),
+                GetWindow(target, GW_HWNDPREV).ok(),
                 Some(border),
                 "right above the shared window"
             );

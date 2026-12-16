@@ -6,12 +6,11 @@ use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION
 pub const TITLEBAR_HEIGHT: f32 = PILL_HEIGHT;
 /// Logical height of the floating bar.
 pub const PILL_HEIGHT: f32 = 44.0;
-/// Logical x and size of the app logo at the start of the floating bar.
-pub const PILL_LOGO_X: f32 = 12.0;
-pub const PILL_LOGO_SIZE: f32 = 20.0;
-const NAV_EXPANDED_WIDTH: f32 = 280.0;
-const NAV_COLLAPSED_WIDTH: f32 = 48.0;
-const NAV_COLLAPSE_BREAKPOINT: f32 = 860.0;
+/// The drag grip at the start of the floating bar (logical x and width).
+pub const PILL_GRIP_X: f32 = 4.0;
+pub const PILL_GRIP_W: f32 = 16.0;
+/// Width of the text-only navigation column.
+const NAV_WIDTH: f32 = 200.0;
 const NAV_ITEM_HEIGHT: f32 = 40.0;
 const NAV_MARGIN: f32 = 4.0;
 const CONTENT_MARGIN: f32 = 24.0;
@@ -59,13 +58,12 @@ fn snap_rect(lx: f32, ly: f32, lw: f32, lh: f32, scale: f32) -> RectF {
 }
 
 /// Returns the logical width of the `NavigationView` pane (`280` expanded or `48` collapsed).
-pub fn nav_logical_width(model: &UiModel, logical_w: f32) -> f32 {
-    if logical_w < NAV_COLLAPSE_BREAKPOINT || model.nav_manual_collapsed {
-        NAV_COLLAPSED_WIDTH
-    } else {
-        NAV_EXPANDED_WIDTH
-    }
+pub fn nav_logical_width(_model: &UiModel, _logical_w: f32) -> f32 {
+    NAV_WIDTH
 }
+
+/// Logical y of the first navigation item (level with the page title).
+pub const NAV_TOP: f32 = TITLEBAR_HEIGHT + 16.0;
 
 struct ContentCtx<'a> {
     out: &'a mut Vec<LayoutRect>,
@@ -272,16 +270,10 @@ pub fn compute_control_center_layout(
         focusable: false,
     });
 
-    // 2. NavigationView (280 px expanded, 48 px collapsed when logical width < 860 or toggled).
+    // 2. Text-only navigation column.
     let nav_w = nav_logical_width(model, logical_w);
     let item_w = (nav_w - NAV_MARGIN * 2.0).max(16.0);
-    out.push(LayoutRect {
-        target: Target::NavToggle,
-        rect: snap_rect(NAV_MARGIN, TITLEBAR_HEIGHT + NAV_MARGIN, 40.0, 36.0, scale),
-        focusable: true,
-    });
-
-    let mut nav_y = TITLEBAR_HEIGHT + NAV_MARGIN + 36.0 + 8.0;
+    let mut nav_y = NAV_TOP;
     for tab in [
         ControlCenterTab::Present,
         ControlCenterTab::Privacy,
@@ -728,8 +720,8 @@ fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
     let btn_h = BUTTON_HEIGHT;
 
     let mut rects = Vec::with_capacity(9);
-    // The app logo sits first (drawn, not a button: it drags the window).
-    let mut x = PILL_LOGO_X + PILL_LOGO_SIZE + 8.0;
+    // The drag grip comes first: no button there, so pressing it moves the window.
+    let mut x = PILL_GRIP_X + PILL_GRIP_W + 2.0;
 
     // Clickable source-selector chip (opens Quick Switcher on click, drags Pill on drag >= 4px, shows PiP on hover).
     rects.push(LayoutRect {
@@ -983,20 +975,16 @@ mod tests {
                 let rects = compute_control_center_layout(&mt, w, h, scale);
                 assert_no_overlaps(&rects, w, h, &format!("tab={tab:?} scale={scale}"));
 
-                let nav_toggle = rects
-                    .iter()
-                    .find(|r| r.target == Target::NavToggle)
-                    .unwrap();
-                assert!((nav_toggle.rect.width - 40.0 * scale).abs() <= 1.0);
+                assert!(!rects.iter().any(|r| r.target == Target::NavToggle));
                 let nav_present = rects
                     .iter()
                     .find(|r| r.target == Target::NavItem(ControlCenterTab::Present))
                     .unwrap();
-                assert!((nav_present.rect.width - 272.0 * scale).abs() <= 1.0);
+                assert!((nav_present.rect.width - 192.0 * scale).abs() <= 1.0);
             }
 
-            // Narrow window (< 860 logical) auto-collapses NavigationView to 48 * scale (items 40 * scale).
-            let narrow_w = 800.0 * scale;
+            // The narrowest window keeps the text navigation at full width.
+            let narrow_w = 760.0 * scale;
             let narrow_h = 640.0 * scale;
             let narrow_rects = compute_control_center_layout(&m, narrow_w, narrow_h, scale);
             assert_no_overlaps(
@@ -1005,11 +993,11 @@ mod tests {
                 narrow_h,
                 &format!("narrow scale={scale}"),
             );
-            let collapsed_nav = narrow_rects
+            let narrow_nav = narrow_rects
                 .iter()
                 .find(|r| r.target == Target::NavItem(ControlCenterTab::Present))
                 .unwrap();
-            assert!((collapsed_nav.rect.width - 40.0 * scale).abs() <= 1.0);
+            assert!((narrow_nav.rect.width - 192.0 * scale).abs() <= 1.0);
 
             // Privacy manage subview (with scrolling) & Dialog overlay.
             let mut m_manage = m.clone();

@@ -12,7 +12,7 @@ use crate::gfx::{
 };
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
-    LayoutRect, PILL_HEIGHT, PILL_LOGO_SIZE, PILL_LOGO_X, TITLEBAR_HEIGHT,
+    LayoutRect, NAV_TOP, PILL_GRIP_W, PILL_GRIP_X, PILL_HEIGHT, TITLEBAR_HEIGHT,
 };
 use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
 use crate::strings;
@@ -55,13 +55,9 @@ const STATUS_FROZEN: Rgba = [252, 185, 0, 255];
 
 const GLYPH_MINIMIZE: char = '\u{E921}';
 const GLYPH_CLOSE: char = '\u{E8BB}';
-const GLYPH_HAMBURGER: char = '\u{E700}';
 const GLYPH_PRESENT: char = '\u{E7F4}';
 const GLYPH_PRIVACY: char = '\u{EA18}';
-const GLYPH_HOTKEYS: char = '\u{E765}';
-const GLYPH_DISPLAY: char = '\u{E7F8}';
 const GLYPH_SETTINGS: char = '\u{E713}';
-const GLYPH_EXIT: char = '\u{E7E8}';
 const GLYPH_SEARCH: char = '\u{E721}';
 const GLYPH_LOCK: char = '\u{E72E}';
 const GLYPH_CHEVRON_DOWN: char = '\u{E70D}';
@@ -237,19 +233,6 @@ fn text_mid(
     color: Rgba,
 ) -> f32 {
     draw_text_baseline(pm, face, fs, text, x, (mid_y + fs * 0.35).round(), color)
-}
-
-fn draw_app_icon(pm: &mut PixmapMut<'_>, x: f32, y: f32, size: f32) {
-    if let Some(logo) = crate::logo::render_logo(size.round() as u32) {
-        pm.draw_pixmap(
-            x.round() as i32,
-            y.round() as i32,
-            logo.as_ref(),
-            &tiny_skia::PixmapPaint::default(),
-            Transform::identity(),
-            None,
-        );
-    }
 }
 
 fn draw_settings_card(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, rect: RectF, hovered: bool) {
@@ -935,71 +918,20 @@ fn paint_navigation_view(
     rects: &[LayoutRect],
     nav_w: f32,
 ) {
-    let expanded = nav_w > 100.0;
-    let rad = RADIUS_CONTROL * cx.scale;
-    let icon_sz = cx.fs(16.0);
-    let body_fs = cx.fs(FS_BODY);
-    let icon_cx = cx.px(24.0);
-    let label_x = cx.px(48.0);
-
-    let toggle_rect = find_rect(rects, Target::NavToggle)
-        .unwrap_or_else(|| cx.snap(NAV_MARGIN, TITLEBAR_HEIGHT + NAV_MARGIN, 40.0, 36.0));
-    if cx.is_pressed(Target::NavToggle) {
-        fill_rounded_rect(pm, toggle_rect, rad, cx.pal.pressed);
-    } else if cx.is_hovered(Target::NavToggle) {
-        fill_rounded_rect(pm, toggle_rect, rad, cx.pal.hover);
-    }
-    draw_glyph_centered(
-        pm,
-        icon_sz,
-        GLYPH_HAMBURGER,
-        toggle_rect.x + toggle_rect.width * 0.5,
-        toggle_rect.y + toggle_rect.height * 0.5,
-        cx.pal.text,
-    );
-
     let nav_items = [
-        (
-            Target::NavItem(ControlCenterTab::Present),
-            GLYPH_PRESENT,
-            strings::NAV_PRESENT.get(),
-        ),
-        (
-            Target::NavItem(ControlCenterTab::Privacy),
-            GLYPH_PRIVACY,
-            strings::NAV_PRIVACY.get(),
-        ),
-        (
-            Target::NavItem(ControlCenterTab::Hotkeys),
-            GLYPH_HOTKEYS,
-            strings::NAV_HOTKEYS.get(),
-        ),
-        (
-            Target::NavItem(ControlCenterTab::Display),
-            GLYPH_DISPLAY,
-            strings::NAV_DISPLAY.get(),
-        ),
+        (ControlCenterTab::Present, strings::NAV_PRESENT.get()),
+        (ControlCenterTab::Privacy, strings::NAV_PRIVACY.get()),
+        (ControlCenterTab::Hotkeys, strings::NAV_HOTKEYS.get()),
+        (ControlCenterTab::Display, strings::NAV_DISPLAY.get()),
     ];
 
     let item_w = (nav_w - NAV_MARGIN * 2.0).max(16.0);
-    let mut nav_y = TITLEBAR_HEIGHT + NAV_MARGIN + 36.0 + 8.0;
-    for (target, glyph, label) in nav_items {
+    let mut nav_y = NAV_TOP;
+    for (tab, label) in nav_items {
+        let target = Target::NavItem(tab);
         let r = find_rect(rects, target)
             .unwrap_or_else(|| cx.snap(NAV_MARGIN, nav_y, item_w, NAV_ITEM_HEIGHT));
-        draw_nav_item(
-            pm,
-            cx,
-            r,
-            target,
-            glyph,
-            label,
-            target == Target::NavItem(model.tab),
-            expanded,
-            icon_sz,
-            body_fs,
-            icon_cx,
-            label_x,
-        );
+        draw_nav_item(pm, cx, r, target, label, model.tab == tab);
         nav_y += NAV_ITEM_HEIGHT + NAV_MARGIN;
     }
 
@@ -1020,14 +952,8 @@ fn paint_navigation_view(
             cx,
             settings_r,
             Target::NavItem(ControlCenterTab::Settings),
-            GLYPH_SETTINGS,
             strings::NAV_SETTINGS.get(),
             model.tab == ControlCenterTab::Settings,
-            expanded,
-            icon_sz,
-            body_fs,
-            icon_cx,
-            label_x,
         );
     }
     if let Some(exit_r) = find_rect(rects, Target::NavExit) {
@@ -1036,32 +962,20 @@ fn paint_navigation_view(
             cx,
             exit_r,
             Target::NavExit,
-            GLYPH_EXIT,
             strings::NAV_EXIT.get(),
             false,
-            expanded,
-            icon_sz,
-            body_fs,
-            icon_cx,
-            label_x,
         );
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A text-only navigation item: hover/selected fill, accent marker when selected.
 fn draw_nav_item(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
     r: RectF,
     target: Target,
-    glyph: char,
     label: &str,
     selected: bool,
-    expanded: bool,
-    icon_sz: f32,
-    body_fs: f32,
-    icon_cx: f32,
-    label_x: f32,
 ) {
     let rad = RADIUS_CONTROL * cx.scale;
     let hovered = cx.is_hovered(target);
@@ -1089,20 +1003,19 @@ fn draw_nav_item(
     }
 
     let ink = if pressed { cx.pal.text2 } else { cx.pal.text };
-    draw_glyph_centered(pm, icon_sz, glyph, icon_cx, r.y + r.height * 0.5, ink);
-    if expanded {
-        let max_w = (r.x + r.width - cx.px(12.0) - label_x).max(16.0);
-        let fitted = fit_text(FontFace::Regular, body_fs, label, max_w);
-        text_mid(
-            pm,
-            FontFace::Regular,
-            body_fs,
-            label_x,
-            r.y + r.height * 0.5,
-            &fitted,
-            ink,
-        );
-    }
+    let body_fs = cx.fs(FS_BODY);
+    let label_x = r.x + cx.px(12.0);
+    let max_w = (r.x + r.width - cx.px(12.0) - label_x).max(16.0);
+    let fitted = fit_text(FontFace::Regular, body_fs, label, max_w);
+    text_mid(
+        pm,
+        FontFace::Regular,
+        body_fs,
+        label_x,
+        r.y + r.height * 0.5,
+        &fitted,
+        ink,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2163,13 +2076,21 @@ fn paint_pill_controls(
     model: &UiModel,
     rects: &[LayoutRect],
 ) {
-    let logo_sz = cx.px(PILL_LOGO_SIZE);
-    draw_app_icon(
-        pm,
-        cx.px(PILL_LOGO_X),
-        ((cx.px(PILL_HEIGHT) - logo_sz) * 0.5).round(),
-        logo_sz,
-    );
+    // Drag grip: two columns of three dots.
+    let grip_cx = cx.px(PILL_GRIP_X + PILL_GRIP_W * 0.5);
+    let mid_y = cx.px(PILL_HEIGHT * 0.5);
+    let r_dot = (1.5 * cx.scale).max(1.0);
+    for col in [-1.0f32, 1.0] {
+        for row in [-1.0f32, 0.0, 1.0] {
+            fill_circle(
+                pm,
+                grip_cx + col * cx.px(3.0),
+                mid_y + row * cx.px(5.0),
+                r_dot,
+                cx.pal.text2,
+            );
+        }
+    }
 
     if let Some(dot_r) = find_rect(rects, Target::PillStatusDot) {
         let rad = RADIUS_CONTROL * cx.scale;

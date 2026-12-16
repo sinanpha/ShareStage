@@ -2221,7 +2221,9 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 if kind == SurfaceKind::FloatingPill {
                     let rects = s.layout_rects_for_hwnd(SurfaceKind::FloatingPill);
                     let hit = hit_test(&rects, x as f32, y as f32);
-                    if hit.is_none() || hit == Some(Target::PillStatusDot) {
+                    // Empty space (the grip) drags at once; any button drags once the
+                    // pointer moves past the threshold, otherwise it is a click.
+                    {
                         let immediate = hit.is_none();
                         s.pill_drag = Some(PillDrag {
                             start_cursor_x: pt.x,

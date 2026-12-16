@@ -210,6 +210,7 @@ pub enum Target {
     DisplayCurtainMsgSave,
     SettingsToggleAutostart,
     SettingsToggleAutoHdmi,
+    SettingsLanguage,
     SettingsOpenConfig,
     SettingsOpenLogs,
     SwitcherSearchInput,
@@ -234,7 +235,7 @@ enum ActiveInput {
 impl UiModel {
     /// Creates a new UI model initialized from `config` in `Standby`.
     pub fn new(config: AppConfig) -> Self {
-        let curtain_msg = config.stage.curtain_message.clone();
+        let curtain_msg = strings::curtain_message(&config.stage.curtain_message).to_string();
         let curtain_cursor = curtain_msg.len();
         Self {
             tab: ControlCenterTab::Present,
@@ -1228,7 +1229,7 @@ impl UiModel {
             Target::DisplayCurtainMsgSave => {
                 let trimmed = self.curtain_msg_input.value.trim().to_string();
                 let next_msg = if trimmed.is_empty() {
-                    strings::DISPLAY_CURTAIN_DEFAULT_MSG.to_string()
+                    strings::DISPLAY_CURTAIN_DEFAULT_MSG.get().to_string()
                 } else {
                     trimmed
                 };
@@ -1244,6 +1245,9 @@ impl UiModel {
             }
             Target::SettingsToggleAutoHdmi => self.save_config_with(|cfg| {
                 cfg.general.auto_attach_hdmi = !cfg.general.auto_attach_hdmi;
+            }),
+            Target::SettingsLanguage => self.save_config_with(|cfg| {
+                cfg.general.language = next_language_setting(&cfg.general.language).to_string();
             }),
             Target::SettingsOpenConfig => vec![UiCommand::OpenConfigFile],
             Target::SettingsOpenLogs => vec![UiCommand::OpenLogsDir],
@@ -1361,6 +1365,24 @@ impl UiModel {
                 }
             }
         }
+    }
+}
+
+/// The next choice of the Settings language button: Automatic → Tiếng Việt → English → …
+pub fn next_language_setting(current: &str) -> &'static str {
+    match current {
+        "vi" => "en",
+        "en" => "auto",
+        _ => "vi",
+    }
+}
+
+/// The label of a config `language` value on the Settings language button.
+pub fn language_setting_label(setting: &str) -> &'static str {
+    match setting {
+        "vi" => strings::LANGUAGE_VI.get(),
+        "en" => strings::LANGUAGE_EN.get(),
+        _ => strings::LANGUAGE_AUTO.get(),
     }
 }
 
@@ -2086,6 +2108,22 @@ mod tests {
             .iter()
             .position(|e| e.info.id == WindowId(103))
             .expect("unlocked Zalo in the safe list")
+    }
+
+    #[test]
+    fn language_button_cycles_automatic_vietnamese_english() {
+        assert_eq!(next_language_setting("auto"), "vi");
+        assert_eq!(next_language_setting("vi"), "en");
+        assert_eq!(next_language_setting("en"), "auto");
+        assert_eq!(next_language_setting("garbage"), "vi");
+
+        let mut m = UiModel::new_for_test();
+        assert_eq!(m.config.general.language, "auto");
+        let cmds = m.activate_target(Target::SettingsLanguage);
+        match cmds.as_slice() {
+            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.language, "vi"),
+            other => panic!("expected SaveConfig, got {other:?}"),
+        }
     }
 
     #[test]

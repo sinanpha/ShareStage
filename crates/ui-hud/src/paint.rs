@@ -355,7 +355,11 @@ fn draw_toggle_switch(
     }
 
     let bfs = cx.fs(FS_BODY);
-    let label = if on { strings::ON } else { strings::OFF };
+    let label = if on {
+        strings::ON.get()
+    } else {
+        strings::OFF.get()
+    };
     let label_w = text_width(FontFace::Regular, bfs, label);
     let label_color = if enabled {
         cx.pal.text
@@ -795,10 +799,10 @@ fn is_soft_minimized(state: &StageState) -> bool {
 
 fn pip_output_label(hdmi: bool, teams: bool) -> &'static str {
     match (hdmi, teams) {
-        (true, true) => strings::PIP_OUTPUT_BOTH,
-        (true, false) => strings::PIP_OUTPUT_HDMI,
-        (false, true) => strings::PIP_OUTPUT_TEAMS,
-        (false, false) => strings::PIP_OUTPUT_NONE,
+        (true, true) => strings::PIP_OUTPUT_BOTH.get(),
+        (true, false) => strings::PIP_OUTPUT_HDMI.get(),
+        (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
+        (false, false) => strings::PIP_OUTPUT_NONE.get(),
     }
 }
 
@@ -935,7 +939,7 @@ fn paint_titlebar(
         cx.fs(FS_CAPTION),
         cx.px(44.0),
         mid_y,
-        strings::APP_NAME,
+        strings::APP_NAME.get(),
         cx.pal.text,
     );
 
@@ -1031,22 +1035,22 @@ fn paint_navigation_view(
         (
             Target::NavItem(ControlCenterTab::Present),
             GLYPH_PRESENT,
-            strings::NAV_PRESENT,
+            strings::NAV_PRESENT.get(),
         ),
         (
             Target::NavItem(ControlCenterTab::Privacy),
             GLYPH_PRIVACY,
-            strings::NAV_PRIVACY,
+            strings::NAV_PRIVACY.get(),
         ),
         (
             Target::NavItem(ControlCenterTab::Hotkeys),
             GLYPH_HOTKEYS,
-            strings::NAV_HOTKEYS,
+            strings::NAV_HOTKEYS.get(),
         ),
         (
             Target::NavItem(ControlCenterTab::Display),
             GLYPH_DISPLAY,
-            strings::NAV_DISPLAY,
+            strings::NAV_DISPLAY.get(),
         ),
     ];
 
@@ -1090,7 +1094,7 @@ fn paint_navigation_view(
             settings_r,
             Target::NavItem(ControlCenterTab::Settings),
             GLYPH_SETTINGS,
-            strings::NAV_SETTINGS,
+            strings::NAV_SETTINGS.get(),
             model.tab == ControlCenterTab::Settings,
             expanded,
             icon_sz,
@@ -1106,7 +1110,7 @@ fn paint_navigation_view(
             exit_r,
             Target::NavExit,
             GLYPH_EXIT,
-            strings::NAV_EXIT,
+            strings::NAV_EXIT.get(),
             false,
             expanded,
             icon_sz,
@@ -1186,11 +1190,11 @@ fn paint_tab_content(
     logical_h: f32,
 ) -> f32 {
     let title = match model.tab {
-        ControlCenterTab::Present => strings::PRESENT_TITLE,
-        ControlCenterTab::Privacy => strings::PRIVACY_TITLE,
-        ControlCenterTab::Hotkeys => strings::HOTKEYS_TITLE,
-        ControlCenterTab::Display => strings::DISPLAY_TITLE,
-        ControlCenterTab::Settings => strings::SETTINGS_TITLE,
+        ControlCenterTab::Present => strings::PRESENT_TITLE.get(),
+        ControlCenterTab::Privacy => strings::PRIVACY_TITLE.get(),
+        ControlCenterTab::Hotkeys => strings::HOTKEYS_TITLE.get(),
+        ControlCenterTab::Display => strings::DISPLAY_TITLE.get(),
+        ControlCenterTab::Settings => strings::SETTINGS_TITLE.get(),
     };
 
     let title_rect = cx.snap(content_x, y, content_w, 28.0);
@@ -1269,7 +1273,7 @@ fn paint_tab_present(
         cx,
         prev_r,
         pip,
-        strings::PRESENT_NO_SOURCE,
+        strings::PRESENT_NO_SOURCE.get(),
         placeholder_bg,
     );
 
@@ -1278,7 +1282,7 @@ fn paint_tab_present(
     let heading = fit_text(
         FontFace::SemiBold,
         cx.fs(FS_BODY),
-        strings::PRESENT_PREVIEW_HEADING,
+        strings::PRESENT_PREVIEW_HEADING.get(),
         info_w,
     );
     text_mid(
@@ -1292,19 +1296,19 @@ fn paint_tab_present(
     );
 
     let status_text = match &model.stage_state {
-        StageState::Standby => strings::PRESENT_STATUS_STANDBY,
-        StageState::Live(LiveLayout::Single(_)) => strings::PRESENT_STATUS_LIVE_SINGLE,
-        StageState::Live(LiveLayout::Split { .. }) => strings::PRESENT_STATUS_LIVE_SPLIT,
+        StageState::Standby => strings::PRESENT_STATUS_STANDBY.get(),
+        StageState::Live(LiveLayout::Single(_)) => strings::PRESENT_STATUS_LIVE_SINGLE.get(),
+        StageState::Live(LiveLayout::Split { .. }) => strings::PRESENT_STATUS_LIVE_SPLIT.get(),
         StageState::Frozen {
             soft_minimize: true,
             ..
-        } => strings::PRESENT_STATUS_SOFT_MINIMIZED,
+        } => strings::PRESENT_STATUS_SOFT_MINIMIZED.get(),
         StageState::Frozen {
             soft_minimize: false,
             ..
-        } => strings::PRESENT_STATUS_FROZEN,
-        StageState::Curtain { .. } => strings::PRESENT_STATUS_CURTAIN,
-        StageState::AutoShielded { .. } => strings::PRESENT_STATUS_AUTO_SHIELDED,
+        } => strings::PRESENT_STATUS_FROZEN.get(),
+        StageState::Curtain { .. } => strings::PRESENT_STATUS_CURTAIN.get(),
+        StageState::AutoShielded { .. } => strings::PRESENT_STATUS_AUTO_SHIELDED.get(),
     };
     let dot_r = 4.5 * cx.scale;
     let status_mid = hero_r.y + cx.px(56.0);
@@ -1333,7 +1337,7 @@ fn paint_tab_present(
 
     let (source_line, source_col) = match &model.stage_state {
         StageState::Standby | StageState::Curtain { previous: None } => {
-            (strings::PRESENT_NO_SOURCE.to_string(), cx.pal.text2)
+            (strings::PRESENT_NO_SOURCE.get().to_string(), cx.pal.text2)
         }
         StageState::Live(LiveLayout::Single(s))
         | StageState::Frozen {
@@ -1402,22 +1406,28 @@ fn paint_tab_present(
         }
         let br = cx.snap(bx, y, btn_w, BUTTON_HEIGHT);
         let (kind, label) = match target {
-            Target::PresentOpenSwitcher => (ButtonKind::Primary, strings::ACTION_SWITCH_WINDOW),
+            Target::PresentOpenSwitcher => {
+                (ButtonKind::Primary, strings::ACTION_SWITCH_WINDOW.get())
+            }
             Target::PresentFreeze => match &model.stage_state {
-                StageState::Frozen { .. } => (ButtonKind::Secondary, strings::ACTION_UNFREEZE),
-                StageState::Live(_) => (ButtonKind::Secondary, strings::ACTION_FREEZE),
-                _ => (ButtonKind::Disabled, strings::ACTION_FREEZE),
+                StageState::Frozen { .. } => {
+                    (ButtonKind::Secondary, strings::ACTION_UNFREEZE.get())
+                }
+                StageState::Live(_) => (ButtonKind::Secondary, strings::ACTION_FREEZE.get()),
+                _ => (ButtonKind::Disabled, strings::ACTION_FREEZE.get()),
             },
             Target::PresentCurtain => {
                 if matches!(model.stage_state, StageState::Curtain { .. }) {
-                    (ButtonKind::Primary, strings::ACTION_CURTAIN_OFF)
+                    (ButtonKind::Primary, strings::ACTION_CURTAIN_OFF.get())
                 } else {
-                    (ButtonKind::Secondary, strings::ACTION_CURTAIN_ON)
+                    (ButtonKind::Secondary, strings::ACTION_CURTAIN_ON.get())
                 }
             }
-            Target::PresentResumeShield => (ButtonKind::Primary, strings::ACTION_RESUME_SHIELD),
+            Target::PresentResumeShield => {
+                (ButtonKind::Primary, strings::ACTION_RESUME_SHIELD.get())
+            }
             Target::PresentRestoreMinimized => {
-                (ButtonKind::Secondary, strings::ACTION_RESTORE_WINDOW)
+                (ButtonKind::Secondary, strings::ACTION_RESTORE_WINDOW.get())
             }
             _ => continue,
         };
@@ -1459,23 +1469,23 @@ fn paint_tab_present(
         card_text_x,
         layout_card.y + layout_card.height * 0.5,
         (cx.px(sx) - card_text_x - cx.px(12.0)).max(20.0),
-        strings::LAYOUT_SPLIT,
+        strings::LAYOUT_SPLIT.get(),
         None,
     );
 
     for (seg, label) in [
-        (Target::PresentSingleLayout, strings::LAYOUT_SINGLE),
+        (Target::PresentSingleLayout, strings::LAYOUT_SINGLE.get()),
         (
             Target::PresentRatio(SplitRatio::Even50),
-            strings::LAYOUT_SPLIT_50_50,
+            strings::LAYOUT_SPLIT_50_50.get(),
         ),
         (
             Target::PresentRatio(SplitRatio::Left60),
-            strings::LAYOUT_SPLIT_60_40,
+            strings::LAYOUT_SPLIT_60_40.get(),
         ),
         (
             Target::PresentRatio(SplitRatio::Left40),
-            strings::LAYOUT_SPLIT_40_60,
+            strings::LAYOUT_SPLIT_40_60.get(),
         ),
     ] {
         let sr = cx.snap(sx, sy, seg_w, BUTTON_HEIGHT);
@@ -1491,9 +1501,9 @@ fn paint_tab_present(
 
     // 4. HDMI SettingsCard (64 px).
     let hdmi_desc = if model.hdmi_enabled || model.monitors.iter().any(|m| !m.is_primary) {
-        strings::HDMI_CARD_DESC_CONNECTED
+        strings::HDMI_CARD_DESC_CONNECTED.get()
     } else {
-        strings::HDMI_CARD_DESC_DISCONNECTED
+        strings::HDMI_CARD_DESC_DISCONNECTED.get()
     };
     draw_switch_card(
         pm,
@@ -1501,7 +1511,7 @@ fn paint_tab_present(
         content_x,
         content_w,
         y,
-        strings::HDMI_CARD_TITLE,
+        strings::HDMI_CARD_TITLE.get(),
         hdmi_desc,
         model.hdmi_enabled,
         Target::PresentToggleHdmi,
@@ -1532,16 +1542,16 @@ fn paint_tab_present(
             pm,
             cx,
             tuck_r,
-            strings::TEAMS_TUCK_BUTTON,
+            strings::TEAMS_TUCK_BUTTON.get(),
             ButtonKind::Secondary,
             Target::PresentTuckTeams,
         );
         right_limit = tuck_r.x - cx.px(12.0);
     }
     let teams_desc = if model.teams_enabled {
-        strings::TEAMS_CARD_DESC_ON
+        strings::TEAMS_CARD_DESC_ON.get()
     } else {
-        strings::TEAMS_CARD_DESC_OFF
+        strings::TEAMS_CARD_DESC_OFF.get()
     };
     draw_card_text(
         pm,
@@ -1549,7 +1559,7 @@ fn paint_tab_present(
         card_text_x,
         teams_card.y + teams_card.height * 0.5,
         (right_limit - card_text_x).max(20.0),
-        strings::TEAMS_CARD_TITLE,
+        strings::TEAMS_CARD_TITLE.get(),
         Some((teams_desc, cx.pal.text2)),
     );
     draw_toggle_switch(
@@ -1615,7 +1625,7 @@ fn paint_manage_list_section(
                 pm,
                 cx,
                 btn_r,
-                strings::REMOVE,
+                strings::REMOVE.get(),
                 ButtonKind::Secondary,
                 target_fn(idx),
             );
@@ -1638,20 +1648,20 @@ fn paint_tab_privacy(
         let cards = [
             (
                 Target::ToggleSmartCursor,
-                strings::PRIVACY_SMART_CURSOR_TITLE,
-                strings::PRIVACY_SMART_CURSOR_DESC,
+                strings::PRIVACY_SMART_CURSOR_TITLE.get(),
+                strings::PRIVACY_SMART_CURSOR_DESC.get(),
                 model.config.stage.smart_cursor_privacy,
             ),
             (
                 Target::ToggleShowCursor,
-                strings::PRIVACY_SHOW_CURSOR_TITLE,
-                strings::PRIVACY_SHOW_CURSOR_DESC,
+                strings::PRIVACY_SHOW_CURSOR_TITLE.get(),
+                strings::PRIVACY_SHOW_CURSOR_DESC.get(),
                 model.config.stage.show_cursor_when_live,
             ),
             (
                 Target::ToggleHideHudFromCapture,
-                strings::PRIVACY_HIDE_HUD_TITLE,
-                strings::PRIVACY_HIDE_HUD_DESC,
+                strings::PRIVACY_HIDE_HUD_TITLE.get(),
+                strings::PRIVACY_HIDE_HUD_DESC.get(),
                 model.config.privacy.hide_hud_from_capture,
             ),
         ];
@@ -1668,9 +1678,9 @@ fn paint_tab_privacy(
             content_x,
             content_w,
             y,
-            strings::PRIVACY_BLOCKLIST_TITLE,
+            strings::PRIVACY_BLOCKLIST_TITLE.get(),
             &summary,
-            strings::PRIVACY_MANAGE_BUTTON,
+            strings::PRIVACY_MANAGE_BUTTON.get(),
             Target::PrivacyManageToggle,
         );
         return y + CARD_HEIGHT_DESC + CONTENT_MARGIN;
@@ -1681,7 +1691,7 @@ fn paint_tab_privacy(
         pm,
         cx,
         cx.snap(content_x, y, BUTTON_MIN_WIDTH, BUTTON_HEIGHT),
-        strings::PRIVACY_BACK_BUTTON,
+        strings::PRIVACY_BACK_BUTTON.get(),
         ButtonKind::Secondary,
         Target::PrivacyManageToggle,
     );
@@ -1689,7 +1699,7 @@ fn paint_tab_privacy(
         pm,
         cx,
         cx.snap(content_x + content_w - reset_w, y, reset_w, BUTTON_HEIGHT),
-        strings::RESTORE_DEFAULTS,
+        strings::RESTORE_DEFAULTS.get(),
         ButtonKind::Secondary,
         Target::PrivacyResetDefaults,
     );
@@ -1701,7 +1711,7 @@ fn paint_tab_privacy(
         cx,
         cx.snap(content_x, y, input_w, BUTTON_HEIGHT),
         &model.privacy_add_input,
-        strings::PRIVACY_PROCESS_INPUT_HINT,
+        strings::PRIVACY_PROCESS_INPUT_HINT.get(),
         None,
         Target::PrivacyAddInput,
     );
@@ -1714,7 +1724,7 @@ fn paint_tab_privacy(
             BUTTON_MIN_WIDTH,
             BUTTON_HEIGHT,
         ),
-        strings::ADD,
+        strings::ADD.get(),
         ButtonKind::Primary,
         Target::PrivacyAddSubmit,
     );
@@ -1727,7 +1737,7 @@ fn paint_tab_privacy(
         content_w,
         y,
         logical_h,
-        strings::PRIVACY_PROCESSES_SECTION,
+        strings::PRIVACY_PROCESSES_SECTION.get(),
         &model.config.privacy.blocked_processes,
         Target::PrivacyRemoveProcess,
     );
@@ -1738,7 +1748,7 @@ fn paint_tab_privacy(
         let note = fit_text(
             FontFace::Regular,
             cx.fs(FS_CAPTION),
-            strings::PRIVACY_REGEX_NOTE,
+            strings::PRIVACY_REGEX_NOTE.get(),
             note_r.width,
         );
         text_mid(
@@ -1758,13 +1768,13 @@ fn paint_tab_privacy(
 fn hotkey_meta<'a>(model: &'a UiModel, action_id: &str) -> (&'static str, &'a str) {
     let hk = &model.config.hotkeys;
     match action_id {
-        "quick_switcher" => (strings::HK_QUICK_SWITCHER, &hk.quick_switcher),
-        "toggle_freeze" => (strings::HK_TOGGLE_FREEZE, &hk.toggle_freeze),
-        "toggle_curtain" => (strings::HK_TOGGLE_CURTAIN, &hk.toggle_curtain),
-        "toggle_hdmi" => (strings::HK_TOGGLE_HDMI, &hk.toggle_hdmi),
-        "toggle_teams_stage" => (strings::HK_TOGGLE_TEAMS, &hk.toggle_teams_stage),
-        "toggle_split" => (strings::HK_TOGGLE_SPLIT, &hk.toggle_split),
-        "resume_shield" => (strings::HK_RESUME_SHIELD, &hk.resume_shield),
+        "quick_switcher" => (strings::HK_QUICK_SWITCHER.get(), &hk.quick_switcher),
+        "toggle_freeze" => (strings::HK_TOGGLE_FREEZE.get(), &hk.toggle_freeze),
+        "toggle_curtain" => (strings::HK_TOGGLE_CURTAIN.get(), &hk.toggle_curtain),
+        "toggle_hdmi" => (strings::HK_TOGGLE_HDMI.get(), &hk.toggle_hdmi),
+        "toggle_teams_stage" => (strings::HK_TOGGLE_TEAMS.get(), &hk.toggle_teams_stage),
+        "toggle_split" => (strings::HK_TOGGLE_SPLIT.get(), &hk.toggle_split),
+        "resume_shield" => (strings::HK_RESUME_SHIELD.get(), &hk.resume_shield),
         _ => ("", ""),
     }
 }
@@ -1833,9 +1843,9 @@ fn paint_tab_hotkeys(
 
         let conflict_buf;
         let desc_owned = if is_recording {
-            Some((strings::HOTKEYS_RECORDING_PROMPT, cx.accent))
+            Some((strings::HOTKEYS_RECORDING_PROMPT.get(), cx.accent))
         } else if let Some(msg) = conflict {
-            conflict_buf = format!("{}: {msg}", strings::HOTKEYS_CONFLICT_PREFIX);
+            conflict_buf = format!("{}: {msg}", strings::HOTKEYS_CONFLICT_PREFIX.get());
             Some((conflict_buf.as_str(), cx.pal.critical))
         } else {
             None
@@ -1852,9 +1862,9 @@ fn paint_tab_hotkeys(
         );
 
         let (btn_kind, btn_label) = if is_recording {
-            (ButtonKind::Primary, strings::CANCEL)
+            (ButtonKind::Primary, strings::CANCEL.get())
         } else {
-            (ButtonKind::Secondary, strings::HOTKEYS_CHANGE_BUTTON)
+            (ButtonKind::Secondary, strings::HOTKEYS_CHANGE_BUTTON.get())
         };
         draw_button(pm, cx, btn_r, btn_label, btn_kind, Target::HotkeyRow(idx));
         y += card_h + SIBLING_GAP;
@@ -1872,7 +1882,7 @@ fn paint_tab_display(
     mut y: f32,
 ) -> f32 {
     let hdmi_mon_desc = if model.config.general.preferred_hdmi_device.is_empty() {
-        strings::DISPLAY_HDMI_TARGET_AUTO.to_string()
+        strings::DISPLAY_HDMI_TARGET_AUTO.get().to_string()
     } else if let Some(mon) = model
         .monitors
         .iter()
@@ -1888,17 +1898,17 @@ fn paint_tab_display(
         content_x,
         content_w,
         y,
-        strings::DISPLAY_HDMI_TARGET_TITLE,
+        strings::DISPLAY_HDMI_TARGET_TITLE.get(),
         &hdmi_mon_desc,
-        strings::CHANGE,
+        strings::CHANGE.get(),
         Target::DisplayCycleMonitor,
     );
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
     let res_desc = match model.config.general.teams_stage_resolution.as_str() {
-        "1920x1080" => strings::DISPLAY_TEAMS_RES_1080P,
-        "1280x720" => strings::DISPLAY_TEAMS_RES_720P,
-        _ => strings::DISPLAY_TEAMS_RES_NATIVE,
+        "1920x1080" => strings::DISPLAY_TEAMS_RES_1080P.get(),
+        "1280x720" => strings::DISPLAY_TEAMS_RES_720P.get(),
+        _ => strings::DISPLAY_TEAMS_RES_NATIVE.get(),
     };
     draw_action_card(
         pm,
@@ -1906,9 +1916,9 @@ fn paint_tab_display(
         content_x,
         content_w,
         y,
-        strings::DISPLAY_TEAMS_RES_TITLE,
+        strings::DISPLAY_TEAMS_RES_TITLE.get(),
         res_desc,
-        strings::CHANGE,
+        strings::CHANGE.get(),
         Target::DisplayCycleTeamsRes,
     );
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
@@ -1919,8 +1929,8 @@ fn paint_tab_display(
         content_x,
         content_w,
         y,
-        strings::DISPLAY_HDMI_TOPMOST_TITLE,
-        strings::DISPLAY_HDMI_TOPMOST_DESC,
+        strings::DISPLAY_HDMI_TOPMOST_TITLE.get(),
+        strings::DISPLAY_HDMI_TOPMOST_DESC.get(),
         model.hdmi_topmost,
         Target::DisplayToggleHdmiTopmost,
     );
@@ -1930,9 +1940,9 @@ fn paint_tab_display(
         model.config.stage.curtain_style.as_str(),
         "pure_black" | "solid_black"
     ) {
-        strings::DISPLAY_CURTAIN_BLACK
+        strings::DISPLAY_CURTAIN_BLACK.get()
     } else {
-        strings::DISPLAY_CURTAIN_SLATE
+        strings::DISPLAY_CURTAIN_SLATE.get()
     };
     draw_action_card(
         pm,
@@ -1940,9 +1950,9 @@ fn paint_tab_display(
         content_x,
         content_w,
         y,
-        strings::DISPLAY_CURTAIN_STYLE_TITLE,
+        strings::DISPLAY_CURTAIN_STYLE_TITLE.get(),
         style_desc,
-        strings::CHANGE,
+        strings::CHANGE.get(),
         Target::DisplayCycleCurtainStyle,
     );
     y += CARD_HEIGHT_DESC + GROUP_GAP;
@@ -1953,7 +1963,7 @@ fn paint_tab_display(
     let title_lbl = fit_text(
         FontFace::Regular,
         cx.fs(FS_BODY),
-        strings::DISPLAY_CURTAIN_MSG_TITLE,
+        strings::DISPLAY_CURTAIN_MSG_TITLE.get(),
         (c5.width - cx.px(CARD_PADDING * 2.0)).max(20.0),
     );
     text_mid(
@@ -1974,7 +1984,7 @@ fn paint_tab_display(
         cx,
         cx.snap(content_x + CARD_PADDING, msg_y, msg_input_w, BUTTON_HEIGHT),
         &model.curtain_msg_input,
-        strings::DISPLAY_CURTAIN_MSG_HINT,
+        strings::DISPLAY_CURTAIN_MSG_HINT.get(),
         None,
         Target::DisplayCurtainMsgInput,
     );
@@ -1982,7 +1992,7 @@ fn paint_tab_display(
         pm,
         cx,
         cx.snap(btn_x, msg_y, BUTTON_MIN_WIDTH, BUTTON_HEIGHT),
-        strings::DONE,
+        strings::DONE.get(),
         ButtonKind::Primary,
         Target::DisplayCurtainMsgSave,
     );
@@ -2004,8 +2014,8 @@ fn paint_tab_settings(
         content_x,
         content_w,
         y,
-        strings::SETTINGS_AUTOSTART_TITLE,
-        strings::SETTINGS_AUTOSTART_DESC,
+        strings::SETTINGS_AUTOSTART_TITLE.get(),
+        strings::SETTINGS_AUTOSTART_DESC.get(),
         model.config.general.start_with_windows,
         Target::SettingsToggleAutostart,
     );
@@ -2017,8 +2027,8 @@ fn paint_tab_settings(
         content_x,
         content_w,
         y,
-        strings::SETTINGS_AUTO_HDMI_TITLE,
-        strings::SETTINGS_AUTO_HDMI_DESC,
+        strings::SETTINGS_AUTO_HDMI_TITLE.get(),
+        strings::SETTINGS_AUTO_HDMI_DESC.get(),
         model.config.general.auto_attach_hdmi,
         Target::SettingsToggleAutoHdmi,
     );
@@ -2030,9 +2040,22 @@ fn paint_tab_settings(
         content_x,
         content_w,
         y,
-        strings::SETTINGS_OPEN_CONFIG,
-        strings::SETTINGS_OPEN_CONFIG_DESC,
-        "Mở",
+        strings::SETTINGS_LANGUAGE_TITLE.get(),
+        strings::SETTINGS_LANGUAGE_DESC.get(),
+        crate::model::language_setting_label(&model.config.general.language),
+        Target::SettingsLanguage,
+    );
+    y += CARD_HEIGHT_DESC + GROUP_GAP;
+
+    draw_action_card(
+        pm,
+        cx,
+        content_x,
+        content_w,
+        y,
+        strings::SETTINGS_OPEN_CONFIG.get(),
+        strings::SETTINGS_OPEN_CONFIG_DESC.get(),
+        strings::SETTINGS_OPEN_BUTTON.get(),
         Target::SettingsOpenConfig,
     );
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
@@ -2043,9 +2066,9 @@ fn paint_tab_settings(
         content_x,
         content_w,
         y,
-        strings::SETTINGS_OPEN_LOGS,
-        strings::SETTINGS_OPEN_LOGS_DESC,
-        "Mở",
+        strings::SETTINGS_OPEN_LOGS.get(),
+        strings::SETTINGS_OPEN_LOGS_DESC.get(),
+        strings::SETTINGS_OPEN_BUTTON.get(),
         Target::SettingsOpenLogs,
     );
     y += CARD_HEIGHT_DESC + GROUP_GAP;
@@ -2054,7 +2077,7 @@ fn paint_tab_settings(
     draw_settings_card(pm, cx, c5, false);
     let about_title = format!(
         "{}  ·  {}",
-        strings::SETTINGS_ABOUT_TITLE,
+        strings::SETTINGS_ABOUT_TITLE.get(),
         strings::version(env!("CARGO_PKG_VERSION"))
     );
     draw_card_text(
@@ -2064,7 +2087,7 @@ fn paint_tab_settings(
         c5.y + c5.height * 0.5,
         (c5.width - cx.px(CARD_PADDING * 2.0)).max(20.0),
         &about_title,
-        Some((strings::SETTINGS_PRIVACY_PLEDGE, cx.pal.text2)),
+        Some((strings::SETTINGS_PRIVACY_PLEDGE.get(), cx.pal.text2)),
     );
 
     y + CARD_HEIGHT_DESC + CONTENT_MARGIN
@@ -2097,12 +2120,12 @@ fn paint_content_dialog(
             } else {
                 strings::unlock_to_list_body(app_name)
             },
-            strings::DIALOG_UNLOCK_PRIMARY,
+            strings::DIALOG_UNLOCK_PRIMARY.get(),
         ),
         DialogState::CloseTeamsConfirm => (
-            strings::DIALOG_CLOSE_TEAMS_TITLE.to_string(),
-            strings::DIALOG_CLOSE_TEAMS_BODY.to_string(),
-            strings::DIALOG_CLOSE_TEAMS_PRIMARY,
+            strings::DIALOG_CLOSE_TEAMS_TITLE.get().to_string(),
+            strings::DIALOG_CLOSE_TEAMS_BODY.get().to_string(),
+            strings::DIALOG_CLOSE_TEAMS_PRIMARY.get(),
         ),
     };
 
@@ -2180,7 +2203,7 @@ fn paint_content_dialog(
             pm,
             cx,
             cancel_r,
-            strings::DIALOG_CANCEL,
+            strings::DIALOG_CANCEL.get(),
             ButtonKind::Secondary,
             Target::DialogCancel,
         );
@@ -2223,14 +2246,14 @@ pub fn paint_floating_pill(
         );
 
         let (status_label, label_col) = match &model.stage_state {
-            StageState::Standby => (strings::PILL_PICK_WINDOW.to_string(), cx.pal.text2),
+            StageState::Standby => (strings::PILL_PICK_WINDOW.get().to_string(), cx.pal.text2),
             StageState::Live(LiveLayout::Single(s)) => {
                 let lbl = if !s.title.trim().is_empty() {
                     s.title.clone()
                 } else if !s.process_name.is_empty() {
                     s.process_name.clone()
                 } else {
-                    strings::PILL_LIVE_PREFIX.to_string()
+                    strings::PILL_LIVE_PREFIX.get().to_string()
                 };
                 (lbl, cx.pal.text)
             }
@@ -2240,14 +2263,14 @@ pub fn paint_floating_pill(
             StageState::Frozen {
                 soft_minimize: true,
                 ..
-            } => (strings::PILL_SOFT_MINIMIZED.to_string(), cx.pal.text),
+            } => (strings::PILL_SOFT_MINIMIZED.get().to_string(), cx.pal.text),
             StageState::Frozen {
                 soft_minimize: false,
                 ..
-            } => (strings::PILL_FROZEN.to_string(), cx.pal.text),
-            StageState::Curtain { .. } => (strings::PILL_CURTAIN.to_string(), cx.pal.text),
+            } => (strings::PILL_FROZEN.get().to_string(), cx.pal.text),
+            StageState::Curtain { .. } => (strings::PILL_CURTAIN.get().to_string(), cx.pal.text),
             StageState::AutoShielded { .. } => {
-                (strings::PILL_AUTO_SHIELDED.to_string(), cx.pal.text)
+                (strings::PILL_AUTO_SHIELDED.get().to_string(), cx.pal.text)
             }
         };
 
@@ -2276,9 +2299,9 @@ pub fn paint_floating_pill(
 
     if let Some(r) = find_rect(rects, Target::PillFreeze) {
         let (kind, lbl) = match &model.stage_state {
-            StageState::Frozen { .. } => (ButtonKind::Primary, strings::PILL_BTN_RESUME),
-            StageState::Live(_) => (ButtonKind::Secondary, strings::PILL_BTN_FREEZE),
-            _ => (ButtonKind::Disabled, strings::PILL_BTN_FREEZE),
+            StageState::Frozen { .. } => (ButtonKind::Primary, strings::PILL_BTN_RESUME.get()),
+            StageState::Live(_) => (ButtonKind::Secondary, strings::PILL_BTN_FREEZE.get()),
+            _ => (ButtonKind::Disabled, strings::PILL_BTN_FREEZE.get()),
         };
         draw_button(pm, &cx, r, lbl, kind, Target::PillFreeze);
     }
@@ -2292,7 +2315,7 @@ pub fn paint_floating_pill(
             pm,
             &cx,
             r,
-            strings::PILL_BTN_CURTAIN,
+            strings::PILL_BTN_CURTAIN.get(),
             kind,
             Target::PillCurtain,
         );
@@ -2302,7 +2325,7 @@ pub fn paint_floating_pill(
             pm,
             &cx,
             r,
-            strings::PILL_BTN_RESUME,
+            strings::PILL_BTN_RESUME.get(),
             ButtonKind::Primary,
             Target::PillResumeShield,
         );
@@ -2312,7 +2335,7 @@ pub fn paint_floating_pill(
             pm,
             &cx,
             r,
-            strings::ACTION_RESTORE_WINDOW,
+            strings::ACTION_RESTORE_WINDOW.get(),
             ButtonKind::Secondary,
             Target::PillRestoreMinimized,
         );
@@ -2334,7 +2357,7 @@ pub fn paint_floating_pill(
             pm,
             &cx,
             hdmi_r,
-            strings::PILL_BTN_HDMI,
+            strings::PILL_BTN_HDMI.get(),
             if model.hdmi_enabled {
                 ButtonKind::Primary
             } else {
@@ -2348,7 +2371,7 @@ pub fn paint_floating_pill(
             pm,
             &cx,
             teams_r,
-            strings::PILL_BTN_TEAMS,
+            strings::PILL_BTN_TEAMS.get(),
             if model.teams_enabled {
                 ButtonKind::Primary
             } else {
@@ -2413,7 +2436,7 @@ pub fn paint_pip_flyout(
         &cx,
         preview_r,
         pip,
-        strings::PIP_UNAVAILABLE,
+        strings::PIP_UNAVAILABLE.get(),
         cx.pal.card,
     );
 
@@ -2557,7 +2580,7 @@ fn paint_quick_switcher_inner(
         &cx,
         search_r,
         &model.switcher_search,
-        strings::SWITCHER_SEARCH_PLACEHOLDER,
+        strings::SWITCHER_SEARCH_PLACEHOLDER.get(),
         Some(GLYPH_SEARCH),
         Target::SwitcherSearchInput,
     );
@@ -2568,7 +2591,7 @@ fn paint_quick_switcher_inner(
         let msg = fit_text(
             FontFace::Regular,
             cx.fs(FS_BODY),
-            strings::SWITCHER_EMPTY,
+            strings::SWITCHER_EMPTY.get(),
             empty_r.width,
         );
         draw_text_centered(
@@ -2616,7 +2639,7 @@ fn paint_quick_switcher_inner(
                 let is_active = entry.is_active_primary || entry.is_active_secondary;
                 // Every row carries the "Ẩn" button instead of an "An toàn" badge; a live
                 // row still shows "Đang chiếu".
-                let badge_txt = is_active.then_some(strings::SWITCHER_BADGE_LIVE);
+                let badge_txt = is_active.then_some(strings::SWITCHER_BADGE_LIVE.get());
                 let text_right = match badge_txt {
                     Some(badge_txt) => {
                         let badge_w = text_width(FontFace::SemiBold, cfs, badge_txt) + cx.px(14.0);
@@ -2670,7 +2693,7 @@ fn paint_quick_switcher_inner(
                     pm,
                     &cx,
                     relock_r,
-                    strings::SWITCHER_QUICK_HIDE,
+                    strings::SWITCHER_QUICK_HIDE.get(),
                     ButtonKind::Secondary,
                     Target::SwitcherQuickHide(i),
                 );
@@ -2691,7 +2714,7 @@ fn paint_quick_switcher_inner(
                     pm,
                     &cx,
                     split_r,
-                    strings::SWITCHER_ADD_SECOND,
+                    strings::SWITCHER_ADD_SECOND.get(),
                     ButtonKind::Secondary,
                     Target::SwitcherSplitSafe(i),
                 );
@@ -2751,9 +2774,9 @@ fn paint_quick_switcher_inner(
             );
 
             let btn_lbl = if model.show_blocked_in_switcher() {
-                strings::SWITCHER_HIDE_LOCKED
+                strings::SWITCHER_HIDE_LOCKED.get()
             } else {
-                strings::SWITCHER_SHOW_LOCKED
+                strings::SWITCHER_SHOW_LOCKED.get()
             };
             draw_button(
                 pm,
@@ -2810,7 +2833,7 @@ fn paint_quick_switcher_inner(
                         pm,
                         &cx,
                         unlock_r,
-                        strings::SWITCHER_TEMP_UNLOCK,
+                        strings::SWITCHER_TEMP_UNLOCK.get(),
                         ButtonKind::Secondary,
                         Target::SwitcherUnlockBlocked(j),
                     );
@@ -2840,7 +2863,7 @@ fn paint_quick_switcher_inner(
     let fitted_hint = fit_text(
         FontFace::Regular,
         cx.fs(FS_CAPTION),
-        strings::SWITCHER_FOOTER_HINT,
+        strings::SWITCHER_FOOTER_HINT.get(),
         foot_r.width,
     );
     draw_text_centered(
@@ -2985,7 +3008,7 @@ mod tests {
             let mut pip_pm = Pixmap::new(pip_w as u32, pip_h as u32).unwrap();
             paint_pip_flyout(
                 &mut pip_pm.as_mut(),
-                strings::PIP_OUTPUT_BOTH,
+                strings::PIP_OUTPUT_BOTH.get(),
                 Some(pip),
                 &theme,
                 false,

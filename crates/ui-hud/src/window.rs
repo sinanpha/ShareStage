@@ -319,10 +319,10 @@ impl HudShared {
             }
             SurfaceKind::PipFlyout => {
                 let status = match (model.hdmi_enabled, model.teams_enabled) {
-                    (true, true) => strings::PIP_OUTPUT_BOTH,
-                    (true, false) => strings::PIP_OUTPUT_HDMI,
-                    (false, true) => strings::PIP_OUTPUT_TEAMS,
-                    (false, false) => strings::PIP_OUTPUT_NONE,
+                    (true, true) => strings::PIP_OUTPUT_BOTH.get(),
+                    (true, false) => strings::PIP_OUTPUT_HDMI.get(),
+                    (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
+                    (false, false) => strings::PIP_OUTPUT_NONE.get(),
                 };
                 paint_pip_flyout(&mut pm, status, pip_ref, theme, has_backdrop, scale);
             }
@@ -475,7 +475,7 @@ impl HudWindowSet {
             let cc_y = work.1 + (work_h - cc_h) / 2;
 
             let cc_class_w = to_wide_nul(CONTROL_CENTER_CLASS);
-            let cc_title_w = to_wide_nul(strings::APP_NAME);
+            let cc_title_w = to_wide_nul(strings::APP_NAME.get());
             let cc_style =
                 WS_OVERLAPPED | WS_CAPTION | WS_MINIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZEBOX;
             let cc_hwnd = unsafe {

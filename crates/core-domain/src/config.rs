@@ -29,6 +29,8 @@ pub struct GeneralConfig {
     pub teams_stage_resolution: String,
     pub pill_position: [i32; 2],
     pub pill_pinned: bool,
+    /// UI language: `"auto"` (the Windows display language), `"vi"` or `"en"`.
+    pub language: String,
 }
 
 impl Default for GeneralConfig {
@@ -40,6 +42,7 @@ impl Default for GeneralConfig {
             teams_stage_resolution: "native".to_string(),
             pill_position: [760, 12],
             pill_pinned: true,
+            language: "auto".to_string(),
         }
     }
 }
@@ -415,6 +418,7 @@ mod tests {
         assert_eq!(cfg.privacy.blocked_processes.len(), 12);
         assert!(cfg.privacy.hide_hud_from_capture);
         assert_eq!(cfg.hotkeys.quick_switcher, "Ctrl+Alt+Space");
+        assert_eq!(cfg.general.language, "auto", "older files follow Windows");
     }
 
     #[test]

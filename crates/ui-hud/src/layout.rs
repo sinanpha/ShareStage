@@ -223,6 +223,7 @@ pub fn compute_control_center_max_scroll(model: &UiModel, w: f32, h: f32, scale:
         ControlCenterTab::Settings => {
             y += (CARD_HEIGHT_DESC + SIBLING_GAP)
                 + (CARD_HEIGHT_DESC + GROUP_GAP)
+                + (CARD_HEIGHT_DESC + GROUP_GAP)
                 + (CARD_HEIGHT_DESC + SIBLING_GAP)
                 + (CARD_HEIGHT_DESC + GROUP_GAP)
                 + (CARD_HEIGHT_DESC + CONTENT_MARGIN);
@@ -669,6 +670,18 @@ pub fn compute_control_center_layout(
                     y: y + (CARD_HEIGHT_DESC - SWITCH_HEIGHT) * 0.5,
                     width: SWITCH_WIDTH,
                     height: SWITCH_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + GROUP_GAP;
+
+            ctx.push(
+                Target::SettingsLanguage,
+                RectF {
+                    x: btn_x,
+                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                    width: BUTTON_MIN_WIDTH,
+                    height: BUTTON_HEIGHT,
                 },
                 true,
             );

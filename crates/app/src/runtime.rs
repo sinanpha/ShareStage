@@ -84,7 +84,7 @@ const GPU_IDLE_RELEASE: Duration = Duration::from_secs(30);
 
 /// Adds ShareStage's tray icon on `owner`; `None` (logged) when the shell refuses it.
 fn create_tray(owner: HWND) -> Option<TrayController> {
-    match TrayController::create(owner, strings::TRAY_TOOLTIP, Default::default()) {
+    match TrayController::create(owner, strings::TRAY_TOOLTIP.get(), Default::default()) {
         Ok(tray) => Some(tray),
         Err(err) => {
             tracing::warn!(error = %err, "tray_icon_create_failed");
@@ -405,13 +405,13 @@ impl ShareStageRuntime {
         }
 
         let monitors = enumerate_monitors();
+        strings::set_language(strings::resolve_language(&config.general.language));
         let mut model = UiModel::new(config.clone());
         model.monitors = monitors.clone();
         if config_warn.is_some() {
-            model.status_banner = Some("config.toml lỗi cú pháp — đang dùng mặc định".to_string());
+            model.status_banner = Some(strings::NOTICE_CONFIG_INVALID.get().to_string());
         } else if !rule_warnings.is_empty() {
-            model.status_banner =
-                Some("Một số regex riêng tư bị bỏ qua do lỗi cú pháp".to_string());
+            model.status_banner = Some(strings::NOTICE_REGEX_SKIPPED.get().to_string());
         }
 
         let controller = ControllerWindow::create()?;
@@ -478,7 +478,7 @@ impl ShareStageRuntime {
             last_teams_native_size: None,
             last_teams_native_hwnd: None,
             last_teams_native_resize_at: None,
-            last_tray_status: strings::PRESENT_STATUS_STANDBY,
+            last_tray_status: strings::PRESENT_STATUS_STANDBY.get(),
             quit_requested: false,
         };
 
@@ -1248,7 +1248,7 @@ impl ShareStageRuntime {
                             }
                             if elevated {
                                 self.hud.model_mut().status_banner =
-                                    Some(strings::ERR_ELEVATED_WINDOW.to_string());
+                                    Some(strings::ERR_ELEVATED_WINDOW.get().to_string());
                             }
                         }
                     } else if self.recovery.is_none() {
@@ -1637,6 +1637,7 @@ impl ShareStageRuntime {
             req_h,
             controller_hwnd,
             WM_APP_TEAMS_CLOSE_REQ,
+            strings::TEAMS_STAGE_WINDOW_TITLE.get(),
         )?;
         register_sink_hwnd(&self.sink_hwnds, sink.hwnd());
         gpu.teams_sink = Some(sink);
@@ -1837,7 +1838,7 @@ impl ShareStageRuntime {
                     let model = self.hud.model_mut();
                     model.hdmi_enabled = false;
                     model.teams_enabled = false;
-                    model.status_banner = Some(strings::ERR_GPU_RECOVERY_FAILED.to_string());
+                    model.status_banner = Some(strings::ERR_GPU_RECOVERY_FAILED.get().to_string());
                     self.hud.invalidate_all();
                 }
             }
@@ -1850,7 +1851,9 @@ impl ShareStageRuntime {
         want_teams: bool,
     ) -> Result<(), RuntimeError> {
         let mut gpu = GpuPipeline::new(self.controller.hwnd_raw())?;
-        let (w, h, rgba) = render_curtain_banner_rgba(&self.config.stage.curtain_message);
+        let (w, h, rgba) = render_curtain_banner_rgba(strings::curtain_message(
+            &self.config.stage.curtain_message,
+        ));
         gpu.compositor
             .set_curtain_overlay_rgba(&gpu.d3d, w, h, &rgba)?;
         self.gpu = Some(gpu);
@@ -2005,7 +2008,7 @@ impl ShareStageRuntime {
                 UiEvent::WorkerCompleted {
                     key: "rebind_hotkey".to_string(),
                     ok: false,
-                    message: Some("Phím tắt không hợp lệ".to_string()),
+                    message: Some(strings::NOTICE_HOTKEY_INVALID.get().to_string()),
                 },
                 &[],
             );
@@ -2028,6 +2031,7 @@ impl ShareStageRuntime {
         let hide_hud_changed =
             next_cfg.privacy.hide_hud_from_capture != prev_cfg.privacy.hide_hud_from_capture;
         let pill_pinned_changed = next_cfg.general.pill_pinned != prev_cfg.general.pill_pinned;
+        let language_changed = next_cfg.general.language != prev_cfg.general.language;
         let privacy_rules_changed = next_cfg.privacy.blocked_processes
             != prev_cfg.privacy.blocked_processes
             || next_cfg.privacy.blocked_title_regexes != prev_cfg.privacy.blocked_title_regexes
@@ -2077,6 +2081,10 @@ impl ShareStageRuntime {
         }
         if pill_pinned_changed {
             self.hud.set_pill_pinned(self.config.general.pill_pinned);
+        }
+
+        if language_changed {
+            self.apply_language();
         }
 
         if curtain_message_changed {
@@ -2333,7 +2341,9 @@ impl ShareStageRuntime {
     }
 
     fn sync_curtain_overlay(&mut self) {
-        let (w, h, rgba) = render_curtain_banner_rgba(&self.config.stage.curtain_message);
+        let (w, h, rgba) = render_curtain_banner_rgba(strings::curtain_message(
+            &self.config.stage.curtain_message,
+        ));
         let res = if let Some(gpu) = &mut self.gpu {
             Some(
                 gpu.compositor
@@ -2401,6 +2411,19 @@ impl ShareStageRuntime {
         self.controller.set_timer_interval(interval);
     }
 
+    /// Switches the UI to the configured language: repaints every surface, retitles the Meet
+    /// window and refreshes the tray tooltip.
+    fn apply_language(&mut self) {
+        strings::set_language(strings::resolve_language(&self.config.general.language));
+        if let Some(teams) = self.gpu.as_ref().and_then(|g| g.teams_sink.as_ref()) {
+            teams.set_title(strings::TEAMS_STAGE_WINDOW_TITLE.get());
+        }
+        self.last_tray_status = "";
+        self.sync_tray_tooltip();
+        self.sync_curtain_overlay();
+        self.hud.invalidate_all();
+    }
+
     /// Adds the tray icon if it is missing and a retry is due.
     fn ensure_tray(&mut self, now: Instant) {
         if self.tray.is_some() || !tray_retry_due(self.tray_last_attempt, now) {
@@ -2420,24 +2443,24 @@ impl ShareStageRuntime {
 
     fn sync_tray_tooltip(&mut self) {
         let status = match self.stage.state() {
-            StageState::Standby => strings::PRESENT_STATUS_STANDBY,
-            StageState::Live(LiveLayout::Single(_)) => strings::PRESENT_STATUS_LIVE_SINGLE,
-            StageState::Live(LiveLayout::Split { .. }) => strings::PRESENT_STATUS_LIVE_SPLIT,
+            StageState::Standby => strings::PRESENT_STATUS_STANDBY.get(),
+            StageState::Live(LiveLayout::Single(_)) => strings::PRESENT_STATUS_LIVE_SINGLE.get(),
+            StageState::Live(LiveLayout::Split { .. }) => strings::PRESENT_STATUS_LIVE_SPLIT.get(),
             StageState::Frozen {
                 soft_minimize: true,
                 ..
-            } => strings::PRESENT_STATUS_SOFT_MINIMIZED,
+            } => strings::PRESENT_STATUS_SOFT_MINIMIZED.get(),
             StageState::Frozen {
                 soft_minimize: false,
                 ..
-            } => strings::PRESENT_STATUS_FROZEN,
-            StageState::Curtain { .. } => strings::PRESENT_STATUS_CURTAIN,
-            StageState::AutoShielded { .. } => strings::PRESENT_STATUS_AUTO_SHIELDED,
+            } => strings::PRESENT_STATUS_FROZEN.get(),
+            StageState::Curtain { .. } => strings::PRESENT_STATUS_CURTAIN.get(),
+            StageState::AutoShielded { .. } => strings::PRESENT_STATUS_AUTO_SHIELDED.get(),
         };
         if status != self.last_tray_status {
             self.last_tray_status = status;
             if let Some(tray) = &self.tray {
-                tray.update_tooltip(&format!("{} — {}", strings::APP_NAME, status));
+                tray.update_tooltip(&format!("{} — {}", strings::APP_NAME.get(), status));
             }
         }
     }
@@ -2457,9 +2480,9 @@ impl ShareStageRuntime {
                 id: MenuAction::TogglePill,
                 icon: '\u{E8A1}',
                 label: if pill_visible {
-                    strings::MENU_HIDE_PILL
+                    strings::MENU_HIDE_PILL.get()
                 } else {
-                    strings::MENU_SHOW_PILL
+                    strings::MENU_SHOW_PILL.get()
                 },
                 enabled: true,
             },
@@ -2467,25 +2490,25 @@ impl ShareStageRuntime {
                 id: MenuAction::TogglePinPill,
                 icon: if pill_pinned { '\u{E77A}' } else { '\u{E718}' },
                 label: if pill_pinned {
-                    strings::MENU_UNPIN_PILL
+                    strings::MENU_UNPIN_PILL.get()
                 } else {
-                    strings::MENU_PIN_PILL
+                    strings::MENU_PIN_PILL.get()
                 },
                 enabled: true,
             },
             MenuItem {
                 id: MenuAction::OpenSwitcher,
                 icon: '\u{E721}',
-                label: strings::MENU_OPEN_SWITCHER,
+                label: strings::MENU_OPEN_SWITCHER.get(),
                 enabled: true,
             },
             MenuItem {
                 id: MenuAction::ToggleFreeze,
                 icon: '\u{E769}',
                 label: if is_frozen {
-                    strings::MENU_UNFREEZE
+                    strings::MENU_UNFREEZE.get()
                 } else {
-                    strings::MENU_FREEZE
+                    strings::MENU_FREEZE.get()
                 },
                 enabled: can_freeze,
             },
@@ -2493,34 +2516,34 @@ impl ShareStageRuntime {
                 id: MenuAction::ToggleCurtain,
                 icon: if is_curtain { '\u{E890}' } else { '\u{ED1A}' },
                 label: if is_curtain {
-                    strings::MENU_CURTAIN_OFF
+                    strings::MENU_CURTAIN_OFF.get()
                 } else {
-                    strings::MENU_CURTAIN
+                    strings::MENU_CURTAIN.get()
                 },
                 enabled: true,
             },
             MenuItem {
                 id: MenuAction::ToggleHdmi,
                 icon: '\u{E7F8}',
-                label: strings::MENU_TOGGLE_HDMI,
+                label: strings::MENU_TOGGLE_HDMI.get(),
                 enabled: has_secondary_monitor || hdmi_enabled,
             },
             MenuItem {
                 id: MenuAction::ToggleTeams,
                 icon: '\u{E8A7}',
-                label: strings::MENU_TOGGLE_TEAMS,
+                label: strings::MENU_TOGGLE_TEAMS.get(),
                 enabled: true,
             },
             MenuItem {
                 id: MenuAction::OpenControlCenter,
                 icon: '\u{E713}',
-                label: strings::MENU_OPEN_CONTROL_CENTER,
+                label: strings::MENU_OPEN_CONTROL_CENTER.get(),
                 enabled: true,
             },
             MenuItem {
                 id: MenuAction::Exit,
                 icon: '\u{E7E8}',
-                label: strings::MENU_EXIT,
+                label: strings::MENU_EXIT.get(),
                 enabled: true,
             },
         ]
@@ -2860,7 +2883,7 @@ fn render_curtain_banner_rgba(message: &str) -> (u32, u32, Vec<u8>) {
     );
 
     let text = if message.trim().is_empty() {
-        strings::DISPLAY_CURTAIN_DEFAULT_MSG
+        strings::DISPLAY_CURTAIN_DEFAULT_MSG.get()
     } else {
         message.trim()
     };

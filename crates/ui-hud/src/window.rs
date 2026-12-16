@@ -1458,7 +1458,7 @@ fn sync_cc_width(storage: &Rc<HudStorage>) {
 
 fn sync_pill_size(storage: &Rc<HudStorage>) {
     sync_cc_width(storage);
-    let (hwnd, target_w, target_h, opacity) = {
+    let (hwnd, target_w, target_h, opacity, cc_hwnd, dragging) = {
         let s = unsafe { &*storage.inner.get() };
         let (w, h, _) = compute_pill_layout(&s.model, s.pill.scale);
         (
@@ -1466,8 +1466,15 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
             w.round() as i32,
             h.round() as i32,
             s.model.pill_opacity(),
+            s.cc.hwnd,
+            s.model.pill_opacity_drag,
         )
     };
+    // The expanded window is the bar with its settings below: while the opacity slider is
+    // dragged it previews the value live, then turns solid again for reading.
+    if !cc_hwnd.is_invalid() {
+        apply_window_opacity(cc_hwnd, dragging.unwrap_or(100));
+    }
     if hwnd.is_invalid() {
         return;
     }
@@ -2948,6 +2955,74 @@ mod tests {
             let _ = UpdateWindow(sw);
         }
         assert!(has_dib(&hud, SurfaceKind::QuickSwitcher));
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn dragging_the_opacity_slider_previews_it_on_the_open_window() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetLayeredWindowAttributes, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
+        };
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        hud.show_control_center();
+        hud.model_mut().tab = crate::model::ControlCenterTab::Display;
+        let (cc_hwnd, slider) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            let slider = s
+                .layout_rects_for_hwnd(SurfaceKind::ControlCenter)
+                .into_iter()
+                .find(|r| r.target == Target::DisplayPillOpacitySlider)
+                .expect("opacity slider rect");
+            (s.cc.hwnd, slider.rect)
+        };
+        let lp = |x: f32, y: f32| {
+            let (x, y) = (x as i32, y as i32);
+            LPARAM(((y & 0xFFFF) << 16) as isize | (x & 0xFFFF) as isize)
+        };
+        let alpha = || unsafe {
+            let ex = GetWindowLongW(cc_hwnd, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_LAYERED.0 == 0 {
+                return 255u8;
+            }
+            let mut a = 0u8;
+            let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+            let _ = GetLayeredWindowAttributes(cc_hwnd, None, Some(&mut a), Some(&mut flags));
+            a
+        };
+        assert_eq!(alpha(), 255, "solid before dragging");
+        let y = slider.y + slider.height / 2.0;
+        unsafe {
+            SendMessageW(cc_hwnd, WM_LBUTTONDOWN, None, Some(lp(slider.x + 1.0, y)));
+        }
+        assert_eq!(
+            alpha(),
+            opacity_alpha(30),
+            "the drag shows the value at once"
+        );
+        unsafe {
+            SendMessageW(
+                cc_hwnd,
+                WM_MOUSEMOVE,
+                None,
+                Some(lp(slider.x + slider.width / 2.0, y)),
+            );
+        }
+        let mid = alpha();
+        assert!(
+            mid > opacity_alpha(30) && mid < 255,
+            "follows the pointer: {mid}"
+        );
+        unsafe {
+            SendMessageW(
+                cc_hwnd,
+                WM_LBUTTONUP,
+                None,
+                Some(lp(slider.x + slider.width / 2.0, y)),
+            );
+        }
+        assert_eq!(alpha(), 255, "solid again for reading the settings");
     }
 
     #[cfg(feature = "win-integration")]

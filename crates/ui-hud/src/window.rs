@@ -8,8 +8,9 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow,
-    ScreenToClient, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, CreateRectRgn, EndPaint, GetMonitorInfoW, InvalidateRect,
+    MonitorFromWindow, ScreenToClient, SetWindowRgn, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
@@ -137,6 +138,9 @@ struct HudShared {
     suppress_syschar: bool,
     /// Wanted `WDA_EXCLUDEFROMCAPTURE` state; hidden windows pick it up when next shown.
     capture_excluded: bool,
+    /// The bar-opacity slider is being dragged in the expanded window: the real bar is laid
+    /// over the window's header (cut out of the window) so only the bar shows the value.
+    opacity_preview: bool,
 }
 
 struct HudStorage {
@@ -475,6 +479,7 @@ impl HudWindowSet {
                 app_icons: Vec::new(),
                 suppress_syschar: false,
                 capture_excluded: false,
+                opacity_preview: false,
             }),
             in_mut: Cell::new(false),
         });
@@ -1458,7 +1463,7 @@ fn sync_cc_width(storage: &Rc<HudStorage>) {
 
 fn sync_pill_size(storage: &Rc<HudStorage>) {
     sync_cc_width(storage);
-    let (hwnd, target_w, target_h, opacity, cc_hwnd, dragging) = {
+    let (hwnd, target_w, target_h, opacity) = {
         let s = unsafe { &*storage.inner.get() };
         let (w, h, _) = compute_pill_layout(&s.model, s.pill.scale);
         (
@@ -1466,15 +1471,8 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
             w.round() as i32,
             h.round() as i32,
             s.model.pill_opacity(),
-            s.cc.hwnd,
-            s.model.pill_opacity_drag,
         )
     };
-    // The expanded window is the bar with its settings below: while the opacity slider is
-    // dragged it previews the value live, then turns solid again for reading.
-    if !cc_hwnd.is_invalid() {
-        apply_window_opacity(cc_hwnd, dragging.unwrap_or(100));
-    }
     if hwnd.is_invalid() {
         return;
     }
@@ -1491,6 +1489,61 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
                 target_h,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
+        }
+    }
+}
+
+/// While the bar-opacity slider is dragged in the expanded window, shows the value on the
+/// bar only: the window's header (which is the bar's control row) is cut out of the window
+/// and the real bar, at the dragged opacity, is laid exactly over it. Undone on release.
+fn sync_opacity_preview(storage: &Rc<HudStorage>) {
+    let (cc, pill, dragging, active, cc_scale) = {
+        let s = unsafe { &*storage.inner.get() };
+        (
+            s.cc.hwnd,
+            s.pill.hwnd,
+            s.model.pill_opacity_drag.is_some(),
+            s.opacity_preview,
+            s.cc.scale,
+        )
+    };
+    if cc.is_invalid() || pill.is_invalid() {
+        return;
+    }
+    let want = dragging && unsafe { IsWindowVisible(cc) }.as_bool();
+    if want == active {
+        return;
+    }
+    storage.with_mut(|s| s.opacity_preview = want);
+    unsafe {
+        if want {
+            let mut win = RECT::default();
+            let mut origin = POINT { x: 0, y: 0 };
+            if GetWindowRect(cc, &mut win).is_err() || !ClientToScreen(cc, &mut origin).as_bool() {
+                return;
+            }
+            let header_h = (TITLEBAR_HEIGHT * cc_scale).round() as i32;
+            // Keep everything below the header; the region is in window coordinates.
+            let rgn = CreateRectRgn(
+                0,
+                origin.y - win.top + header_h,
+                win.right - win.left,
+                win.bottom - win.top,
+            );
+            let _ = SetWindowRgn(cc, Some(rgn), true);
+            let _ = SetWindowPos(
+                pill,
+                Some(HWND_TOP),
+                origin.x,
+                origin.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = InvalidateRect(Some(pill), None, false);
+        } else {
+            let _ = ShowWindow(pill, SW_HIDE);
+            let _ = SetWindowRgn(cc, None, true);
         }
     }
 }
@@ -1850,6 +1903,7 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
     }
     if post.sync_pill_size {
         sync_pill_size(storage);
+        sync_opacity_preview(storage);
     }
     if post.sync_pip_flyout {
         sync_pip_flyout(storage);
@@ -2959,7 +3013,8 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn dragging_the_opacity_slider_previews_it_on_the_open_window() {
+    fn dragging_the_opacity_slider_previews_it_on_the_bar_only() {
+        use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, ERROR};
         use windows::Win32::UI::WindowsAndMessaging::{
             GetLayeredWindowAttributes, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
         };
@@ -2968,39 +3023,56 @@ mod tests {
         let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
         hud.show_control_center();
         hud.model_mut().tab = crate::model::ControlCenterTab::Display;
-        let (cc_hwnd, slider) = {
+        let (cc_hwnd, pill_hwnd, slider) = {
             let s = unsafe { &*hud.storage.inner.get() };
             let slider = s
                 .layout_rects_for_hwnd(SurfaceKind::ControlCenter)
                 .into_iter()
                 .find(|r| r.target == Target::DisplayPillOpacitySlider)
                 .expect("opacity slider rect");
-            (s.cc.hwnd, slider.rect)
+            (s.cc.hwnd, s.pill.hwnd, slider.rect)
         };
         let lp = |x: f32, y: f32| {
             let (x, y) = (x as i32, y as i32);
             LPARAM(((y & 0xFFFF) << 16) as isize | (x & 0xFFFF) as isize)
         };
-        let alpha = || unsafe {
-            let ex = GetWindowLongW(cc_hwnd, GWL_EXSTYLE) as u32;
+        let alpha = |hwnd: HWND| unsafe {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             if ex & WS_EX_LAYERED.0 == 0 {
                 return 255u8;
             }
             let mut a = 0u8;
             let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
-            let _ = GetLayeredWindowAttributes(cc_hwnd, None, Some(&mut a), Some(&mut flags));
+            let _ = GetLayeredWindowAttributes(hwnd, None, Some(&mut a), Some(&mut flags));
             a
         };
-        assert_eq!(alpha(), 255, "solid before dragging");
+        let has_region = |hwnd: HWND| unsafe {
+            let probe = CreateRectRgn(0, 0, 0, 0);
+            let kind = GetWindowRgn(hwnd, probe);
+            let _ = DeleteObject(probe.into());
+            kind.0 != ERROR
+        };
+        assert!(!unsafe { IsWindowVisible(pill_hwnd) }.as_bool());
         let y = slider.y + slider.height / 2.0;
         unsafe {
             SendMessageW(cc_hwnd, WM_LBUTTONDOWN, None, Some(lp(slider.x + 1.0, y)));
         }
+        // The real bar sits over the header at the dragged value; the settings stay solid.
+        unsafe {
+            assert!(IsWindowVisible(pill_hwnd).as_bool(), "the bar is shown");
+            let mut bar = RECT::default();
+            let _ = GetWindowRect(pill_hwnd, &mut bar);
+            let mut origin = POINT { x: 0, y: 0 };
+            let _ = ClientToScreen(cc_hwnd, &mut origin);
+            assert_eq!((bar.left, bar.top), (origin.x, origin.y), "over the header");
+        }
         assert_eq!(
-            alpha(),
+            alpha(pill_hwnd),
             opacity_alpha(30),
-            "the drag shows the value at once"
+            "the bar shows the value at once"
         );
+        assert_eq!(alpha(cc_hwnd), 255, "the settings stay solid");
+        assert!(has_region(cc_hwnd), "the header is cut out of the window");
         unsafe {
             SendMessageW(
                 cc_hwnd,
@@ -3009,7 +3081,7 @@ mod tests {
                 Some(lp(slider.x + slider.width / 2.0, y)),
             );
         }
-        let mid = alpha();
+        let mid = alpha(pill_hwnd);
         assert!(
             mid > opacity_alpha(30) && mid < 255,
             "follows the pointer: {mid}"
@@ -3022,7 +3094,11 @@ mod tests {
                 Some(lp(slider.x + slider.width / 2.0, y)),
             );
         }
-        assert_eq!(alpha(), 255, "solid again for reading the settings");
+        assert!(
+            !unsafe { IsWindowVisible(pill_hwnd) }.as_bool(),
+            "back to one window"
+        );
+        assert!(!has_region(cc_hwnd), "the header is back");
     }
 
     #[cfg(feature = "win-integration")]

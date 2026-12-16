@@ -1,6 +1,7 @@
 use crate::sinks::{
-    clamp_stage_resolution, destroy_sink_window, module_hinstance, register_sink_class,
-    to_wide_nul, SwapChainTarget, WindowCreateGuard, DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH,
+    clamp_stage_client_size, clamp_stage_resolution, destroy_sink_window, module_hinstance,
+    register_sink_class, to_wide_nul, SwapChainTarget, WindowCreateGuard, DEFAULT_STAGE_HEIGHT,
+    DEFAULT_STAGE_WIDTH,
 };
 use crate::{D3d11Context, RenderError, RenderPlan, StageCompositor};
 use std::ffi::c_void;
@@ -18,11 +19,11 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, IsIconic, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, HWND_BOTTOM, HWND_TOP,
-    MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND,
+    GetWindowRect, IsIconic, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, HWND_BOTTOM,
+    HWND_TOP, MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE,
+    WM_CLOSE, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND,
     WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
@@ -63,11 +64,11 @@ impl TeamsStageSink {
         let work_h = (work_rect.bottom - work_rect.top).max(1) as u32;
         let (chrome_w, chrome_h) = estimate_overlapped_chrome(primary_mon);
 
-        let (client_w, client_h) = clamp_stage_resolution(req_w, req_h);
+        let (client_w, client_h) = fit_client(req_w, req_h, work_w, work_h, chrome_w, chrome_h);
 
         let win_w = client_w.saturating_add(chrome_w);
         let win_h = client_h.saturating_add(chrome_h);
-        let win_x = work_rect.left + ((work_w as i32 - win_w as i32) / 2);
+        let win_x = work_rect.left + ((work_w as i32 - win_w as i32).max(0) / 2);
         let win_y = work_rect.top + ((work_h as i32 - win_h as i32).max(0) / 2);
 
         let title_wide = to_wide_nul(TEAMS_WINDOW_TITLE);
@@ -148,19 +149,24 @@ impl TeamsStageSink {
         }
     }
 
-    /// Resizes the window and DXGI swapchain to `(req_w, req_h)` clamped to `[320..=3840] x [180..=2160]`.
+    /// Resizes the window and DXGI swapchain to `(req_w, req_h)` (1:1 when it fits), shrunk
+    /// with its aspect kept when the window would not fit its monitor's work area. A window
+    /// the user maximized keeps its size; only the swapchain follows it.
     pub fn set_client_size(
         &mut self,
         ctx: &D3d11Context,
         req_w: u32,
         req_h: u32,
     ) -> Result<(), RenderError> {
+        if unsafe { IsZoomed(self.hwnd) }.as_bool() {
+            return self.resize_if_needed(ctx);
+        }
         let (work_rect, mon) = window_work_area(self.hwnd);
         let work_w = (work_rect.right - work_rect.left).max(1) as u32;
         let work_h = (work_rect.bottom - work_rect.top).max(1) as u32;
         let (chrome_w, chrome_h) = estimate_overlapped_chrome(mon);
 
-        let (client_w, client_h) = clamp_stage_resolution(req_w, req_h);
+        let (client_w, client_h) = fit_client(req_w, req_h, work_w, work_h, chrome_w, chrome_h);
         let win_w = client_w.saturating_add(chrome_w);
         let win_h = client_h.saturating_add(chrome_h);
 
@@ -297,6 +303,21 @@ fn primary_work_area() -> (RECT, HMONITOR) {
         },
         hmon,
     )
+}
+
+/// The stage client size for a `req_w`×`req_h` capture: exact (sharp 1:1) when the window
+/// with its frame fits the `work_w`×`work_h` work area, otherwise shrunk to fit with the
+/// capture's aspect kept, so the window never spills under the taskbar or off screen.
+fn fit_client(
+    req_w: u32,
+    req_h: u32,
+    work_w: u32,
+    work_h: u32,
+    chrome_w: u32,
+    chrome_h: u32,
+) -> (u32, u32) {
+    let (w, h) = clamp_stage_resolution(req_w, req_h);
+    clamp_stage_client_size(w, h, work_w, work_h, chrome_w, chrome_h)
 }
 
 fn estimate_overlapped_chrome(primary_mon: HMONITOR) -> (u32, u32) {
@@ -606,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn teams_sink_honors_exact_1080p_client_resolution_with_accessible_titlebar() {
+    fn teams_sink_honors_exact_1080p_when_it_fits_with_accessible_titlebar() {
         let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
         let sink = TeamsStageSink::create(&ctx, 1920, 1080, 0, 0)
             .expect("TeamsStageSink::create(1920, 1080) should succeed");
@@ -625,7 +646,96 @@ mod tests {
             work_rc.top
         );
 
-        assert_eq!(sink.swapchain_size(), (1920, 1080));
+        // Exact 1080p when the framed window fits the work area; otherwise shrunk to fit.
+        let (work_w, work_h) = (
+            (work_rc.right - work_rc.left) as u32,
+            (work_rc.bottom - work_rc.top) as u32,
+        );
+        let (chrome_w, chrome_h) = estimate_overlapped_chrome(primary_work_area().1);
+        if 1920 + chrome_w <= work_w && 1080 + chrome_h <= work_h {
+            assert_eq!(sink.swapchain_size(), (1920, 1080));
+        } else {
+            assert_inside(win_rc, work_rc, "1080p on a small work area");
+        }
+        drop(sink);
+        crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
+    }
+
+    fn window_rect(hwnd: HWND) -> RECT {
+        let mut rc = RECT::default();
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc)
+                .expect("GetWindowRect should succeed");
+        }
+        rc
+    }
+
+    fn assert_inside(rc: RECT, work: RECT, what: &str) {
+        assert!(
+            rc.left >= work.left
+                && rc.top >= work.top
+                && rc.right <= work.right
+                && rc.bottom <= work.bottom,
+            "{what}: window {:?} spills out of work area {:?}",
+            (rc.left, rc.top, rc.right, rc.bottom),
+            (work.left, work.top, work.right, work.bottom),
+        );
+    }
+
+    #[test]
+    fn teams_sink_never_grows_past_its_work_area() {
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let (work, _) = primary_work_area();
+        // A maximized source window is about as big as the work area itself; with the title
+        // bar on top a 1:1 copy cannot fit, so the window must shrink (keeping the aspect).
+        let big_w = (work.right - work.left) as u32;
+        let big_h = (work.bottom - work.top) as u32;
+
+        let mut sink = TeamsStageSink::create(&ctx, big_w, big_h, 0, 0)
+            .expect("TeamsStageSink::create should succeed");
+        let hwnd = HWND(sink.hwnd() as *mut c_void);
+        assert_inside(window_rect(hwnd), work, "create");
+
+        sink.set_client_size(&ctx, 3840, 2160)
+            .expect("set_client_size should succeed");
+        assert_inside(window_rect(hwnd), work, "set_client_size");
+        let (sw, sh) = sink.swapchain_size();
+        let aspect = sw as f64 / sh as f64;
+        assert!((aspect - 16.0 / 9.0).abs() < 0.01, "aspect kept: {sw}x{sh}");
+
+        // A capture that fits keeps its exact size (sharp 1:1).
+        sink.set_client_size(&ctx, 800, 500)
+            .expect("set_client_size should succeed");
+        assert_eq!(sink.swapchain_size(), (800, 500));
+        drop(sink);
+        crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
+    }
+
+    #[test]
+    fn maximized_teams_sink_is_left_maximized_when_the_capture_size_changes() {
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let mut sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0)
+            .expect("TeamsStageSink::create should succeed");
+        let hwnd = HWND(sink.hwnd() as *mut c_void);
+        unsafe {
+            let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MAXIMIZE);
+        }
+        let maximized = window_rect(hwnd);
+
+        sink.set_client_size(&ctx, 3840, 2160)
+            .expect("set_client_size should succeed");
+        assert!(unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd) }.as_bool());
+        let after = window_rect(hwnd);
+        assert_eq!(
+            (after.left, after.top, after.right, after.bottom),
+            (
+                maximized.left,
+                maximized.top,
+                maximized.right,
+                maximized.bottom
+            ),
+            "the user's maximized window must not be resized"
+        );
         drop(sink);
         crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
     }

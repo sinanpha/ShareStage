@@ -65,11 +65,6 @@ pub fn nav_logical_width(_model: &UiModel, _logical_w: f32) -> f32 {
 /// Width of the switcher footer's shortcut button.
 pub const SWITCHER_SHORTCUT_W: f32 = 190.0;
 
-/// The quick language buttons (VI | EN) in the navigation footer, after a globe glyph.
-pub const NAV_LANG_X: f32 = 36.0;
-pub const NAV_LANG_BTN_W: f32 = 50.0;
-pub const NAV_LANG_BTN_H: f32 = 28.0;
-
 /// Logical y of the first navigation item (level with the page title).
 pub const NAV_TOP: f32 = TITLEBAR_HEIGHT + 16.0;
 
@@ -295,25 +290,14 @@ pub fn compute_control_center_layout(
         .max(min_footer_top + NAV_ITEM_HEIGHT + NAV_MARGIN);
     let settings_y = exit_y - NAV_ITEM_HEIGHT - NAV_MARGIN;
     if exit_y + NAV_ITEM_HEIGHT <= logical_h + 0.01 {
-        // Quick language switch (VI | EN) just above the Settings divider, when it fits.
-        let lang_y = settings_y - 14.0 - NAV_LANG_BTN_H;
-        if lang_y >= nav_y + 8.0 {
-            for (i, target) in [Target::NavLanguageVi, Target::NavLanguageEn]
-                .into_iter()
-                .enumerate()
-            {
-                out.push(LayoutRect {
-                    target,
-                    rect: snap_rect(
-                        NAV_LANG_X + i as f32 * (NAV_LANG_BTN_W + 4.0),
-                        lang_y,
-                        NAV_LANG_BTN_W,
-                        NAV_LANG_BTN_H,
-                        scale,
-                    ),
-                    focusable: true,
-                });
-            }
+        // Quick language switch: a navigation item just above Settings, when it fits.
+        let lang_y = settings_y - NAV_ITEM_HEIGHT - NAV_MARGIN;
+        if lang_y >= min_footer_top {
+            out.push(LayoutRect {
+                target: Target::NavLanguage,
+                rect: snap_rect(NAV_MARGIN, lang_y, item_w, NAV_ITEM_HEIGHT, scale),
+                focusable: true,
+            });
         }
         out.push(LayoutRect {
             target: Target::NavItem(ControlCenterTab::Settings),

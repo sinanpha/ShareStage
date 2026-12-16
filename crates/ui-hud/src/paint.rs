@@ -12,7 +12,7 @@ use crate::gfx::{
 };
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
-    LayoutRect, NAV_LANG_X, NAV_TOP, PILL_GRIP_W, PILL_GRIP_X, PILL_HEIGHT, TITLEBAR_HEIGHT,
+    LayoutRect, NAV_TOP, PILL_GRIP_W, PILL_GRIP_X, PILL_HEIGHT, TITLEBAR_HEIGHT,
 };
 use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
 use crate::strings;
@@ -55,7 +55,6 @@ const STATUS_FROZEN: Rgba = [252, 185, 0, 255];
 
 const GLYPH_MINIMIZE: char = '\u{E921}';
 const GLYPH_CLOSE: char = '\u{E8BB}';
-const GLYPH_GLOBE: char = '\u{E774}';
 const GLYPH_PRESENT: char = '\u{E7F4}';
 const GLYPH_PRIVACY: char = '\u{EA18}';
 const GLYPH_SETTINGS: char = '\u{E713}';
@@ -935,18 +934,29 @@ fn paint_navigation_view(
         nav_y += NAV_ITEM_HEIGHT + NAV_MARGIN;
     }
 
-    if let Some(settings_r) = find_rect(rects, Target::NavItem(ControlCenterTab::Settings)) {
-        let div_y = (settings_r.y - cx.px(6.0)).round();
+    // Footer: a divider, then the language switch (named in the other language), Settings.
+    let lang_r = find_rect(rects, Target::NavLanguage);
+    let settings_r = find_rect(rects, Target::NavItem(ControlCenterTab::Settings));
+    if let Some(top) = lang_r.or(settings_r) {
         fill_rect(
             pm,
             RectF {
-                x: settings_r.x,
-                y: div_y,
-                width: settings_r.width,
+                x: top.x,
+                y: (top.y - cx.px(6.0)).round(),
+                width: top.width,
                 height: 1.0,
             },
             cx.pal.divider,
         );
+    }
+    if let Some(r) = lang_r {
+        let other = match strings::language() {
+            strings::Lang::Vi => strings::LANGUAGE_EN.get(),
+            strings::Lang::En => strings::LANGUAGE_VI.get(),
+        };
+        draw_nav_item(pm, cx, r, Target::NavLanguage, other, false);
+    }
+    if let Some(settings_r) = settings_r {
         draw_nav_item(
             pm,
             cx,
@@ -955,31 +965,6 @@ fn paint_navigation_view(
             strings::NAV_SETTINGS.get(),
             model.tab == ControlCenterTab::Settings,
         );
-    }
-    // Quick language switch: globe, then VI | EN (the shown language is highlighted).
-    if let Some(vi_r) = find_rect(rects, Target::NavLanguageVi) {
-        draw_glyph_centered(
-            pm,
-            cx.fs(14.0),
-            GLYPH_GLOBE,
-            cx.px(NAV_MARGIN + (NAV_LANG_X - NAV_MARGIN) * 0.5),
-            vi_r.y + vi_r.height * 0.5,
-            cx.pal.text2,
-        );
-        let english = strings::language() == strings::Lang::En;
-        for (target, label, on) in [
-            (Target::NavLanguageVi, "VI", !english),
-            (Target::NavLanguageEn, "EN", english),
-        ] {
-            if let Some(r) = find_rect(rects, target) {
-                let kind = if on {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Secondary
-                };
-                draw_button(pm, cx, r, label, kind, target);
-            }
-        }
     }
 
     if let Some(exit_r) = find_rect(rects, Target::NavExit) {

@@ -6,6 +6,8 @@
 
 **Present one window to an HDMI projector, Google Meet or Microsoft Teams, and keep the rest of your screen private.**
 
+**English** · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
+
 [![Latest release](https://img.shields.io/github/v/release/sinanpha/ShareStage?label=download&color=4cc2ff)](https://github.com/sinanpha/ShareStage/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/sinanpha/ShareStage/total?color=4cc2ff)](https://github.com/sinanpha/ShareStage/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/sinanpha/ShareStage/ci.yml?branch=main&label=CI)](https://github.com/sinanpha/ShareStage/actions/workflows/ci.yml)

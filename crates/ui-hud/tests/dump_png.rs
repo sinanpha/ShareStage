@@ -13,12 +13,12 @@ use ui_hud::{
 const DARK_ACCENT: [u8; 4] = [0x4C, 0xC2, 0xFF, 0xFF];
 const LIGHT_ACCENT: [u8; 4] = [0x00, 0x67, 0xC0, 0xFF];
 
-/// Sample text for the screenshots: English when the English UI is dumped.
+/// Sample text for the screenshots: Vietnamese for the Vietnamese UI (the default),
+/// English for every other language.
 fn sample(vi: &str, en: &str) -> String {
-    if std::env::var("SHARESTAGE_UI_LANG").is_ok_and(|l| l == "en") {
-        en.to_string()
-    } else {
-        vi.to_string()
+    match std::env::var("SHARESTAGE_UI_LANG") {
+        Ok(l) if l != "vi" => en.to_string(),
+        _ => vi.to_string(),
     }
 }
 

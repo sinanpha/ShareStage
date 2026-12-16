@@ -1302,10 +1302,10 @@ impl UiModel {
             // Set by dragging (mouse) or the arrow keys, not by a click.
             Target::DisplayPillOpacitySlider => Vec::new(),
             Target::DisplayCycleCurtainStyle => self.save_config_with(|cfg| {
-                // Soft gray → slate with the message → pure black → soft gray.
+                // Midnight blue → slate with the message → pure black → midnight blue.
                 cfg.stage.curtain_style = match cfg.stage.curtain_style.as_str() {
                     "slate_text" => "pure_black",
-                    "pure_black" | "solid_black" => "soft_gray",
+                    "pure_black" | "solid_black" => "midnight",
                     _ => "slate_text",
                 }
                 .to_string();
@@ -2037,7 +2037,7 @@ mod tests {
     #[test]
     fn curtain_style_cycles_with_canonical_pure_black_and_solid_black_alias() {
         let mut m = UiModel::new_for_test();
-        assert_eq!(m.config.stage.curtain_style, "soft_gray");
+        assert_eq!(m.config.stage.curtain_style, "midnight");
         m.tab = ControlCenterTab::Display;
         let rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
         let btn = rects
@@ -2055,16 +2055,16 @@ mod tests {
             other => panic!("expected SaveConfig with slate_text, got {other:?}"),
         }
 
-        // Backward-compatible alias "solid_black" cycles on to the default soft gray.
+        // Backward-compatible alias "solid_black" cycles on to the default midnight blue.
         m.busy_keys.clear();
         m.config.stage.curtain_style = "solid_black".to_string();
         m.handle(UiEvent::MouseDown(btn.x + 4.0, btn.y + 4.0), &rects);
         let cmds2 = m.handle(UiEvent::MouseUp(btn.x + 4.0, btn.y + 4.0), &rects);
         match cmds2.as_slice() {
             [UiCommand::SaveConfig(cfg)] => {
-                assert_eq!(cfg.stage.curtain_style, "soft_gray");
+                assert_eq!(cfg.stage.curtain_style, "midnight");
             }
-            other => panic!("expected SaveConfig with soft_gray, got {other:?}"),
+            other => panic!("expected SaveConfig with midnight, got {other:?}"),
         }
     }
 

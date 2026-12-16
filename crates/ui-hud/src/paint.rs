@@ -1855,7 +1855,7 @@ fn paint_tab_display(
     let style_desc = match model.config.stage.curtain_style.as_str() {
         "pure_black" | "solid_black" => strings::DISPLAY_CURTAIN_BLACK.get(),
         "slate_text" => strings::DISPLAY_CURTAIN_SLATE.get(),
-        _ => strings::DISPLAY_CURTAIN_GRAY.get(),
+        _ => strings::DISPLAY_CURTAIN_MIDNIGHT.get(),
     };
     draw_action_card(
         pm,

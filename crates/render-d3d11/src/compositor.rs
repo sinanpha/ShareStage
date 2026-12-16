@@ -24,7 +24,12 @@ use windows::Win32::Graphics::Dxgi::Common::{
 
 const SLATE_BG: [f32; 4] = [15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 1.0];
 const PURE_BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-const SOFT_GRAY: [f32; 4] = [150.0 / 255.0, 155.0 / 255.0, 162.0 / 255.0, 1.0];
+/// Midnight curtain: navy, a little lighter just above the middle and darker to the edges.
+const MIDNIGHT_CENTER: [f32; 3] = [40.0, 58.0, 86.0];
+const MIDNIGHT_EDGE: [f32; 3] = [16.0, 22.0, 33.0];
+const MIDNIGHT_CLEAR: [f32; 4] = [16.0 / 255.0, 22.0 / 255.0, 33.0 / 255.0, 1.0];
+/// Size of the gradient texture stretched over the screen (smooth when filtered up).
+const MIDNIGHT_TEX: (u32, u32) = (480, 270);
 const SLATE_CARD_COLOR: [f32; 4] = [30.0 / 255.0, 41.0 / 255.0, 59.0 / 255.0, 1.0];
 const SLATE_ACCENT_COLOR: [f32; 4] = [51.0 / 255.0, 65.0 / 255.0, 85.0 / 255.0, 1.0];
 const SPLIT_DIVIDER_COLOR: [f32; 4] = [30.0 / 255.0, 41.0 / 255.0, 59.0 / 255.0, 1.0];
@@ -43,8 +48,8 @@ struct DrawParams {
 /// Background visual style used for `Standby` and `Curtain` modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurtainStyle {
-    /// A plain, soft gray: easy on the eyes on a projector.
-    SoftGray,
+    /// Midnight blue: a soft navy glow, calm on a projector and clearly "paused".
+    Midnight,
     SlateText,
     PureBlack,
 }
@@ -106,6 +111,33 @@ pub struct StageCompositor {
     freeze_a: Option<FreezeSlot>,
     freeze_b: Option<FreezeSlot>,
     curtain_overlay: Option<CurtainOverlay>,
+    midnight: Option<ID3D11Texture2D>,
+}
+
+/// RGBA pixels of the midnight curtain gradient, `w`×`h`, for a 16:9 screen. A light dither
+/// keeps the dark gradient free of visible bands.
+pub(crate) fn midnight_rgba(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let fx = (x as f32 + 0.5) / w as f32 - 0.5;
+            let fy = (y as f32 + 0.5) / h as f32 - 0.42;
+            let d = ((fx * 16.0 / 9.0).powi(2) + fy.powi(2)).sqrt() / 0.85;
+            let t = d.clamp(0.0, 1.0).powf(1.4);
+            // Small ordered dither in [-0.5, 0.5).
+            let bayer = [
+                0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0,
+                5.0,
+            ];
+            let dither = bayer[((y % 4) * 4 + (x % 4)) as usize] / 16.0 - 0.5;
+            for c in 0..3 {
+                let v = MIDNIGHT_CENTER[c] + (MIDNIGHT_EDGE[c] - MIDNIGHT_CENTER[c]) * t + dither;
+                out.push(v.round().clamp(0.0, 255.0) as u8);
+            }
+            out.push(255);
+        }
+    }
+    out
 }
 
 impl StageCompositor {
@@ -257,6 +289,13 @@ impl StageCompositor {
             freeze_a: None,
             freeze_b: None,
             curtain_overlay: None,
+            midnight: Some(create_rgba_texture(
+                ctx,
+                MIDNIGHT_TEX.0,
+                MIDNIGHT_TEX.1,
+                &midnight_rgba(MIDNIGHT_TEX.0, MIDNIGHT_TEX.1),
+                "midnight",
+            )?),
         })
     }
 
@@ -286,35 +325,7 @@ impl StageCompositor {
             )));
         }
 
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_IMMUTABLE,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-        let init = D3D11_SUBRESOURCE_DATA {
-            pSysMem: rgba.as_ptr().cast(),
-            SysMemPitch: width * 4,
-            SysMemSlicePitch: 0,
-        };
-        let mut tex: Option<ID3D11Texture2D> = None;
-        // SAFETY: `rgba` is verified to have at least `width * height * 4` bytes and lives across `CreateTexture2D`.
-        unsafe {
-            ctx.device()
-                .CreateTexture2D(&desc, Some(&init), Some(&mut tex))
-                .map_err(|e| map_d3d_resource_err(ctx, format!("CreateTexture2D(curtain): {e}")))?;
-        }
-        let texture =
-            tex.ok_or_else(|| RenderError::ResourceCreation("missing curtain texture".into()))?;
+        let texture = create_rgba_texture(ctx, width, height, rgba, "curtain")?;
         self.curtain_overlay = Some(CurtainOverlay {
             texture,
             size: (width, height),
@@ -439,7 +450,7 @@ impl StageCompositor {
         }
 
         let clear = match plan.curtain_style {
-            CurtainStyle::SoftGray => SOFT_GRAY,
+            CurtainStyle::Midnight => MIDNIGHT_CLEAR,
             CurtainStyle::SlateText => SLATE_BG,
             CurtainStyle::PureBlack => PURE_BLACK,
         };
@@ -482,6 +493,17 @@ impl StageCompositor {
     ) -> Result<(), RenderError> {
         match plan.mode {
             RenderMode::Standby | RenderMode::Curtain => {
+                if plan.curtain_style == CurtainStyle::Midnight {
+                    if let Some(bg) = &self.midnight {
+                        let full = RectF {
+                            x: 0.0,
+                            y: 0.0,
+                            width: dst_w as f32,
+                            height: dst_h as f32,
+                        };
+                        self.draw_textured(ctx, bg, MIDNIGHT_TEX, full, (dst_w, dst_h))?;
+                    }
+                }
                 if plan.curtain_style == CurtainStyle::SlateText && dst_w >= 8 && dst_h >= 8 {
                     if let Some(overlay) = &self.curtain_overlay {
                         let box_w = (dst_w as f32 * 0.75).clamp(1.0, dst_w as f32);
@@ -1315,4 +1337,42 @@ mod tests {
 
         assert_no_d3d11_debug_warnings(&ctx);
     }
+}
+
+/// An immutable RGBA texture (`width`×`height`, `rgba` tightly packed) for drawing.
+fn create_rgba_texture(
+    ctx: &D3d11Context,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    what: &str,
+) -> Result<ID3D11Texture2D, RenderError> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: rgba.as_ptr().cast(),
+        SysMemPitch: width * 4,
+        SysMemSlicePitch: 0,
+    };
+    let mut tex: Option<ID3D11Texture2D> = None;
+    // SAFETY: callers pass `rgba` with `width * height * 4` bytes; it lives across the call.
+    unsafe {
+        ctx.device()
+            .CreateTexture2D(&desc, Some(&init), Some(&mut tex))
+            .map_err(|e| map_d3d_resource_err(ctx, format!("CreateTexture2D({what}): {e}")))?;
+    }
+    tex.ok_or_else(|| RenderError::ResourceCreation(format!("missing {what} texture")))
 }

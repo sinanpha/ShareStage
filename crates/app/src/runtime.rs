@@ -2680,7 +2680,7 @@ fn map_curtain_style(raw: &str) -> CurtainStyle {
     match raw {
         "pure_black" | "solid_black" => CurtainStyle::PureBlack,
         "slate_text" => CurtainStyle::SlateText,
-        _ => CurtainStyle::SoftGray,
+        _ => CurtainStyle::Midnight,
     }
 }
 
@@ -3154,8 +3154,10 @@ mod tests {
         assert_eq!(map_curtain_style("pure_black"), CurtainStyle::PureBlack);
         assert_eq!(map_curtain_style("solid_black"), CurtainStyle::PureBlack);
         assert_eq!(map_curtain_style("slate_text"), CurtainStyle::SlateText);
-        assert_eq!(map_curtain_style("soft_gray"), CurtainStyle::SoftGray);
-        assert_eq!(map_curtain_style(""), CurtainStyle::SoftGray);
+        assert_eq!(map_curtain_style("midnight"), CurtainStyle::Midnight);
+        // The earlier gray default now shows midnight blue.
+        assert_eq!(map_curtain_style("soft_gray"), CurtainStyle::Midnight);
+        assert_eq!(map_curtain_style(""), CurtainStyle::Midnight);
         assert_eq!(parse_fixed_teams_resolution("native"), None);
         assert_eq!(
             parse_fixed_teams_resolution("1920x1080"),

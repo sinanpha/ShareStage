@@ -67,7 +67,7 @@ impl Default for StageConfig {
             default_split_ratio: 0.5,
             show_cursor_when_live: true,
             smart_cursor_privacy: true,
-            curtain_style: "soft_gray".to_string(),
+            curtain_style: "midnight".to_string(),
             curtain_message: "Đang chuẩn bị nội dung trình chiếu".to_string(),
         }
     }
@@ -219,7 +219,7 @@ pub fn load_config_or_default(path: &Path) -> (AppConfig, Option<String>) {
             if cfg.schema_version < 3 {
                 // Black was the curtain default before soft gray: move files still on it.
                 if cfg.stage.curtain_style == "pure_black" {
-                    cfg.stage.curtain_style = "soft_gray".to_string();
+                    cfg.stage.curtain_style = "midnight".to_string();
                 }
                 cfg.schema_version = 3;
             }
@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn the_old_black_curtain_default_becomes_soft_gray_once_and_a_later_choice_stays() {
+    fn the_old_black_curtain_default_becomes_midnight_once_and_a_later_choice_stays() {
         let dir = TempDirGuard::new("curtain_v3");
         let cfg_path = dir.path().join("config.toml");
         std::fs::write(
@@ -408,7 +408,7 @@ mod tests {
         .expect("write v2 config");
         let (cfg, warn) = load_config_or_default(&cfg_path);
         assert!(warn.is_none());
-        assert_eq!(cfg.stage.curtain_style, "soft_gray");
+        assert_eq!(cfg.stage.curtain_style, "midnight");
         assert_eq!(cfg.schema_version, 3);
 
         std::fs::write(

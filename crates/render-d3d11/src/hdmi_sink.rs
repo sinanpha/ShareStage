@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, WINDOW_EX_STYLE, WM_CLOSE, WM_ERASEBKGND, WM_PAINT, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const HDMI_CLASS_NAME: &str = "ShareStageHdmiSink";
@@ -25,7 +25,8 @@ pub struct HdmiSink {
 }
 
 impl HdmiSink {
-    /// Creates a borderless `WS_POPUP | WS_VISIBLE` projector window covering `monitor` in exact physical pixels.
+    /// Creates a borderless `WS_POPUP` projector window covering `monitor` in exact physical pixels,
+    /// shown without taking activation from the app's own windows.
     pub fn create(
         ctx: &D3d11Context,
         monitor: &MonitorInfo,
@@ -62,7 +63,10 @@ impl HdmiSink {
                 ex_style,
                 PCWSTR(class_wide.as_ptr()),
                 PCWSTR(title_wide.as_ptr()),
-                WS_POPUP | WS_VISIBLE,
+                // Not WS_VISIBLE: a window created visible is activated even with
+                // WS_EX_NOACTIVATE, which closes the switcher the HDMI toggle was clicked in.
+                // `SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE)` below shows it instead.
+                WS_POPUP,
                 monitor.left,
                 monitor.top,
                 width_i32,
@@ -154,9 +158,72 @@ mod tests {
     use std::ffi::c_void;
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, GetWindowRect, IsWindow, GWL_EXSTYLE, GWL_STYLE, WS_EX_TOPMOST, WS_POPUP,
-        WS_VISIBLE,
+        GetWindowLongW, GetWindowRect, IsWindow, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE,
+        WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     };
+
+    #[test]
+    fn turning_hdmi_on_leaves_the_active_window_alone() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetGUIThreadInfo, SetForegroundWindow, GUITHREADINFO,
+        };
+        // The switcher closes when it stops being the active window; turning HDMI on from it
+        // must not make the projector window active.
+        let active = || {
+            let mut gi = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            unsafe {
+                let _ = GetGUIThreadInfo(0, &mut gi);
+            }
+            gi.hwndActive
+        };
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let switcher = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                windows::core::w!("STATIC"),
+                windows::core::w!("switcher"),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                200,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("switcher stand-in")
+        };
+        unsafe {
+            let _ = SetForegroundWindow(switcher);
+        }
+        let before = active();
+        let monitor = MonitorInfo {
+            device_name: "TEST_HDMI".to_string(),
+            left: 40,
+            top: 40,
+            width: 320,
+            height: 180,
+            is_primary: false,
+            dpi: 96,
+        };
+        let sink = HdmiSink::create(&ctx, &monitor, false).expect("HdmiSink::create");
+        let hwnd = HWND(sink.hwnd() as *mut c_void);
+        assert!(
+            unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            "the projector shows"
+        );
+        assert_ne!(active(), hwnd, "but does not become the active window");
+        assert_eq!(active(), before);
+        drop(sink);
+        unsafe {
+            let _ = DestroyWindow(switcher);
+        }
+        crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
+    }
 
     #[test]
     fn hdmi_sink_creates_borderless_window_and_presents_cleanly() {

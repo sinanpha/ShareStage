@@ -1206,6 +1206,9 @@ fn close_switcher_window(storage: &Rc<HudStorage>) {
             let _ = ShowWindow(sw_hwnd, SW_HIDE);
         }
     }
+    // The flyout was held back while the switcher was open; show it now if the pointer
+    // still rests on the pill's status dot.
+    sync_pip_flyout(storage);
 }
 
 fn sync_pill_size(storage: &Rc<HudStorage>) {
@@ -1271,15 +1274,25 @@ fn sync_switcher_size(storage: &Rc<HudStorage>) {
 }
 
 fn sync_pip_flyout(storage: &Rc<HudStorage>) {
-    let (pill_hwnd, pip_hwnd, pip_hovered, scale) = {
+    let (pill_hwnd, pip_hwnd, switcher_hwnd, pip_hovered, scale) = {
         let s = unsafe { &*storage.inner.get() };
-        (s.pill.hwnd, s.pip.hwnd, s.model.pip_hovered, s.pill.scale)
+        (
+            s.pill.hwnd,
+            s.pip.hwnd,
+            s.switcher.hwnd,
+            s.model.pip_hovered,
+            s.pill.scale,
+        )
     };
     if pip_hwnd.is_invalid() {
         return;
     }
     let pill_visible = !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() };
-    if !pip_hovered || !pill_visible {
+    // The pointer often still rests on the pill's status dot right after "Chọn cửa sổ…"
+    // opens the switcher; the flyout would then cover the search box.
+    let switcher_open =
+        !switcher_hwnd.is_invalid() && unsafe { IsWindowVisible(switcher_hwnd).as_bool() };
+    if !pip_hovered || !pill_visible || switcher_open {
         if unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
             unsafe {
                 let _ = ShowWindow(pip_hwnd, SW_HIDE);
@@ -2417,6 +2430,55 @@ mod tests {
         // Bare modifiers and unmodified non-function keys must be ignored.
         assert!(format_recorded_chord_with_alt(VK_MENU.0, false, true, false).is_none());
         assert!(format_recorded_chord_with_alt(b'A' as u16, false, false, false).is_none());
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn pip_flyout_stays_hidden_while_switcher_is_open() {
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let (pill_hwnd, pip_hwnd) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            (s.pill.hwnd, s.pip.hwnd)
+        };
+        hud.show_pill();
+        let dot = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            s.layout_rects_for_hwnd(SurfaceKind::FloatingPill)
+                .into_iter()
+                .find(|r| r.target == Target::PillStatusDot)
+                .expect("pill status dot rect")
+        };
+        let (x, y) = (
+            (dot.rect.x + dot.rect.width / 2.0) as i32,
+            (dot.rect.y + dot.rect.height / 2.0) as i32,
+        );
+        let hover_dot = || unsafe {
+            SendMessageW(
+                pill_hwnd,
+                WM_MOUSEMOVE,
+                None,
+                Some(LPARAM(
+                    ((y & 0xFFFF) << 16) as isize | (x & 0xFFFF) as isize,
+                )),
+            );
+        };
+        let pip_visible = || unsafe { IsWindowVisible(pip_hwnd).as_bool() };
+
+        // The pointer stays on the pill's status dot after "Chọn cửa sổ…" opens the switcher:
+        // the next mouse move must not bring the PiP flyout back over the search box.
+        hud.open_switcher();
+        hover_dot();
+        assert!(
+            !pip_visible(),
+            "PiP flyout shown over the open Quick Switcher"
+        );
+
+        // Once the switcher is closed, hovering the dot shows the flyout again.
+        hud.close_switcher();
+        hover_dot();
+        assert!(pip_visible());
     }
 
     #[cfg(feature = "win-integration")]

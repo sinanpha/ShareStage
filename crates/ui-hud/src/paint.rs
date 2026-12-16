@@ -908,7 +908,6 @@ fn paint_titlebar(
     rects: &[LayoutRect],
 ) {
     paint_pill_controls(pm, cx, model, rects);
-    draw_pill_icon_button(pm, cx, rects, Target::Close, GLYPH_CLOSE);
 }
 
 fn paint_navigation_view(
@@ -2261,6 +2260,7 @@ fn paint_pill_controls(
     }
     draw_pill_icon_button(pm, cx, rects, Target::PillSettings, GLYPH_SETTINGS);
     draw_pill_icon_button(pm, cx, rects, Target::PillCollapse, GLYPH_MINIMIZE);
+    draw_pill_icon_button(pm, cx, rects, Target::Close, GLYPH_CLOSE);
 }
 
 /// Paints a square icon-only button on the Floating Control Pill.

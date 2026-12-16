@@ -10,7 +10,7 @@ pub const PILL_HEIGHT: f32 = 44.0;
 pub const PILL_GRIP_X: f32 = 4.0;
 pub const PILL_GRIP_W: f32 = 16.0;
 /// Width of the text-only navigation column.
-const NAV_WIDTH: f32 = 200.0;
+const NAV_WIDTH: f32 = 150.0;
 const NAV_ITEM_HEIGHT: f32 = 40.0;
 const NAV_MARGIN: f32 = 4.0;
 const CONTENT_MARGIN: f32 = 24.0;
@@ -261,14 +261,8 @@ pub fn compute_control_center_layout(
 
     let mut out = Vec::with_capacity(32);
 
-    // 1. Header: the floating bar's control row, then a Close button (hides to the tray).
-    let (row_end, row) = pill_row(model, scale);
-    out.extend(row);
-    out.push(LayoutRect {
-        target: Target::Close,
-        rect: snap_rect(row_end, 6.0, 32.0, BUTTON_HEIGHT, scale),
-        focusable: false,
-    });
+    // 1. Header: exactly the floating bar's control row.
+    out.extend(pill_row(model, scale).1);
 
     // 2. Text-only navigation column.
     let nav_w = nav_logical_width(model, logical_w);
@@ -713,6 +707,12 @@ pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<Layout
     )
 }
 
+/// Logical width of the expanded window: always exactly the floating bar's width, so the
+/// settings open straight down below the bar.
+pub fn control_center_logical_width(model: &UiModel) -> f32 {
+    pill_row(model, 1.0).0 + 2.0
+}
+
 /// The floating bar's control row (shared by the bar and the Control Center header):
 /// returns the logical x where a next button would start, and the rects.
 fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
@@ -764,11 +764,12 @@ fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
         (Target::PillPin, 32.0),
         (Target::PillSettings, 32.0),
         (Target::PillCollapse, 32.0),
+        (Target::Close, 32.0),
     ] {
         rects.push(LayoutRect {
             target,
             rect: snap_rect(x, btn_y, w, btn_h, scale),
-            focusable: true,
+            focusable: target != Target::Close,
         });
         x += w + 4.0;
     }
@@ -980,11 +981,11 @@ mod tests {
                     .iter()
                     .find(|r| r.target == Target::NavItem(ControlCenterTab::Present))
                     .unwrap();
-                assert!((nav_present.rect.width - 192.0 * scale).abs() <= 1.0);
+                assert!((nav_present.rect.width - 142.0 * scale).abs() <= 1.0);
             }
 
-            // The narrowest window keeps the text navigation at full width.
-            let narrow_w = 760.0 * scale;
+            // The real window is exactly as wide as the bar.
+            let narrow_w = control_center_logical_width(&m) * scale;
             let narrow_h = 640.0 * scale;
             let narrow_rects = compute_control_center_layout(&m, narrow_w, narrow_h, scale);
             assert_no_overlaps(
@@ -997,7 +998,7 @@ mod tests {
                 .iter()
                 .find(|r| r.target == Target::NavItem(ControlCenterTab::Present))
                 .unwrap();
-            assert!((narrow_nav.rect.width - 192.0 * scale).abs() <= 1.0);
+            assert!((narrow_nav.rect.width - 142.0 * scale).abs() <= 1.0);
 
             // Privacy manage subview (with scrolling) & Dialog overlay.
             let mut m_manage = m.clone();
@@ -1073,29 +1074,45 @@ mod tests {
     }
 
     #[test]
-    fn control_center_header_is_the_bar_row_plus_close() {
+    fn expanded_window_header_is_exactly_the_bar() {
         let m = UiModel::new_for_test();
         let scale = 1.25;
-        let rects = compute_control_center_layout(&m, 960.0 * scale, 640.0 * scale, scale);
-        let (_, _, bar) = compute_pill_layout(&m, scale);
+        let (bar_w, _, bar) = compute_pill_layout(&m, scale);
+        assert!((control_center_logical_width(&m) * scale - bar_w).abs() < 1.0);
+        let rects = compute_control_center_layout(&m, bar_w, 640.0 * scale, scale);
         for r in &bar {
             assert_eq!(rect_of(&rects, r.target), r.rect, "{:?}", r.target);
         }
-        let collapse = rect_of(&rects, Target::PillCollapse);
-        let close = rect_of(&rects, Target::Close);
+        // "—" then "✕" end both forms; no title-bar buttons are left.
+        let collapse = rect_of(&bar, Target::PillCollapse);
+        let close = rect_of(&bar, Target::Close);
         assert!(close.x > collapse.x + collapse.width - 0.5);
-        assert!(close.y + close.height <= TITLEBAR_HEIGHT * scale + 0.5);
+        assert!(close.x + close.width <= bar_w);
         assert!(!rects
             .iter()
             .any(|r| matches!(r.target, Target::Minimize | Target::Maximize)));
-        assert_eq!(
-            hit_test(&rects, close.x + 1.0, close.y + 1.0),
-            Some(Target::Close)
-        );
-        assert_eq!(
-            hit_test(&rects, 900.0 * scale, 4.0),
-            None,
-            "empty header drags"
+        // The grip at the start is empty space: it drags the window.
+        assert_eq!(hit_test(&rects, 8.0 * scale, 22.0 * scale), None);
+    }
+
+    #[test]
+    fn expanded_window_grows_with_the_bar() {
+        let mut m = UiModel::new_for_test();
+        let plain = control_center_logical_width(&m);
+        m.stage_state = StageState::AutoShielded {
+            previous: LiveLayout::Single(SlotState {
+                hwnd: WindowId(1),
+                process_name: "chrome.exe".into(),
+                title: "Gmail".into(),
+                feed: SlotFeed::Live,
+            }),
+            slot: SlotId::A,
+            rule_id: core_domain::RuleId::TitleRegex(0),
+            rule_label: "Gmail".into(),
+        };
+        assert!(
+            control_center_logical_width(&m) > plain,
+            "Resume button widens both"
         );
     }
 

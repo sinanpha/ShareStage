@@ -30,21 +30,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDPREV, HICON, HTCAPTION, HTCLIENT,
     HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL, MA_NOACTIVATE, MINMAXINFO,
     NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
-    WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP,
-    WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN,
-    WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE,
+    WM_SYSCHAR, WM_SYSKEYDOWN, WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
 use crate::layout::{
     compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
-    compute_pip_layout, compute_switcher_layout, hit_test, LayoutRect, TITLEBAR_HEIGHT,
+    compute_pip_layout, compute_switcher_layout, control_center_logical_width, hit_test,
+    LayoutRect, TITLEBAR_HEIGHT,
 };
 use crate::menu::{
     app_hinstance, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
@@ -69,10 +71,9 @@ const SWITCHER_CLASS: &str = "ShareStage.QuickSwitcher";
 
 const WM_APP_MENU_ACTION: u32 = WM_APP + 11;
 
-const CC_INITIAL_LOGICAL_W: f32 = 960.0;
 const CC_INITIAL_LOGICAL_H: f32 = 640.0;
-/// Wide enough for the header (the floating bar's row plus Close).
-const CC_MIN_LOGICAL_W: f32 = 760.0;
+/// Fallback width before the window is tagged (the real width is the header's).
+const CC_MIN_LOGICAL_W: f32 = 640.0;
 const CC_MIN_LOGICAL_H: f32 = 400.0;
 const PILL_DRAG_THRESHOLD_PX: i32 = 4;
 
@@ -161,7 +162,6 @@ struct PostActions {
     close_switcher: bool,
     toggle_pill: bool,
     toggle_expanded: bool,
-    hide_to_tray: bool,
     sync_pill_size: bool,
     sync_pip_flyout: bool,
     sync_switcher_size: bool,
@@ -183,7 +183,6 @@ impl PostActions {
                 UiCommand::CloseSwitcher => self.close_switcher = true,
                 UiCommand::OpenControlCenter => self.open_control_center = true,
                 UiCommand::ToggleExpanded => self.toggle_expanded = true,
-                UiCommand::HidePill => self.hide_to_tray = true,
                 _ => {}
             }
         }
@@ -405,6 +404,7 @@ impl HudShared {
             SurfaceKind::ControlCenter => {
                 // The header's status chip is the bar's; only the bar shows the PiP flyout.
                 self.model.pip_hovered = prev_pip;
+                post.sync_pill_size = true;
                 let (cw, ch) = client_size_f32(self.cc.hwnd);
                 let max_scroll =
                     compute_control_center_max_scroll(&self.model, cw, ch, self.cc.scale);
@@ -478,19 +478,22 @@ impl HudWindowSet {
             // 1. Control Center: custom 32 px titlebar, MUST NOT have WS_SYSMENU.
             let work_w = (work.2 - work.0).max(1);
             let work_h = (work.3 - work.1).max(1);
-            let cc_w = ((CC_INITIAL_LOGICAL_W * scale).round() as i32).min(work_w);
+            let cc_logical_w = {
+                let s = unsafe { &*storage.inner.get() };
+                control_center_logical_width(&s.model)
+            };
+            let cc_w = ((cc_logical_w * scale).round() as i32).min(work_w);
             let cc_h = ((CC_INITIAL_LOGICAL_H * scale).round() as i32).min(work_h);
             let cc_x = work.0 + (work_w - cc_w) / 2;
             let cc_y = work.1 + (work_h - cc_h) / 2;
 
             let cc_class_w = to_wide_nul(CONTROL_CENTER_CLASS);
             let cc_title_w = to_wide_nul(strings::APP_NAME.get());
-            // No minimize/maximize: the window lives in the tray (WS_EX_TOOLWINDOW keeps it
-            // off the taskbar), and "—"/"✕" hide it there.
-            let cc_style = WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME;
+            // A taskbar window: "—" minimizes it there, "✕" hides it to the tray. No maximize.
+            let cc_style = WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX;
             let cc_hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_TOOLWINDOW,
+                    WS_EX_APPWINDOW,
                     PCWSTR(cc_class_w.as_ptr()),
                     PCWSTR(cc_title_w.as_ptr()),
                     cc_style,
@@ -532,7 +535,8 @@ impl HudWindowSet {
             };
             let (pill_x, pill_y) = clamp_rect_origin(raw_pill_x, raw_pill_y, pill_w, pill_h, work);
             let pill_class_w = to_wide_nul(PILL_CLASS);
-            let mut pill_ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            // An app window (taskbar button) that never takes focus from the presented app.
+            let mut pill_ex = WS_EX_APPWINDOW | WS_EX_NOACTIVATE;
             if pill_pinned {
                 pill_ex |= WS_EX_TOPMOST;
             }
@@ -540,8 +544,8 @@ impl HudWindowSet {
                 CreateWindowExW(
                     pill_ex,
                     PCWSTR(pill_class_w.as_ptr()),
-                    PCWSTR(empty_title.as_ptr()),
-                    WS_POPUP,
+                    PCWSTR(cc_title_w.as_ptr()),
+                    WS_POPUP | WS_MINIMIZEBOX,
                     pill_x,
                     pill_y,
                     pill_w,
@@ -1085,6 +1089,9 @@ fn show_pill_window(storage: &Rc<HudStorage>) {
     );
     let z = if pill_pinned { HWND_TOPMOST } else { HWND_TOP };
     unsafe {
+        if IsIconic(pill_hwnd).as_bool() {
+            let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
+        }
         let _ = SetWindowPos(
             pill_hwnd,
             Some(z),
@@ -1117,6 +1124,7 @@ fn expand_to_cc(storage: &Rc<HudStorage>) {
     if cc.is_invalid() {
         return;
     }
+    sync_cc_width(storage);
     let bar_shown = !pill.is_invalid() && unsafe { IsWindowVisible(pill).as_bool() };
     let mut pos: Option<(i32, i32)> = None;
     if bar_shown && !cc_on_screen(cc) {
@@ -1179,6 +1187,26 @@ fn collapse_to_pill(storage: &Rc<HudStorage>) {
     show_pill_window(storage);
 }
 
+/// "—": minimizes whichever form is shown to the taskbar.
+fn minimize_main(storage: &Rc<HudStorage>) {
+    let (cc, pill, pip) = storage
+        .with_mut(|s| {
+            s.model.pip_hovered = false;
+            (s.cc.hwnd, s.pill.hwnd, s.pip.hwnd)
+        })
+        .unwrap_or_default();
+    unsafe {
+        if !pip.is_invalid() && IsWindowVisible(pip).as_bool() {
+            let _ = ShowWindow(pip, SW_HIDE);
+        }
+        if cc_on_screen(cc) {
+            let _ = ShowWindow(cc, SW_MINIMIZE);
+        } else if !pill.is_invalid() && IsWindowVisible(pill).as_bool() {
+            let _ = ShowWindow(pill, SW_SHOWMINNOACTIVE);
+        }
+    }
+}
+
 /// The bar or the expanded window, whichever is on screen.
 fn main_shown_hwnd(storage: &Rc<HudStorage>) -> Option<HWND> {
     let (cc, pill) = unsafe {
@@ -1187,7 +1215,9 @@ fn main_shown_hwnd(storage: &Rc<HudStorage>) -> Option<HWND> {
     };
     if cc_on_screen(cc) {
         Some(cc)
-    } else if !pill.is_invalid() && unsafe { IsWindowVisible(pill).as_bool() } {
+    } else if !pill.is_invalid()
+        && unsafe { IsWindowVisible(pill).as_bool() && !IsIconic(pill).as_bool() }
+    {
         Some(pill)
     } else {
         None
@@ -1387,7 +1417,38 @@ fn close_switcher_window(storage: &Rc<HudStorage>) {
     sync_pip_flyout(storage);
 }
 
+/// Keeps the expanded window exactly as wide as its header (the bar row grows when, say,
+/// a Resume button appears).
+fn sync_cc_width(storage: &Rc<HudStorage>) {
+    let (hwnd, target_w) = {
+        let s = unsafe { &*storage.inner.get() };
+        let w = (control_center_logical_width(&s.model) * s.cc.scale).round() as i32;
+        (s.cc.hwnd, w)
+    };
+    if hwnd.is_invalid() {
+        return;
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+        return;
+    }
+    if rc.right - rc.left != target_w {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                target_w,
+                rc.bottom - rc.top,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 fn sync_pill_size(storage: &Rc<HudStorage>) {
+    sync_cc_width(storage);
     let (hwnd, target_w, target_h) = {
         let s = unsafe { &*storage.inner.get() };
         let (w, h, _) = compute_pill_layout(&s.model, s.pill.scale);
@@ -1514,9 +1575,9 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
 }
 
 fn reload_control_center_icons(storage: &Rc<HudStorage>) {
-    let (hwnd, scale) = {
+    let (hwnd, pill, scale) = {
         let s = unsafe { &*storage.inner.get() };
-        (s.cc.hwnd, s.cc.scale)
+        (s.cc.hwnd, s.pill.hwnd, s.cc.scale)
     };
     if hwnd.is_invalid() {
         return;
@@ -1526,13 +1587,19 @@ fn reload_control_center_icons(storage: &Rc<HudStorage>) {
     for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
         let sz = unsafe { GetSystemMetricsForDpi(metric, dpi) }.max(16) as u32;
         if let Some(icon) = create_sharestage_hicon(sz) {
-            unsafe {
-                SendMessageW(
-                    hwnd,
-                    WM_SETICON,
-                    Some(WPARAM(which as usize)),
-                    Some(LPARAM(icon.0 as isize)),
-                );
+            // Both forms carry the taskbar button, so both need the icon.
+            for target in [hwnd, pill] {
+                if target.is_invalid() {
+                    continue;
+                }
+                unsafe {
+                    SendMessageW(
+                        target,
+                        WM_SETICON,
+                        Some(WPARAM(which as usize)),
+                        Some(LPARAM(icon.0 as isize)),
+                    );
+                }
             }
             fresh.push(icon);
         }
@@ -1618,15 +1685,10 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
     }
 
     if post.close_control_center {
-        let cc = unsafe { (*storage.inner.get()).cc.hwnd };
-        if !cc.is_invalid() {
-            unsafe {
-                let _ = ShowWindow(cc, SW_HIDE);
-            }
-        }
+        hide_main(storage);
     }
     if post.minimize_control_center {
-        hide_main(storage);
+        minimize_main(storage);
     }
     if post.toggle_maximize_cc {
         let cc = unsafe { (*storage.inner.get()).cc.hwnd };
@@ -1652,9 +1714,7 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
             expand_to_cc(storage);
         }
     }
-    if post.hide_to_tray {
-        hide_main(storage);
-    }
+
     if post.open_switcher {
         open_switcher_window(storage);
     }
@@ -1907,14 +1967,14 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(if is_caption { HTCAPTION } else { HTCLIENT } as isize)
         }
         WM_GETMINMAXINFO if kind == SurfaceKind::ControlCenter => {
-            let scale = storage
-                .with_mut(|s| s.cc.scale)
-                .unwrap_or_else(|| dpi_scale_for_hwnd(hwnd));
+            let (scale, logical_w) = storage
+                .with_mut(|s| (s.cc.scale, control_center_logical_width(&s.model)))
+                .unwrap_or_else(|| (dpi_scale_for_hwnd(hwnd), CC_MIN_LOGICAL_W));
             let mmi = &mut *(lp.0 as *mut MINMAXINFO);
-            mmi.ptMinTrackSize.x = mmi
-                .ptMinTrackSize
-                .x
-                .max((CC_MIN_LOGICAL_W * scale).round() as i32);
+            // The width is always the header's: only the height can be dragged.
+            let fixed_w = (logical_w * scale).round() as i32;
+            mmi.ptMinTrackSize.x = fixed_w;
+            mmi.ptMaxTrackSize.x = fixed_w;
             mmi.ptMinTrackSize.y = mmi
                 .ptMinTrackSize
                 .y
@@ -2514,9 +2574,12 @@ mod tests {
                 "HUD popup must not be owned by Control Center"
             );
         }
-        // The expanded window lives in the tray, not on the taskbar.
-        let ex = unsafe { GetWindowLongW(cc_hwnd, GWL_EXSTYLE) } as u32;
-        assert_ne!(ex & WS_EX_TOOLWINDOW.0, 0, "no taskbar button");
+        // Both forms are app windows with a taskbar button.
+        for h in [cc_hwnd, pill_hwnd] {
+            let ex = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32;
+            assert_ne!(ex & WS_EX_APPWINDOW.0, 0, "taskbar button");
+            assert_eq!(ex & WS_EX_TOOLWINDOW.0, 0, "not a tool window");
+        }
 
         // The gear expands the bar in place: the window opens where the bar was.
         hud.show_pill();
@@ -2567,6 +2630,33 @@ mod tests {
         hud.hide_to_tray();
         hud.toggle_or_raise_pill();
         assert!(visible(pill_hwnd) && !visible(cc_hwnd));
+
+        // "—" minimizes whichever form is shown to the taskbar; the tray icon restores it.
+        let mut post = PostActions::default();
+        post.apply_commands(&[UiCommand::MinimizeWindow]);
+        apply_post_actions(&hud.storage, post);
+        assert!(unsafe { IsIconic(pill_hwnd).as_bool() }, "bar minimized");
+        assert!(!hud.is_shown());
+        hud.toggle_or_raise_pill();
+        assert!(visible(pill_hwnd) && unsafe { !IsIconic(pill_hwnd).as_bool() });
+
+        hud.show_control_center();
+        let mut post = PostActions::default();
+        post.apply_commands(&[UiCommand::MinimizeWindow]);
+        apply_post_actions(&hud.storage, post);
+        assert!(
+            unsafe { IsIconic(cc_hwnd).as_bool() },
+            "expanded window minimized"
+        );
+        hud.toggle_or_raise_pill();
+        assert!(visible(cc_hwnd) && unsafe { !IsIconic(cc_hwnd).as_bool() });
+
+        // "✕" hides to the tray, not the taskbar.
+        let mut post = PostActions::default();
+        post.apply_commands(&[UiCommand::CloseWindow]);
+        apply_post_actions(&hud.storage, post);
+        assert!(!visible(cc_hwnd) && !visible(pill_hwnd));
+        hud.collapse_to_pill();
 
         // Explorer delivers tray callbacks as *sent* messages that never reach GetMessageW;
         // the Control Center wndproc must re-queue them so the runtime pump can route them.
@@ -2901,7 +2991,10 @@ mod tests {
             );
         }
         let scale = dpi_scale_for_hwnd(cc_hwnd);
-        assert!(mmi.ptMinTrackSize.x >= (760.0 * scale).round() as i32);
+        // Width is pinned to the bar's; only the height can be dragged.
+        let bar_w = (control_center_logical_width(hud.model()) * scale).round() as i32;
+        assert_eq!(mmi.ptMinTrackSize.x, bar_w);
+        assert_eq!(mmi.ptMaxTrackSize.x, bar_w);
         assert!(mmi.ptMinTrackSize.y >= (400.0 * scale).round() as i32);
 
         // Verify WM_NCHITTEST returns HTCAPTION in titlebar drag region and HTCLIENT on Close button.

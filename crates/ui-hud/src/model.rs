@@ -150,8 +150,6 @@ pub enum UiCommand {
     OpenSwitcher,
     CloseSwitcher,
     OpenControlCenter,
-    /// Hide the floating bar or the expanded window to the tray; the tray icon brings it back.
-    HidePill,
     /// Switch between the floating bar and the expanded window (the bar plus settings).
     ToggleExpanded,
     OpenConfigFile,
@@ -188,7 +186,7 @@ pub enum Target {
     PillTeams,
     PillPin,
     PillSettings,
-    /// Hides the floating bar to the tray icon.
+    /// "—": minimizes the bar or the expanded window to the taskbar.
     PillCollapse,
     PillResumeShield,
     PillRestoreMinimized,
@@ -1100,7 +1098,7 @@ impl UiModel {
 
             Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
             Target::PillSettings => vec![UiCommand::ToggleExpanded],
-            Target::PillCollapse => vec![UiCommand::HidePill],
+            Target::PillCollapse => vec![UiCommand::MinimizeWindow],
             Target::PillPin => self.toggle_pill_pinned(),
             Target::PillFreeze | Target::PresentFreeze => {
                 vec![UiCommand::Stage(StageEvent::ToggleFreeze)]
@@ -1467,8 +1465,7 @@ mod tests {
         assert_eq!(m.config.stage.smart_cursor_privacy, initial_shield);
         assert!(m.is_busy());
 
-        // While busy, WindowCloseRequested and other clicks are blocked, but hiding to the
-        // tray works.
+        // While busy, WindowCloseRequested and other clicks are blocked, but minimizing works.
         assert!(m.handle(UiEvent::WindowCloseRequested, &[]).is_empty());
         let cc_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
         let min_rect = cc_rects
@@ -1481,7 +1478,7 @@ mod tests {
         assert!(m.handle(UiEvent::MouseDown(mx, my), &cc_rects).is_empty());
         assert_eq!(
             m.handle(UiEvent::MouseUp(mx, my), &cc_rects),
-            vec![UiCommand::HidePill]
+            vec![UiCommand::MinimizeWindow]
         );
 
         // WorkerCompleted clears busy and requests ReloadRealState.
@@ -2040,7 +2037,7 @@ mod tests {
             vec![UiCommand::ToggleExpanded]
         );
 
-        // Clicking the collapse button hides the bar to the tray.
+        // Clicking "—" minimizes the bar to the taskbar.
         let collapse = pill_rects
             .iter()
             .find(|r| r.target == Target::PillCollapse)
@@ -2055,7 +2052,7 @@ mod tests {
                 UiEvent::MouseUp(collapse.x + 8.0, collapse.y + 8.0),
                 &pill_rects
             ),
-            vec![UiCommand::HidePill]
+            vec![UiCommand::MinimizeWindow]
         );
 
         // Clicking Pin toggles pill_pinned via SaveConfig without premature flip.

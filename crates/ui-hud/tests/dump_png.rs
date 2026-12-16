@@ -119,7 +119,9 @@ fn dump_png() {
 
     for (theme_name, theme) in themes {
         for (scale_name, scale) in scales {
-            let cc_w = (960.0 * scale).round() as u32;
+            // The expanded window is exactly as wide as the bar.
+            let cc_w = (ui_hud::layout::control_center_logical_width(&populated_model()) * scale)
+                .round() as u32;
             let cc_h = (640.0 * scale).round() as u32;
 
             // Control Center tabs.

@@ -606,11 +606,16 @@ impl ShareStageRuntime {
     fn execute_ui_commands(&mut self, cmds: Vec<UiCommand>) {
         for cmd in cmds {
             match cmd {
+                // "✕": to the tray, the app keeps running.
                 UiCommand::CloseWindow => {
-                    self.hud.hide_control_center();
+                    self.persist_pill_position_if_changed();
+                    self.hud.hide_to_tray();
+                }
+                // "—": to the taskbar (the window layer minimizes it).
+                UiCommand::MinimizeWindow => {
                     self.persist_pill_position_if_changed();
                 }
-                UiCommand::MinimizeWindow | UiCommand::MaximizeOrRestore => {}
+                UiCommand::MaximizeOrRestore => {}
                 UiCommand::OpenSwitcher => {
                     self.hud.open_switcher();
                     self.request_window_list_refresh();
@@ -652,10 +657,6 @@ impl ShareStageRuntime {
                 }
                 UiCommand::ToggleTeams => {
                     self.toggle_teams();
-                }
-                UiCommand::HidePill => {
-                    self.persist_pill_position_if_changed();
-                    self.hud.hide_to_tray();
                 }
                 UiCommand::ToggleExpanded => {
                     if self.hud.is_expanded() {

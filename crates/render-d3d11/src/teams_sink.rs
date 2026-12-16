@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -263,11 +263,12 @@ impl Drop for TeamsStageSink {
     }
 }
 
-/// Gives the title bar the dark Windows 11 Mica look instead of the plain white caption
-/// (the picture below it is unchanged). Older Windows ignores the attributes.
+/// Gives the title bar a dark, see-through Windows 11 Acrylic look (what is behind the window
+/// shows through, blurred) instead of the plain white caption; the picture below it is
+/// unchanged. Older Windows ignores the attributes.
 fn style_title_bar_mica(hwnd: HWND) {
     let dark: i32 = 1;
-    let backdrop = DWMSBT_MAINWINDOW;
+    let backdrop = DWMSBT_TRANSIENTWINDOW;
     // SAFETY: `hwnd` is a live window owned by this sink; the values match each attribute.
     unsafe {
         let _ = DwmSetWindowAttribute(
@@ -568,7 +569,7 @@ mod tests {
             720,
             notify_hwnd.0 as isize,
             CLOSE_REQ_MSG,
-            "ShareStage — Chọn cửa sổ này để share",
+            "ShareStage · Trình chiếu",
         )
         .expect("TeamsStageSink::create should succeed");
 
@@ -587,7 +588,7 @@ mod tests {
             let mut title_buf = [0u16; 128];
             let len = GetWindowTextW(hwnd, &mut title_buf);
             let title = String::from_utf16_lossy(&title_buf[..len as usize]);
-            assert_eq!(title, "ShareStage — Chọn cửa sổ này để share");
+            assert_eq!(title, "ShareStage · Trình chiếu");
 
             // Clicking Minimize sends WM_SYSCOMMAND(SC_MINIMIZE) -> must tuck_behind without minimizing
             let _ = SendMessageW(
@@ -734,7 +735,7 @@ mod tests {
     const TEST_TITLE: &str = "ShareStage test";
 
     #[test]
-    fn the_title_bar_is_dark_mica() {
+    fn the_title_bar_is_dark_acrylic() {
         use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWM_SYSTEMBACKDROP_TYPE};
         let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
         let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0, TEST_TITLE)
@@ -759,7 +760,7 @@ mod tests {
             )
             .is_ok()
             {
-                assert_eq!(backdrop, DWMSBT_MAINWINDOW);
+                assert_eq!(backdrop, DWMSBT_TRANSIENTWINDOW);
             }
         }
         assert_eq!(dark, 1);
@@ -779,8 +780,8 @@ mod tests {
             String::from_utf16_lossy(&buf[..len as usize])
         };
         assert_eq!(read(), "Tiêu đề Việt");
-        sink.set_title("ShareStage — Pick this window to share");
-        assert_eq!(read(), "ShareStage — Pick this window to share");
+        sink.set_title("ShareStage · Presenting");
+        assert_eq!(read(), "ShareStage · Presenting");
         drop(sink);
         crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
     }

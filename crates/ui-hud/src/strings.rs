@@ -166,7 +166,7 @@ macro_rules! define_strings {
 define_strings! {
     // Application & Chrome
     APP_NAME = "ShareStage" | "ShareStage" | "ShareStage" | "ShareStage" | "ShareStage";
-    TEAMS_STAGE_WINDOW_TITLE = "ShareStage — Chọn cửa sổ này để share" | "ShareStage — Pick this window to share" | "ShareStage — 选择此窗口进行共享" | "ShareStage — このウィンドウを選んで共有" | "ShareStage — 이 창을 선택해 공유";
+    TEAMS_STAGE_WINDOW_TITLE = "ShareStage · Trình chiếu" | "ShareStage · Presenting" | "ShareStage · 演示" | "ShareStage · プレゼン" | "ShareStage · 발표";
     NAV_PRESENT = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
     NAV_PRIVACY = "Riêng tư" | "Privacy" | "隐私" | "プライバシー" | "개인정보";
     NAV_HOTKEYS = "Phím tắt" | "Shortcuts" | "快捷键" | "ショートカット" | "단축키";

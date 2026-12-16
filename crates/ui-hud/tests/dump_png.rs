@@ -247,6 +247,18 @@ fn dump_png() {
                     &out,
                 );
             }
+            {
+                let mut m = populated_model();
+                m.toggle_pin(WindowId(102));
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("switcher_pinned-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
         }
     }
 }

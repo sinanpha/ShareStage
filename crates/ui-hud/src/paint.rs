@@ -2400,42 +2400,12 @@ pub fn paint_floating_pill(
         );
     }
     if let Some(pin_r) = find_rect(rects, Target::PillPin) {
-        let rad = RADIUS_CONTROL * cx.scale;
-        let pinned = model.config.general.pill_pinned;
-        fill_rounded_rect(pm, pin_r, rad, cx.pal.control);
-        if pinned {
-            fill_rounded_rect(
-                pm,
-                pin_r,
-                rad,
-                [cx.accent[0], cx.accent[1], cx.accent[2], 38],
-            );
-        }
-        if cx.is_pressed(Target::PillPin) {
-            fill_rounded_rect(pm, pin_r, rad, cx.pal.pressed);
-        } else if cx.is_hovered(Target::PillPin) {
-            fill_rounded_rect(pm, pin_r, rad, cx.pal.hover);
-        }
-        let stroke = if pinned {
-            [cx.accent[0], cx.accent[1], cx.accent[2], 140]
-        } else {
-            cx.pal.control_stroke
-        };
-        stroke_rounded_rect_inset(pm, pin_r, rad, stroke);
-        let (glyph, ink) = if pinned {
-            (GLYPH_PINNED, cx.accent)
-        } else if cx.is_pressed(Target::PillPin) {
-            (GLYPH_PIN, cx.pal.text)
-        } else {
-            (GLYPH_PIN, cx.pal.text2)
-        };
-        draw_glyph_centered(
+        draw_pin_toggle(
             pm,
-            cx.fs(13.0),
-            glyph,
-            pin_r.x + pin_r.width * 0.5,
-            pin_r.y + pin_r.height * 0.5,
-            ink,
+            &cx,
+            pin_r,
+            model.config.general.pill_pinned,
+            Target::PillPin,
         );
     }
     if let Some(set_r) = find_rect(rects, Target::PillSettings) {
@@ -2560,6 +2530,52 @@ pub fn paint_quick_switcher(
     draw_focus_ring(pm, &cx, rects);
 }
 
+/// Draws a square pin/unpin toggle (shared by the Floating Pill and the Quick Switcher rows).
+fn draw_pin_toggle(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    rect: RectF,
+    pinned: bool,
+    target: Target,
+) {
+    let rad = RADIUS_CONTROL * cx.scale;
+    fill_rounded_rect(pm, rect, rad, cx.pal.control);
+    if pinned {
+        fill_rounded_rect(
+            pm,
+            rect,
+            rad,
+            [cx.accent[0], cx.accent[1], cx.accent[2], 38],
+        );
+    }
+    if cx.is_pressed(target) {
+        fill_rounded_rect(pm, rect, rad, cx.pal.pressed);
+    } else if cx.is_hovered(target) {
+        fill_rounded_rect(pm, rect, rad, cx.pal.hover);
+    }
+    let stroke = if pinned {
+        [cx.accent[0], cx.accent[1], cx.accent[2], 140]
+    } else {
+        cx.pal.control_stroke
+    };
+    stroke_rounded_rect_inset(pm, rect, rad, stroke);
+    let (glyph, ink) = if pinned {
+        (GLYPH_PINNED, cx.accent)
+    } else if cx.is_pressed(target) {
+        (GLYPH_PIN, cx.pal.text)
+    } else {
+        (GLYPH_PIN, cx.pal.text2)
+    };
+    draw_glyph_centered(
+        pm,
+        cx.fs(13.0),
+        glyph,
+        rect.x + rect.width * 0.5,
+        rect.y + rect.height * 0.5,
+        ink,
+    );
+}
+
 fn paint_quick_switcher_inner(
     pm: &mut PixmapMut<'_>,
     model: &UiModel,
@@ -2680,6 +2696,16 @@ fn paint_quick_switcher_inner(
                 );
             }
 
+            if let Some(pin_r) = find_rect(rects, Target::SwitcherTogglePin(i)) {
+                draw_pin_toggle(
+                    pm,
+                    &cx,
+                    pin_r,
+                    model.is_pinned(entry.info.id),
+                    Target::SwitcherTogglePin(i),
+                );
+            }
+
             if let Some(split_r) = find_rect(rects, Target::SwitcherSplitSafe(i)) {
                 draw_button(
                     pm,
@@ -2688,6 +2714,27 @@ fn paint_quick_switcher_inner(
                     strings::SWITCHER_ADD_SECOND,
                     ButtonKind::Secondary,
                     Target::SwitcherSplitSafe(i),
+                );
+            }
+        }
+
+        let pinned_visible = model.visible_pinned_count();
+        if pinned_visible > 0 && pinned_visible < safe.len().min(9) {
+            if let (Some(above), Some(below)) = (
+                find_rect(rects, Target::SwitcherSelectSafe(pinned_visible - 1)),
+                find_rect(rects, Target::SwitcherSelectSafe(pinned_visible)),
+            ) {
+                let top = above.y + above.height;
+                let mid = ((top + below.y) * 0.5).floor();
+                fill_rect(
+                    pm,
+                    RectF {
+                        x: cx.px(pad),
+                        y: mid,
+                        width: (pm_w - cx.px(pad * 2.0)).max(0.0),
+                        height: 1.0,
+                    },
+                    cx.pal.divider,
                 );
             }
         }

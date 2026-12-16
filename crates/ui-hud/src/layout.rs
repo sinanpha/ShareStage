@@ -807,7 +807,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         0
     };
 
-    let mut rects = Vec::with_capacity(2 + safe_count * 2 + blocked_visible);
+    let mut rects = Vec::with_capacity(2 + safe_count * 3 + blocked_visible);
     let mut y = 12.0;
 
     // Top search box.
@@ -823,11 +823,19 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     } else {
         let split_w = 48.0;
         let split_x = logical_w - pad - split_w;
-        let main_w = split_x - pad - 8.0;
+        let pin_w = BUTTON_HEIGHT;
+        let pin_x = split_x - 8.0 - pin_w;
+        let main_w = pin_x - pad - 8.0;
+        let pinned_visible = model.visible_pinned_count();
         for i in 0..safe_count {
             rects.push(LayoutRect {
                 target: Target::SwitcherSelectSafe(i),
                 rect: snap_rect(pad, y, main_w, 40.0, scale),
+                focusable: true,
+            });
+            rects.push(LayoutRect {
+                target: Target::SwitcherTogglePin(i),
+                rect: snap_rect(pin_x, y + 4.0, pin_w, BUTTON_HEIGHT, scale),
                 focusable: true,
             });
             rects.push(LayoutRect {
@@ -836,6 +844,10 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
                 focusable: true,
             });
             y += 44.0;
+            // Divider band between the pinned group and the rest.
+            if pinned_visible > 0 && pinned_visible < safe_count && i + 1 == pinned_visible {
+                y += 9.0;
+            }
         }
     }
 
@@ -1097,5 +1109,69 @@ mod tests {
         assert_eq!(hit_test(&rects, close_r.x, 4.0), Some(Target::Close));
         assert_eq!(hit_test(&rects, -1.0, -1.0), None);
         assert_eq!(hit_test(&rects, 960.0 * 1.25, 4.0), None);
+    }
+
+    fn rect_of(rects: &[LayoutRect], target: Target) -> RectF {
+        rects
+            .iter()
+            .find(|r| r.target == target)
+            .unwrap_or_else(|| panic!("missing rect for {target:?}"))
+            .rect
+    }
+
+    #[test]
+    fn switcher_pin_button_sits_left_of_split_without_overlap_at_all_dpis() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let m = UiModel::new_for_test();
+            let (_, _, rects) = compute_switcher_layout(&m, scale);
+            let row = rect_of(&rects, Target::SwitcherSelectSafe(0));
+            let pin = rect_of(&rects, Target::SwitcherTogglePin(0));
+            let split = rect_of(&rects, Target::SwitcherSplitSafe(0));
+            assert!(row.x + row.width <= pin.x);
+            assert!(pin.x + pin.width <= split.x);
+            assert!((pin.width - pin.height).abs() < 1.0);
+            let order: Vec<Target> = rects
+                .iter()
+                .filter(|r| r.focusable)
+                .map(|r| r.target)
+                .collect();
+            let si = order
+                .iter()
+                .position(|t| *t == Target::SwitcherSelectSafe(0))
+                .unwrap();
+            assert_eq!(order[si + 1], Target::SwitcherTogglePin(0));
+            assert_eq!(order[si + 2], Target::SwitcherSplitSafe(0));
+        }
+    }
+
+    #[test]
+    fn switcher_divider_only_between_pinned_and_unpinned() {
+        for scale in [1.0f32, 2.0] {
+            let gap = |m: &UiModel| {
+                let (_, h, rects) = compute_switcher_layout(m, scale);
+                let r0 = rect_of(&rects, Target::SwitcherSelectSafe(0));
+                let r1 = rect_of(&rects, Target::SwitcherSelectSafe(1));
+                (r1.y - (r0.y + r0.height), h)
+            };
+            let close = |a: f32, b: f32| (a - b).abs() < 1.5;
+
+            let none = UiModel::new_for_test();
+            let (g_none, h_none) = gap(&none);
+            assert!(close(g_none, 4.0 * scale), "no pins gap {g_none}");
+
+            let mut mixed = UiModel::new_for_test();
+            mixed.toggle_pin(WindowId(102));
+            assert_eq!(mixed.visible_pinned_count(), 1);
+            let (g_mixed, h_mixed) = gap(&mixed);
+            assert!(close(g_mixed, 13.0 * scale), "mixed gap {g_mixed}");
+            assert!(close(h_mixed - h_none, 9.0 * scale));
+
+            let mut all = UiModel::new_for_test();
+            all.toggle_pin(WindowId(101));
+            all.toggle_pin(WindowId(102));
+            let (g_all, h_all) = gap(&all);
+            assert!(close(g_all, 4.0 * scale), "all pinned gap {g_all}");
+            assert!(close(h_all, h_none));
+        }
     }
 }

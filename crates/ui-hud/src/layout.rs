@@ -825,7 +825,8 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         let split_x = logical_w - pad - split_w;
         let pin_w = BUTTON_HEIGHT;
         let pin_x = split_x - 8.0 - pin_w;
-        let hide_w = BUTTON_MIN_WIDTH;
+        // Same width as "+2": the short label needs no more, and the row keeps its room.
+        let hide_w = split_w;
         let hide_x = pin_x - 8.0 - hide_w;
         let row_w = hide_x - pad - 8.0;
         let divider_after = model.pinned_divider_after();

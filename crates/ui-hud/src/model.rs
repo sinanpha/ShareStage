@@ -1124,7 +1124,12 @@ impl UiModel {
                     .chain(self.monitors.iter().filter(|m| !m.is_primary).map(|m| {
                         (
                             m.device_name.clone(),
-                            format!("{} ({} × {})", m.device_name, m.width, m.height),
+                            format!(
+                                "{} ({} × {})",
+                                monitor_name(&m.device_name),
+                                m.width,
+                                m.height
+                            ),
                         )
                     }))
                     .collect()
@@ -1173,7 +1178,13 @@ impl UiModel {
             .into_iter()
             .find(|(v, _)| *v == current)
             .map(|(_, label)| label)
-            .unwrap_or(current)
+            .unwrap_or_else(|| {
+                // A saved HDMI display that is unplugged now (the first second display
+                // is used meanwhile).
+                strings::DISPLAY_MONITOR_MISSING_TEMPLATE
+                    .get()
+                    .replace("{name}", &monitor_name(&current))
+            })
     }
 
     /// Applies option `index` of `target`'s pick list (as listed by [`Self::choices_for`]).
@@ -1217,8 +1228,10 @@ impl UiModel {
 
     /// The bar opacity to show now: the dragged value while the slider is held.
     pub fn pill_opacity(&self) -> u8 {
+        // A hand-edited config may hold anything 0–255: show and use the slider's range.
         self.pill_opacity_drag
             .unwrap_or(self.config.general.pill_opacity)
+            .clamp(PILL_OPACITY_MIN, 100)
     }
 
     /// Saves bar opacity `percent` (clamped to the slider's range) if it changed.
@@ -1573,6 +1586,21 @@ fn format_recorded_chord(vk: u16, shift: bool, ctrl: bool) -> Option<String> {
     Some(parts.join("+"))
 }
 
+/// A display's name for people: `\\.\DISPLAY2` → "Màn hình 2"; other names as they are.
+fn monitor_name(device: &str) -> String {
+    let digits: String = device
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if device.to_ascii_uppercase().contains("DISPLAY") && !digits.is_empty() {
+        strings::DISPLAY_MONITOR_TEMPLATE
+            .get()
+            .replace("{n}", &digits)
+    } else {
+        device.to_string()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2337,6 +2365,35 @@ mod tests {
             (settings.x, settings.width, settings.height)
         );
         assert!(lang.y + lang.height < settings.y);
+    }
+
+    #[test]
+    fn hand_edited_odd_values_show_as_something_sensible() {
+        let mut m = UiModel::new_for_test();
+        m.config.general.pill_opacity = 0;
+        assert_eq!(m.pill_opacity(), PILL_OPACITY_MIN);
+        m.config.general.pill_opacity = 250;
+        assert_eq!(m.pill_opacity(), 100);
+        m.config.stage.curtain_style = "rainbow".into();
+        assert_eq!(
+            m.current_choice(Target::DisplayChooseCurtainStyle),
+            "midnight"
+        );
+        m.config.general.teams_stage_resolution = "999x1".into();
+        assert_eq!(m.current_choice(Target::DisplayChooseTeamsRes), "native");
+        m.config.general.language = "klingon".into();
+        assert_eq!(m.current_choice(Target::SettingsLanguage), "auto");
+        m.config.general.preferred_hdmi_device = r"\\.\DISPLAY9".into();
+        // An unplugged display says so, with a readable name.
+        let label = m.current_choice_label(Target::DisplayChooseMonitor);
+        let nine = strings::DISPLAY_MONITOR_TEMPLATE.get().replace("{n}", "9");
+        assert_eq!(
+            label,
+            strings::DISPLAY_MONITOR_MISSING_TEMPLATE
+                .get()
+                .replace("{name}", &nine)
+        );
+        assert_eq!(monitor_name("WeirdName"), "WeirdName");
     }
 
     #[test]

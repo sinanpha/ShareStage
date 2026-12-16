@@ -597,12 +597,38 @@ pub fn text_width(face: FontFace, size: f32, text: &str) -> f32 {
 }
 
 /// Truncates `text` with `"…"` via binary search so it fits within `max_w` pixels.
+static TRUNCATION_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TRUNCATED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Test aid: starts recording every text that [`fit_text`] had to cut with "…".
+#[doc(hidden)]
+pub fn record_truncations() {
+    TRUNCATION_LOG.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Test aid: the texts cut since the last call, each once.
+#[doc(hidden)]
+pub fn take_truncations() -> Vec<String> {
+    let mut v = TRUNCATED
+        .lock()
+        .map(|mut l| std::mem::take(&mut *l))
+        .unwrap_or_default();
+    v.sort();
+    v.dedup();
+    v
+}
+
 pub fn fit_text(face: FontFace, size: f32, text: &str, max_w: f32) -> String {
     if !max_w.is_finite() || max_w <= 0.0 || text.is_empty() {
         return String::new();
     }
     if text_width(face, size, text) <= max_w {
         return text.to_string();
+    }
+    if TRUNCATION_LOG.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(mut log) = TRUNCATED.lock() {
+            log.push(text.to_string());
+        }
     }
 
     // Collect valid cluster end byte indices so combining marks (NFD Vietnamese) are never split.

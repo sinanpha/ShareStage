@@ -97,6 +97,13 @@ const TRAY_RETRY_EVERY: Duration = Duration::from_secs(2);
 
 /// Whether a missing tray icon should be (re)tried now: at once if never tried, then every
 /// [`TRAY_RETRY_EVERY`].
+/// The 30 Hz tick (frame pickup backup, pointer hiding over private windows) matters only
+/// while a picture is shown somewhere: on HDMI, in the Meet window or in the preview. Live
+/// with no output yet ticks at the idle rate; the title watchdog keeps its own 250 ms poll.
+fn live_needs_fast_ticks(live: bool, has_output: bool, preview_visible: bool) -> bool {
+    preview_visible || (live && has_output)
+}
+
 fn tray_retry_due(last_attempt: Option<Instant>, now: Instant) -> bool {
     last_attempt.is_none_or(|at| now.saturating_duration_since(at) >= TRAY_RETRY_EVERY)
 }
@@ -343,6 +350,9 @@ pub struct ShareStageRuntime {
     log_dir: PathBuf,
     config: AppConfig,
     last_disk_config: AppConfig,
+    /// The config file on disk could not be read and a copy of it was kept; cleared once
+    /// it reads again, so a later breakage is kept too.
+    kept_unreadable_config: bool,
     hdmi_topmost: bool,
     monitors: Vec<MonitorInfo>,
     stage: StageMachine,
@@ -386,7 +396,9 @@ impl ShareStageRuntime {
         let (mut config, config_warn) = load_config_or_default(&config_path);
         let last_disk_config = config.clone();
         if let Some(ref warn) = config_warn {
-            tracing::warn!(reason = %warn, "config_load_fallback_to_defaults");
+            // The next save writes defaults over the file: keep what the user had.
+            let kept = core_domain::preserve_unreadable_config(&config_path);
+            tracing::warn!(reason = %warn, kept = ?kept, "config_load_fallback_to_defaults");
         }
 
         let real_autostart = is_autostart_enabled();
@@ -450,6 +462,7 @@ impl ShareStageRuntime {
             log_dir,
             config,
             last_disk_config,
+            kept_unreadable_config: config_warn.is_some(),
             hdmi_topmost: true,
             monitors,
             stage: StageMachine::new(),
@@ -2181,6 +2194,19 @@ impl ShareStageRuntime {
 
         if !self.hud.model().is_busy() {
             let (disk_cfg, warn) = load_config_or_default(&self.config_path);
+            if let Some(reason) = &warn {
+                // Edited into an unreadable state while running: keep it before a save
+                // writes the in-memory settings over it.
+                if !self.kept_unreadable_config {
+                    self.kept_unreadable_config = true;
+                    let kept = core_domain::preserve_unreadable_config(&self.config_path);
+                    tracing::warn!(reason = %reason, kept = ?kept, "config_unreadable_kept_copy");
+                    self.hud.model_mut().status_banner =
+                        Some(strings::NOTICE_CONFIG_INVALID.get().to_string());
+                }
+            } else {
+                self.kept_unreadable_config = false;
+            }
             if warn.is_none() && disk_cfg != self.last_disk_config {
                 self.last_disk_config = disk_cfg.clone();
                 self.apply_config_update(disk_cfg, false);
@@ -2412,7 +2438,13 @@ impl ShareStageRuntime {
     fn sync_timer_interval(&mut self) {
         let interval = if self.recovery.is_some() {
             TIMER_RECOVERY_MS
-        } else if matches!(self.stage.state(), StageState::Live(_)) || self.hud.is_pip_visible() {
+        } else if live_needs_fast_ticks(
+            matches!(self.stage.state(), StageState::Live(_)),
+            self.gpu
+                .as_ref()
+                .is_some_and(|g| g.hdmi_sink.is_some() || g.teams_sink.is_some()),
+            self.hud.is_pip_visible(),
+        ) {
             TIMER_LIVE_MS
         } else {
             TIMER_IDLE_MS
@@ -3059,6 +3091,14 @@ fn to_wide_nul(s: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tray_retry_tests {
     use super::*;
+
+    #[test]
+    fn live_ticks_fast_only_while_a_picture_is_shown() {
+        assert!(live_needs_fast_ticks(true, true, false));
+        assert!(live_needs_fast_ticks(false, false, true));
+        assert!(!live_needs_fast_ticks(true, false, false));
+        assert!(!live_needs_fast_ticks(false, true, false));
+    }
 
     #[test]
     fn a_missing_tray_icon_is_retried_at_once_then_every_two_seconds() {

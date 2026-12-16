@@ -2311,3 +2311,220 @@ mod tests {
         assert!(matches!(m2.state(), StageState::AutoShielded { .. }));
     }
 }
+
+/// Random event sequences against the privacy guarantees the runtime relies on.
+#[cfg(test)]
+mod scenario_fuzz {
+    use super::*;
+    use crate::config::{NamedRegexRule, PrivacyConfig};
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn pick(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    const PROCS: [&str; 5] = ["chrome.exe", "excel.exe", "zalo.exe", "winword.exe", ""];
+    const TITLES: [&str; 6] = [
+        "Report.xlsx",
+        "Inbox - Gmail",
+        "Slides",
+        "Mã OTP 123456",
+        "",
+        "Q4 plan",
+    ];
+
+    #[derive(Clone)]
+    struct Win {
+        process: &'static str,
+        title: String,
+        alive: bool,
+    }
+
+    fn engine() -> PrivacyRuleEngine {
+        let cfg = PrivacyConfig {
+            blocked_title_regexes: vec![
+                NamedRegexRule {
+                    label: "Gmail".into(),
+                    pattern: "Gmail".into(),
+                },
+                NamedRegexRule {
+                    label: "OTP".into(),
+                    pattern: "OTP".into(),
+                },
+            ],
+            ..PrivacyConfig::default()
+        };
+        PrivacyRuleEngine::from_config(&cfg).0
+    }
+
+    fn slot_ix(s: SlotId) -> usize {
+        match s {
+            SlotId::A => 0,
+            SlotId::B => 1,
+        }
+    }
+
+    fn live_slot(state: &StageState, s: SlotId) -> Option<&SlotState> {
+        match state {
+            StageState::Live(LiveLayout::Single(a)) if s == SlotId::A => Some(a),
+            StageState::Live(LiveLayout::Split { a, b, .. }) => {
+                Some(if s == SlotId::A { a } else { b })
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn frames_only_flow_for_live_safe_open_windows_under_random_events() {
+        let engine = engine();
+        let mut total_restarts = 0usize;
+        let mut black = 0usize;
+        let mut black_example: Option<String> = None;
+        for seed in 1..=3000u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let mut world: Vec<Win> = (0..6)
+                .map(|_| Win {
+                    process: PROCS[rng.pick(PROCS.len())],
+                    title: TITLES[rng.pick(TITLES.len())].to_string(),
+                    alive: true,
+                })
+                .collect();
+            let mut m = StageMachine::new();
+            let mut capturing: [Option<WindowId>; 2] = [None, None];
+            let mut gate = [false, false];
+            let mut log: Vec<String> = Vec::new();
+            let mut restarts = 0usize;
+
+            for step in 0..120 {
+                let h = rng.pick(world.len());
+                let id = WindowId(h as u64 + 1);
+                let w = world[h].clone();
+                let ev = match rng.pick(14) {
+                    0 | 1 if w.alive => StageEvent::SelectPrimary {
+                        hwnd: id,
+                        process_name: w.process.into(),
+                        title: w.title.clone(),
+                    },
+                    2 if w.alive => StageEvent::SelectSecondary {
+                        hwnd: id,
+                        process_name: w.process.into(),
+                        title: w.title.clone(),
+                    },
+                    3 => StageEvent::RemoveSecondary,
+                    4 => StageEvent::ToggleFreeze,
+                    5 => StageEvent::ToggleCurtain,
+                    6 => StageEvent::WindowMinimized(id),
+                    7 => StageEvent::WindowRestored(id),
+                    8 => {
+                        world[h].alive = false;
+                        StageEvent::WindowClosed(id)
+                    }
+                    9 | 10 if w.alive => {
+                        let t = TITLES[rng.pick(TITLES.len())].to_string();
+                        world[h].title = t.clone();
+                        StageEvent::TitleChanged {
+                            hwnd: id,
+                            new_title: t,
+                        }
+                    }
+                    11 => StageEvent::RequestResume {
+                        allow_temporary_grant: rng.pick(2) == 0,
+                    },
+                    12 => StageEvent::HideWindow(id),
+                    _ => StageEvent::SetSplitRatio(SplitRatio::Left60),
+                };
+                log.push(format!("{step}: {ev:?}"));
+                for eff in m.handle(ev, &engine) {
+                    match eff {
+                        StageEffect::StartCapture { slot, hwnd } => {
+                            // start_slot stops the old session first, closing the gate.
+                            restarts += usize::from(capturing[slot_ix(slot)].is_some());
+                            capturing[slot_ix(slot)] = Some(hwnd);
+                            gate[slot_ix(slot)] = false;
+                        }
+                        StageEffect::StopCapture { slot } => {
+                            capturing[slot_ix(slot)] = None;
+                            gate[slot_ix(slot)] = false;
+                        }
+                        StageEffect::SetGate { slot, accepting } => gate[slot_ix(slot)] = accepting,
+                        _ => {}
+                    }
+                }
+                for slot in [SlotId::A, SlotId::B] {
+                    let i = slot_ix(slot);
+                    if let Some(c) = capturing[i] {
+                        assert!(
+                            world[(c.0 - 1) as usize].alive,
+                            "still capturing a closed window: seed {seed}, slot {slot:?}\n{}",
+                            log.join("\n")
+                        );
+                    }
+                    if !gate[i] {
+                        // Liveness: a live, safe, open window must not show a black slot.
+                        if let Some(ls) = live_slot(m.state(), slot) {
+                            let win = &world[(ls.hwnd.0 - 1) as usize];
+                            let safe =
+                                engine.evaluate(win.process, &win.title, m.grants(), ls.hwnd)
+                                    == PrivacyDecision::Allowed;
+                            if ls.feed == SlotFeed::Live && safe && win.alive {
+                                black += 1;
+                                if black_example.is_none() {
+                                    black_example = Some(format!(
+                                        "seed {seed} slot {slot:?} state {:?}\n{}",
+                                        m.state(),
+                                        log.join("\n")
+                                    ));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let ctx = || {
+                        format!(
+                            "seed {seed}, slot {slot:?}, state {:?}\n{}",
+                            m.state(),
+                            log.join("\n")
+                        )
+                    };
+                    let cap = capturing[i]
+                        .unwrap_or_else(|| panic!("gate open with no capture: {}", ctx()));
+                    let ls = live_slot(m.state(), slot)
+                        .unwrap_or_else(|| panic!("gate open but slot not live: {}", ctx()));
+                    assert_eq!(ls.hwnd, cap, "gate open on another window: {}", ctx());
+                    assert_eq!(
+                        ls.feed,
+                        SlotFeed::Live,
+                        "gate open on a frozen feed: {}",
+                        ctx()
+                    );
+                    let win = &world[(cap.0 - 1) as usize];
+                    assert!(win.alive, "gate open on a closed window: {}", ctx());
+                    let d = engine.evaluate(win.process, &win.title, m.grants(), cap);
+                    assert_eq!(
+                        d,
+                        PrivacyDecision::Allowed,
+                        "gate open on a blocked window: {}",
+                        ctx()
+                    );
+                }
+            }
+            total_restarts += restarts;
+        }
+        println!("FUZZ capture restarted without a stop first: {total_restarts} times");
+        if let Some(ex) = &black_example {
+            println!("FUZZ example black slot:\n{ex}");
+        }
+        assert_eq!(
+            black, 0,
+            "steps where a live safe window had its gate closed"
+        );
+    }
+}

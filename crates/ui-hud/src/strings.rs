@@ -184,7 +184,9 @@ define_strings! {
     DONE = "Xong" | "Done" | "完成" | "完了" | "완료";
     ADD = "Thêm" | "Add" | "添加" | "追加" | "추가";
     REMOVE = "Xóa" | "Remove" | "删除" | "削除" | "삭제";
-    DISPLAY_HDMI_TARGET_DESC = "Màn hình nhận hình khi bật HDMI" | "The display that shows the picture when HDMI is on" | "开启 HDMI 时显示画面的屏幕" | "HDMI をオンにしたときに映すディスプレイ" | "HDMI를 켰을 때 화면을 보여 줄 디스플레이";
+    DISPLAY_MONITOR_TEMPLATE = "Màn hình {n}" | "Display {n}" | "显示器 {n}" | "ディスプレイ {n}" | "디스플레이 {n}";
+    DISPLAY_MONITOR_MISSING_TEMPLATE = "{name} (chưa cắm)" | "{name} (not connected)" | "{name}（未连接）" | "{name} (未接続)" | "{name}(연결 안 됨)";
+    DISPLAY_HDMI_TARGET_DESC = "Màn hình nhận hình khi bật HDMI" | "Where the HDMI picture goes" | "开启 HDMI 时显示画面的屏幕" | "HDMI の映像を映す画面" | "HDMI 화면을 보낼 디스플레이";
     DISPLAY_TEAMS_RES_DESC = "Cỡ hình gửi vào Meet" | "Picture size sent to Meet" | "发送到 Meet 的画面尺寸" | "Meet に送る画面サイズ" | "Meet로 보내는 화면 크기";
     DISPLAY_CURTAIN_STYLE_DESC = "Hiện ra khi bấm Che" | "Shown when you press Curtain" | "按下“遮挡”时显示" | "「隠す」を押したときに表示" | "가리기를 누르면 표시";
     RESTORE_DEFAULTS = "Khôi phục mặc định" | "Restore defaults" | "恢复默认" | "既定に戻す" | "기본값 복원";
@@ -208,7 +210,7 @@ define_strings! {
     ACTION_CURTAIN_OFF = "Mở màn che" | "Remove cover" | "取消遮挡" | "隠すのをやめる" | "가림 해제";
     ACTION_RESUME_SHIELD = "Tiếp tục" | "Resume" | "继续" | "再開" | "재개";
     ACTION_RESTORE_WINDOW = "Mở lại" | "Reopen" | "重新打开" | "再表示" | "다시 열기";
-    LAYOUT_SINGLE = "1 cửa sổ" | "1 window" | "1 个窗口" | "1 画面" | "창 1개";
+    LAYOUT_SINGLE = "1 cửa sổ" | "Single" | "1 个窗口" | "1 画面" | "창 1개";
     LAYOUT_SPLIT = "Chia đôi" | "Split" | "分屏" | "分割" | "분할";
     LAYOUT_SPLIT_50_50 = "50 / 50" | "50 / 50" | "50 / 50" | "50 / 50" | "50 / 50";
     LAYOUT_SPLIT_60_40 = "60 / 40" | "60 / 40" | "60 / 40" | "60 / 40" | "60 / 40";
@@ -217,18 +219,18 @@ define_strings! {
     HDMI_CARD_DESC_CONNECTED = "Đang phát lên màn hình mở rộng" | "Presenting on the extended display" | "正在扩展屏幕上演示" | "拡張ディスプレイに表示中" | "확장 디스플레이에 발표 중";
     HDMI_CARD_DESC_DISCONNECTED = "Chưa phát hiện màn hình phụ" | "No second display detected" | "未检测到第二块屏幕" | "2 台目のディスプレイが見つかりません" | "보조 디스플레이가 감지되지 않음";
     TEAMS_CARD_TITLE = "Cửa sổ Meet" | "Meet window" | "Meet 窗口" | "Meet ウィンドウ" | "Meet 창";
-    TEAMS_CARD_DESC_ON = "Đang mở cửa sổ chia sẻ cho Google Meet (dùng được cả với Teams)" | "Sharing window open for Google Meet (works with Teams too)" | "Google Meet 共享窗口已打开（也适用于 Teams）" | "Google Meet 用の共有ウィンドウを表示中 (Teams でも使えます)" | "Google Meet용 공유 창이 열려 있음(Teams에서도 사용 가능)";
+    TEAMS_CARD_DESC_ON = "Sẵn sàng share trong Meet" | "Ready to share in Meet" | "可在 Meet 中共享" | "Meet で共有できます" | "Meet에서 공유 가능";
     TEAMS_CARD_DESC_OFF = "Bật để tạo cửa sổ chia sẻ riêng cho họp trực tuyến" | "Turn on to create a dedicated window to share in online meetings" | "开启后为在线会议创建专用共享窗口" | "オンにするとオンライン会議用の共有ウィンドウを作成します" | "켜면 온라인 회의용 공유 창을 만듭니다";
     TEAMS_TUCK_BUTTON = "Ẩn xuống nền" | "Send to back" | "移到后面" | "背面へ" | "뒤로 보내기";
 
     // Control Center Tab 2: Riêng tư (Privacy)
     PRIVACY_TITLE = "Riêng tư" | "Privacy" | "隐私" | "プライバシー" | "개인정보";
     PRIVACY_SMART_CURSOR_TITLE = "Ẩn con trỏ trên cửa sổ riêng tư" | "Hide the pointer over private windows" | "在私密窗口上隐藏指针" | "非公開ウィンドウ上でポインターを隠す" | "비공개 창 위에서 포인터 숨기기";
-    PRIVACY_SMART_CURSOR_DESC = "Khán giả không thấy chuột khi bạn thao tác ứng dụng đè lên" | "Your audience does not see the mouse while you use an app on top" | "你在上层操作应用时，观众看不到鼠标" | "上に重ねたアプリを操作中、視聴者にマウスは見えません" | "위에 띄운 앱을 조작할 때 시청자에게 마우스가 보이지 않습니다";
+    PRIVACY_SMART_CURSOR_DESC = "Khán giả không thấy chuột trên ứng dụng riêng tư" | "Viewers don't see the mouse over private apps" | "在私密应用上方时观众看不到鼠标" | "非公開アプリ上のマウスは視聴者に見えません" | "비공개 앱 위의 마우스는 시청자에게 보이지 않음";
     PRIVACY_SHOW_CURSOR_TITLE = "Hiện con trỏ khi trình chiếu" | "Show the pointer while presenting" | "演示时显示指针" | "発表中にポインターを表示" | "발표 중 포인터 표시";
     PRIVACY_SHOW_CURSOR_DESC = "Hiển thị mũi tên chuột trên cửa sổ đang chia sẻ" | "Show the mouse arrow on the shared window" | "在共享窗口上显示鼠标箭头" | "共有中のウィンドウにマウス矢印を表示" | "공유 중인 창에 마우스 화살표 표시";
     PRIVACY_HIDE_HUD_TITLE = "Ẩn giao diện điều khiển khỏi chụp và chia sẻ" | "Hide the controls from captures and sharing" | "在截图和共享中隐藏控制界面" | "操作画面をキャプチャと共有から隠す" | "캡처와 공유에서 컨트롤 숨기기";
-    PRIVACY_HIDE_HUD_DESC = "Tắt tạm mục này khi bạn muốn chụp ảnh giao diện ShareStage" | "Turn this off for a moment to take screenshots of ShareStage" | "需要截取 ShareStage 界面时可暂时关闭" | "ShareStage の画面を撮影したいときは一時的にオフにします" | "ShareStage 화면을 캡처하려면 잠시 끄세요";
+    PRIVACY_HIDE_HUD_DESC = "Tắt tạm khi cần chụp ảnh ShareStage" | "Turn off briefly to screenshot ShareStage" | "需要截图 ShareStage 时可暂时关闭" | "ShareStage を撮影したいときは一時的にオフ" | "ShareStage를 캡처할 때 잠시 끄기";
     PRIVACY_BLOCKLIST_TITLE = "Ứng dụng bị khóa mặc định" | "Apps blocked by default" | "默认屏蔽的应用" | "既定でブロックするアプリ" | "기본으로 차단된 앱";
     PRIVACY_BLOCKLIST_DESC_TEMPLATE = "{apps} ứng dụng đang được chặn" | "{apps} apps are blocked" | "已屏蔽 {apps} 个应用" | "{apps} 個のアプリをブロック中" | "앱 {apps}개 차단 중";
     PRIVACY_MANAGE_BUTTON = "Quản lý" | "Manage" | "管理" | "管理" | "관리";
@@ -259,7 +261,7 @@ define_strings! {
     DISPLAY_TEAMS_RES_1080P = "1920 × 1080" | "1920 × 1080" | "1920 × 1080" | "1920 × 1080" | "1920 × 1080";
     DISPLAY_TEAMS_RES_720P = "1280 × 720 (nhẹ mạng)" | "1280 × 720 (light)" | "1280 × 720（省流量）" | "1280 × 720 (軽量)" | "1280 × 720 (가벼움)";
     DISPLAY_HDMI_TOPMOST_TITLE = "Luôn nổi trên thanh tác vụ màn phụ" | "Stay above the taskbar on the second display" | "在副屏任务栏上方显示" | "サブディスプレイのタスクバーより前面に表示" | "보조 디스플레이 작업 표시줄 위에 표시";
-    DISPLAY_HDMI_TOPMOST_DESC = "Giữ màn chiếu HDMI không bị thanh tác vụ che khuất" | "Keep the HDMI presentation from being covered by the taskbar" | "防止 HDMI 演示被任务栏遮挡" | "HDMI の表示がタスクバーに隠れないようにします" | "HDMI 발표 화면이 작업 표시줄에 가려지지 않게 합니다";
+    DISPLAY_HDMI_TOPMOST_DESC = "Giữ màn chiếu HDMI không bị thanh tác vụ che khuất" | "The taskbar never covers the projector" | "任务栏不会遮挡投影画面" | "HDMI の表示がタスクバーに隠れないようにします" | "작업 표시줄이 발표 화면을 가리지 않음";
     DISPLAY_CURTAIN_STYLE_TITLE = "Kiểu màn che riêng tư" | "Privacy curtain style" | "隐私幕布样式" | "プライバシーカーテンのスタイル" | "가림 화면 스타일";
     DISPLAY_PILL_OPACITY_TITLE = "Độ đậm của thanh nổi" | "Floating bar opacity" | "浮动栏不透明度" | "フローティングバーの不透明度" | "플로팅 바 불투명도";
     DISPLAY_PILL_OPACITY_DESC = "Kéo để chỉnh độ trong" | "Drag to adjust" | "拖动调整透明度" | "ドラッグで透明度を調整" | "끌어서 투명도 조절";
@@ -274,8 +276,8 @@ define_strings! {
     SETTINGS_TITLE = "Cài đặt" | "Settings" | "设置" | "設定" | "설정";
     SETTINGS_AUTOSTART_TITLE = "Khởi động cùng Windows" | "Start with Windows" | "随 Windows 启动" | "Windows と同時に起動" | "Windows 시작 시 실행";
     SETTINGS_AUTOSTART_DESC = "Tự mở ShareStage ở khay hệ thống khi đăng nhập" | "Open ShareStage in the system tray when you sign in" | "登录时在系统托盘中打开 ShareStage" | "サインイン時に ShareStage をシステムトレイで起動" | "로그인할 때 시스템 트레이에서 ShareStage 열기";
-    SETTINGS_AUTO_HDMI_TITLE = "Tự gắn máy chiếu khi cắm cáp HDMI" | "Attach the projector when an HDMI cable is plugged in" | "插入 HDMI 线时自动连接投影" | "HDMI ケーブル接続時にプロジェクターへ自動出力" | "HDMI 케이블 연결 시 프로젝터 자동 연결";
-    SETTINGS_AUTO_HDMI_DESC = "Tự động mở màn chiếu khi phát hiện màn hình mở rộng mới" | "Open the presentation automatically when a new extended display appears" | "检测到新的扩展屏幕时自动开始演示" | "新しい拡張ディスプレイを検出すると自動で表示します" | "새 확장 디스플레이가 감지되면 자동으로 발표 화면을 엽니다";
+    SETTINGS_AUTO_HDMI_TITLE = "Tự gắn máy chiếu khi cắm cáp HDMI" | "Auto-start HDMI on plug-in" | "插入 HDMI 时自动投影" | "HDMI ケーブル接続時にプロジェクターへ自動出力" | "HDMI 연결 시 자동 출력";
+    SETTINGS_AUTO_HDMI_DESC = "Tự mở màn chiếu khi có màn hình mở rộng mới" | "Starts when a new extended display appears" | "检测到新扩展屏时自动开始" | "新しい拡張ディスプレイで自動表示" | "새 확장 디스플레이가 연결되면 자동 시작";
     SETTINGS_OPEN_CONFIG = "Mở file config.toml" | "Open config.toml" | "打开 config.toml" | "config.toml を開く" | "config.toml 열기";
     SETTINGS_OPEN_CONFIG_DESC = "Chỉnh sửa cấu hình và quy tắc regex nâng cao" | "Edit settings and advanced regex rules" | "编辑设置和高级正则规则" | "設定と高度な正規表現ルールを編集" | "설정과 고급 정규식 규칙 편집";
     SETTINGS_OPEN_LOGS = "Mở thư mục log" | "Open log folder" | "打开日志文件夹" | "ログフォルダーを開く" | "로그 폴더 열기";
@@ -314,9 +316,9 @@ define_strings! {
     SWITCHER_ADD_SECOND = "+2" | "+2" | "+2" | "+2" | "+2";
     SWITCHER_LOCKED_SECTION_TEMPLATE = "Đã khóa riêng tư ({n} cửa sổ ẩn khỏi phím số 1–9)" | "Private ({n} kept off keys 1–9)" | "私密（{n} 个窗口不分配 1–9 号键）" | "非公開 ({n} 件は 1–9 キーの対象外)" | "비공개(창 {n}개는 1–9 키에서 제외)";
     SWITCHER_SHOW_LOCKED = "Xem" | "Show" | "显示" | "表示" | "보기";
-    SWITCHER_HIDE_LOCKED = "Ẩn" | "Hide" | "隐藏" | "隠す" | "숨기기";
+    SWITCHER_HIDE_LOCKED = "Ẩn" | "Hide" | "隐藏" | "隠す" | "숨김";
     SWITCHER_TEMP_UNLOCK = "Mở khóa tạm" | "Unlock" | "临时解锁" | "一時的に解除" | "임시 잠금 해제";
-    SWITCHER_QUICK_HIDE = "Ẩn" | "Hide" | "隐藏" | "隠す" | "숨기기";
+    SWITCHER_QUICK_HIDE = "Ẩn" | "Hide" | "隐藏" | "隠す" | "숨김";
     SWITCHER_EMPTY = "Không tìm thấy cửa sổ phù hợp" | "No matching windows" | "没有匹配的窗口" | "一致するウィンドウはありません" | "일치하는 창 없음";
     SWITCHER_SHORTCUT_TEMPLATE = "Phím mở: {chord}" | "Shortcut: {chord}" | "快捷键：{chord}" | "ショートカット: {chord}" | "단축키: {chord}";
     SWITCHER_FOOTER_HINT = "Enter: Chiếu ngay   |   Shift+Enter: Chia đôi   |   Esc: Đóng" | "Enter: Present   |   Shift+Enter: Split   |   Esc: Close" | "Enter：演示   |   Shift+Enter：分屏   |   Esc：关闭" | "Enter: 表示   |   Shift+Enter: 分割   |   Esc: 閉じる" | "Enter: 발표   |   Shift+Enter: 분할   |   Esc: 닫기";
@@ -354,10 +356,10 @@ define_strings! {
 
     // Settings: language & notices
     SETTINGS_LANGUAGE_TITLE = "Ngôn ngữ" | "Language" | "语言" | "言語" | "언어";
-    SETTINGS_LANGUAGE_DESC = "Mặc định theo ngôn ngữ hiển thị của Windows" | "Follows your Windows display language by default" | "默认跟随 Windows 显示语言" | "既定では Windows の表示言語に合わせます" | "기본적으로 Windows 표시 언어를 따릅니다";
+    SETTINGS_LANGUAGE_DESC = "Mặc định theo Windows" | "Follows Windows by default" | "默认跟随 Windows" | "既定は Windows に合わせる" | "기본값: Windows 설정";
     LANGUAGE_AUTO = "Tự động" | "Automatic" | "自动" | "自動" | "자동";
     SETTINGS_OPEN_BUTTON = "Mở" | "Open" | "打开" | "開く" | "열기";
-    NOTICE_CONFIG_INVALID = "config.toml lỗi cú pháp — đang dùng mặc định" | "config.toml has a syntax error — using defaults" | "config.toml 存在语法错误 — 正在使用默认设置" | "config.toml に構文エラーがあります — 既定値を使用中" | "config.toml에 구문 오류가 있어 기본값을 사용 중";
+    NOTICE_CONFIG_INVALID = "config.toml bị lỗi, đang dùng mặc định. Bản cũ được giữ cạnh file (config.unreadable-…)" | "config.toml has an error, using defaults. The old file is kept beside it (config.unreadable-…)" | "config.toml 有错误，正在使用默认设置。旧文件已保留在旁边 (config.unreadable-…)" | "config.toml にエラーがあるため既定値を使用中。元のファイルは隣に保存済み (config.unreadable-…)" | "config.toml 오류로 기본값 사용 중. 이전 파일은 옆에 보관됨 (config.unreadable-…)";
     NOTICE_REGEX_SKIPPED = "Một số regex riêng tư bị bỏ qua do lỗi cú pháp" | "Some privacy regexes were skipped because of syntax errors" | "部分隐私正则因语法错误被跳过" | "一部のプライバシー正規表現は構文エラーのため無視されました" | "일부 개인정보 정규식이 구문 오류로 건너뛰어졌습니다";
     NOTICE_HOTKEY_INVALID = "Phím tắt không hợp lệ" | "Invalid shortcut" | "快捷键无效" | "無効なショートカット" | "잘못된 단축키";
 }

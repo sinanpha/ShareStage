@@ -106,6 +106,7 @@ fn dump_png() {
     {
         ui_hud::strings::set_language(lang);
     }
+    ui_hud::text::record_truncations();
 
     let pip_rgba = synthetic_pip_rgba();
     let pip = PipFrameRef {
@@ -291,5 +292,9 @@ fn dump_png() {
                 );
             }
         }
+    }
+    // Every text cut with "…" in the rendered surfaces, for checking each language.
+    for cut in ui_hud::text::take_truncations() {
+        println!("CUT: {cut}");
     }
 }

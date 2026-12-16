@@ -232,6 +232,26 @@ pub fn load_config_or_default(path: &Path) -> (AppConfig, Option<String>) {
     }
 }
 
+/// Keeps a copy of a config file that could not be read, before the app's next save writes
+/// defaults over it: `config.toml` → `config.unreadable-<unix seconds>.toml` beside it.
+/// Returns the copy's path, or `None` when there is no file to keep.
+pub fn preserve_unreadable_config(path: &Path) -> Option<std::path::PathBuf> {
+    if !path.is_file() {
+        return None;
+    }
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut copy = path.with_file_name(format!("{stem}.unreadable-{secs}.toml"));
+    let mut n = 1;
+    while copy.exists() {
+        copy = path.with_file_name(format!("{stem}.unreadable-{secs}-{n}.toml"));
+        n += 1;
+    }
+    std::fs::copy(path, &copy).ok().map(|_| copy)
+}
+
 /// Serializes `cfg` to pretty TOML and atomically writes it to `path` via a unique sibling `.tmp` file.
 pub fn save_config_atomic(path: &Path, cfg: &AppConfig) -> Result<(), ConfigError> {
     use std::io::Write;
@@ -325,6 +345,30 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn an_unreadable_config_is_copied_aside_before_defaults_replace_it() {
+        let dir =
+            std::env::temp_dir().join(format!("sharestage-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cfg_path = dir.join("config.toml");
+        assert_eq!(
+            preserve_unreadable_config(&cfg_path),
+            None,
+            "no file, nothing to keep"
+        );
+
+        let broken = "[privacy]\nblocked_processes = [\"zalo.exe\", \"mybank.exe\"\n";
+        std::fs::write(&cfg_path, broken).expect("write");
+        let (_, warn) = load_config_or_default(&cfg_path);
+        assert!(warn.is_some());
+        let first = preserve_unreadable_config(&cfg_path).expect("copied");
+        let second = preserve_unreadable_config(&cfg_path).expect("copied again");
+        assert_ne!(first, second, "an earlier copy is never overwritten");
+        assert_eq!(std::fs::read_to_string(&first).expect("read"), broken);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

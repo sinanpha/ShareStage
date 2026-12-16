@@ -363,7 +363,7 @@ mod tests {
                 WindowId(0xDEAD_BEEF),
                 "zalo.exe",
                 "Sep - Ma OTP 998877 - Gmail",
-                Some(RuleId::TitleKeyword(6)),
+                Some(RuleId::TitleRegex(6)),
             );
             log_pii_safe_window("auto_shield", &safe);
         });
@@ -373,7 +373,7 @@ mod tests {
             fs::read_to_string(dir.path().join(LOG_FILE_NAME)).expect("read sharestage.log");
         assert!(contents.contains("auto_shield"));
         assert!(contents.contains("blocked_app"));
-        assert!(contents.contains("keyword:6"));
+        assert!(contents.contains("regex:6"));
         assert!(!contents.to_lowercase().contains("gmail"));
         assert!(!contents.to_lowercase().contains("otp"));
         assert!(!contents.to_lowercase().contains("zalo"));

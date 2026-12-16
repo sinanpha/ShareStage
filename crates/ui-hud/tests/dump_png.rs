@@ -90,6 +90,7 @@ fn populated_model() -> UiModel {
 ///
 /// Run with:
 /// `$env:SHARESTAGE_UI_DUMP="<dir>"; cargo test -p ui-hud --test dump_png -- --ignored`
+/// (add `$env:SHARESTAGE_UI_LANG="en"` for the English UI)
 #[test]
 #[ignore]
 fn dump_png() {
@@ -98,6 +99,10 @@ fn dump_png() {
     };
     let out_dir = Path::new(&dir);
     std::fs::create_dir_all(out_dir).expect("create SHARESTAGE_UI_DUMP dir");
+    // `SHARESTAGE_UI_LANG=en` renders the English UI.
+    if std::env::var("SHARESTAGE_UI_LANG").as_deref() == Ok("en") {
+        ui_hud::strings::set_language(ui_hud::strings::Lang::En);
+    }
 
     let pip_rgba = synthetic_pip_rgba();
     let pip = PipFrameRef {
@@ -174,7 +179,7 @@ fn dump_png() {
                         feed: SlotFeed::Live,
                     }),
                     slot: SlotId::A,
-                    rule_id: RuleId::TitleKeyword(0),
+                    rule_id: RuleId::TitleRegex(0),
                     rule_label: "Gmail".to_string(),
                 };
                 let (pw, ph, rects) = compute_pill_layout(&m, scale);
@@ -221,7 +226,7 @@ fn dump_png() {
                 let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
                 paint_pip_flyout(
                     &mut fg.as_mut(),
-                    "Đang phát tới HDMI và Teams",
+                    ui_hud::strings::PIP_OUTPUT_BOTH.get(),
                     Some(pip),
                     &theme,
                     true,

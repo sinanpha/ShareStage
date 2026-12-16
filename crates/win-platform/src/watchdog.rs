@@ -123,9 +123,24 @@ mod tests {
     use core_domain::{PrivacyConfig, RuleId};
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// Title rules for the sensitive titles used in these tests (title blocking is opt-in
+    /// via regex rules in `config.toml`).
+    fn sensitive_title_cfg() -> PrivacyConfig {
+        PrivacyConfig {
+            blocked_title_regexes: ["Gmail", "OTP", "Messenger", "Mật khẩu", "Vietcombank"]
+                .into_iter()
+                .map(|w| core_domain::NamedRegexRule {
+                    label: w.to_string(),
+                    pattern: format!("(?i){w}"),
+                })
+                .collect(),
+            ..PrivacyConfig::default()
+        }
+    }
+
     #[test]
     fn watchdog_triggers_and_closes_gate_synchronously_on_sensitive_title() {
-        let (engine, warnings) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        let (engine, warnings) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
         assert!(warnings.is_empty());
 
         let watched = WatchedWindow {
@@ -162,14 +177,14 @@ mod tests {
         assert!(matches!(
             blocked_trigger.decision,
             PrivacyDecision::Blocked {
-                rule_id: RuleId::TitleKeyword(0),
+                rule_id: RuleId::TitleRegex(0),
                 ..
             }
         ));
 
         let granted = [TemporaryGrant {
             hwnd: WindowId(42),
-            rule_id: RuleId::TitleKeyword(0),
+            rule_id: RuleId::TitleRegex(0),
         }];
         let gate_for_grant = AtomicBool::new(true);
         assert!(TitleWatchdog::check_window_with_reader(
@@ -241,7 +256,7 @@ mod tests {
         let _ = win.pump_messages();
         while rx.try_recv().is_ok() {}
 
-        let (engine, _) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
         let watched = WatchedWindow {
             hwnd: win.window_id(),
             process_name: "chrome.exe".to_string(),

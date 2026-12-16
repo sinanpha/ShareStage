@@ -20,15 +20,14 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, IsIconic, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, HWND_BOTTOM,
-    HWND_TOP, MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNOACTIVATE,
+    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA,
+    HWND_BOTTOM, HWND_TOP, MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNOACTIVATE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND, WS_OVERLAPPEDWINDOW,
 };
 
 const TEAMS_CLASS_NAME: &str = "ShareStageTeamsStageSink";
-const TEAMS_WINDOW_TITLE: &str = "ShareStage — Chọn cửa sổ này để share";
 const MIN_STAGE_WIDTH: i32 = 320;
 const MIN_STAGE_HEIGHT: i32 = 180;
 const MAX_STAGE_TRACK_WIDTH: i32 = 4096;
@@ -56,6 +55,7 @@ impl TeamsStageSink {
         req_h: u32,
         notify_hwnd: isize,
         close_request_msg: u32,
+        title: &str,
     ) -> Result<Self, RenderError> {
         let class_wide = to_wide_nul(TEAMS_CLASS_NAME);
         register_sink_class(&TEAMS_CLASS_ONCE, &class_wide, Some(teams_wnd_proc))?;
@@ -72,7 +72,7 @@ impl TeamsStageSink {
         let win_x = work_rect.left + ((work_w as i32 - win_w as i32).max(0) / 2);
         let win_y = work_rect.top + ((work_h as i32 - win_h as i32).max(0) / 2);
 
-        let title_wide = to_wide_nul(TEAMS_WINDOW_TITLE);
+        let title_wide = to_wide_nul(title);
         let hinstance = module_hinstance()?;
 
         let mut pending_state = Some(Box::new(TeamsWndState {
@@ -123,6 +123,15 @@ impl TeamsStageSink {
         let target = SwapChainTarget::create(ctx, hwnd, swap_w, swap_h)?;
         guard.0 = None;
         Ok(Self { hwnd, target })
+    }
+
+    /// Sets the window title (Meet and Teams list the window by it).
+    pub fn set_title(&self, title: &str) {
+        let wide = to_wide_nul(title);
+        // SAFETY: `self.hwnd` is owned by this sink; `wide` is NUL-terminated UTF-16.
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, PCWSTR(wide.as_ptr()));
+        }
     }
 
     /// Returns the raw Win32 `HWND` handle value.
@@ -526,9 +535,15 @@ mod tests {
         let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
         let comp = StageCompositor::new(&ctx).expect("StageCompositor::new should succeed");
 
-        let mut sink =
-            TeamsStageSink::create(&ctx, 1280, 720, notify_hwnd.0 as isize, CLOSE_REQ_MSG)
-                .expect("TeamsStageSink::create should succeed");
+        let mut sink = TeamsStageSink::create(
+            &ctx,
+            1280,
+            720,
+            notify_hwnd.0 as isize,
+            CLOSE_REQ_MSG,
+            "ShareStage — Chọn cửa sổ này để share",
+        )
+        .expect("TeamsStageSink::create should succeed");
 
         let raw_hwnd = sink.hwnd();
         assert_ne!(raw_hwnd, 0);
@@ -636,7 +651,7 @@ mod tests {
     #[test]
     fn teams_sink_honors_exact_1080p_when_it_fits_with_accessible_titlebar() {
         let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
-        let sink = TeamsStageSink::create(&ctx, 1920, 1080, 0, 0)
+        let sink = TeamsStageSink::create(&ctx, 1920, 1080, 0, 0, TEST_TITLE)
             .expect("TeamsStageSink::create(1920, 1080) should succeed");
         let hwnd = HWND(sink.hwnd() as *mut c_void);
 
@@ -689,6 +704,26 @@ mod tests {
         );
     }
 
+    const TEST_TITLE: &str = "ShareStage test";
+
+    #[test]
+    fn retitling_the_meet_window_changes_its_title() {
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0, "Tiêu đề Việt")
+            .expect("TeamsStageSink::create should succeed");
+        let hwnd = HWND(sink.hwnd() as *mut c_void);
+        let read = || {
+            let mut buf = [0u16; 128];
+            let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+            String::from_utf16_lossy(&buf[..len as usize])
+        };
+        assert_eq!(read(), "Tiêu đề Việt");
+        sink.set_title("ShareStage — Pick this window to share");
+        assert_eq!(read(), "ShareStage — Pick this window to share");
+        drop(sink);
+        crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
+    }
+
     #[test]
     fn new_teams_sink_opens_tucked_behind_other_windows() {
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -696,7 +731,7 @@ mod tests {
             WS_CAPTION,
         };
         let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
-        let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0)
+        let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0, TEST_TITLE)
             .expect("TeamsStageSink::create should succeed");
         let hwnd = HWND(sink.hwnd() as *mut c_void);
         unsafe {
@@ -728,7 +763,7 @@ mod tests {
         let big_w = (work.right - work.left) as u32;
         let big_h = (work.bottom - work.top) as u32;
 
-        let mut sink = TeamsStageSink::create(&ctx, big_w, big_h, 0, 0)
+        let mut sink = TeamsStageSink::create(&ctx, big_w, big_h, 0, 0, TEST_TITLE)
             .expect("TeamsStageSink::create should succeed");
         let hwnd = HWND(sink.hwnd() as *mut c_void);
         assert_inside(window_rect(hwnd), work, "create");
@@ -751,7 +786,7 @@ mod tests {
     #[test]
     fn maximized_teams_sink_is_left_maximized_when_the_capture_size_changes() {
         let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
-        let mut sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0)
+        let mut sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0, TEST_TITLE)
             .expect("TeamsStageSink::create should succeed");
         let hwnd = HWND(sink.hwnd() as *mut c_void);
         unsafe {

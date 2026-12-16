@@ -150,6 +150,8 @@ pub enum UiCommand {
     OpenSwitcher,
     CloseSwitcher,
     OpenControlCenter,
+    /// Hide the floating bar; the tray icon brings it back.
+    HidePill,
     OpenConfigFile,
     OpenLogsDir,
     ExitApp,
@@ -160,7 +162,10 @@ pub enum UiCommand {
     TuckTeams,
     SaveConfig(AppConfig),
     SetAutostart(bool),
-    RebindHotkey { action: String, chord: String },
+    RebindHotkey {
+        action: String,
+        chord: String,
+    },
     ReloadRealState,
     RestoreMinimizedWindow(WindowId),
 }
@@ -181,6 +186,8 @@ pub enum Target {
     PillTeams,
     PillPin,
     PillSettings,
+    /// Hides the floating bar to the tray icon.
+    PillCollapse,
     PillResumeShield,
     PillRestoreMinimized,
     PresentOpenSwitcher,
@@ -193,8 +200,6 @@ pub enum Target {
     PresentTuckTeams,
     PresentResumeShield,
     PresentRestoreMinimized,
-    ToggleAutoShield,
-    ToggleAutoResume,
     ToggleSmartCursor,
     ToggleShowCursor,
     ToggleHideHudFromCapture,
@@ -202,7 +207,6 @@ pub enum Target {
     PrivacyAddInput,
     PrivacyAddSubmit,
     PrivacyRemoveProcess(usize),
-    PrivacyRemoveKeyword(usize),
     PrivacyResetDefaults,
     HotkeyRow(usize),
     DisplayCycleMonitor,
@@ -213,6 +217,7 @@ pub enum Target {
     DisplayCurtainMsgSave,
     SettingsToggleAutostart,
     SettingsToggleAutoHdmi,
+    SettingsLanguage,
     SettingsOpenConfig,
     SettingsOpenLogs,
     SwitcherSearchInput,
@@ -237,7 +242,7 @@ enum ActiveInput {
 impl UiModel {
     /// Creates a new UI model initialized from `config` in `Standby`.
     pub fn new(config: AppConfig) -> Self {
-        let curtain_msg = config.stage.curtain_message.clone();
+        let curtain_msg = strings::curtain_message(&config.stage.curtain_message).to_string();
         let curtain_cursor = curtain_msg.len();
         Self {
             tab: ControlCenterTab::Present,
@@ -1093,6 +1098,7 @@ impl UiModel {
 
             Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
             Target::PillSettings => vec![UiCommand::OpenControlCenter],
+            Target::PillCollapse => vec![UiCommand::HidePill],
             Target::PillPin => self.toggle_pill_pinned(),
             Target::PillFreeze | Target::PresentFreeze => {
                 vec![UiCommand::Stage(StageEvent::ToggleFreeze)]
@@ -1117,12 +1123,6 @@ impl UiModel {
                 vec![UiCommand::Stage(StageEvent::SetSplitRatio(ratio))]
             }
 
-            Target::ToggleAutoShield => self.save_config_with(|cfg| {
-                cfg.privacy.auto_shield_on_title_change = !cfg.privacy.auto_shield_on_title_change;
-            }),
-            Target::ToggleAutoResume => self.save_config_with(|cfg| {
-                cfg.privacy.auto_resume_after_shield = !cfg.privacy.auto_resume_after_shield;
-            }),
             Target::ToggleSmartCursor => self.save_config_with(|cfg| {
                 cfg.stage.smart_cursor_privacy = !cfg.stage.smart_cursor_privacy;
             }),
@@ -1152,23 +1152,20 @@ impl UiModel {
                 self.privacy_add_input.cursor = 0;
                 self.privacy_add_input.selection = None;
                 self.privacy_add_input.ime_composition = None;
+                // Only apps can be blocked: "zalo" means "zalo.exe".
+                let process = if trimmed.to_ascii_lowercase().ends_with(".exe") {
+                    trimmed
+                } else {
+                    format!("{trimmed}.exe")
+                };
                 self.save_config_with(|cfg| {
-                    if trimmed.to_ascii_lowercase().ends_with(".exe") {
-                        if !cfg
-                            .privacy
-                            .blocked_processes
-                            .iter()
-                            .any(|p| p.eq_ignore_ascii_case(&trimmed))
-                        {
-                            cfg.privacy.blocked_processes.push(trimmed);
-                        }
-                    } else if !cfg
+                    if !cfg
                         .privacy
-                        .blocked_title_keywords
+                        .blocked_processes
                         .iter()
-                        .any(|k| k.eq_ignore_ascii_case(&trimmed))
+                        .any(|p| p.eq_ignore_ascii_case(&process))
                     {
-                        cfg.privacy.blocked_title_keywords.push(trimmed);
+                        cfg.privacy.blocked_processes.push(process);
                     }
                 })
             }
@@ -1179,16 +1176,6 @@ impl UiModel {
                 self.save_config_with(|cfg| {
                     if idx < cfg.privacy.blocked_processes.len() {
                         cfg.privacy.blocked_processes.remove(idx);
-                    }
-                })
-            }
-            Target::PrivacyRemoveKeyword(idx) => {
-                if idx >= self.config.privacy.blocked_title_keywords.len() {
-                    return Vec::new();
-                }
-                self.save_config_with(|cfg| {
-                    if idx < cfg.privacy.blocked_title_keywords.len() {
-                        cfg.privacy.blocked_title_keywords.remove(idx);
                     }
                 })
             }
@@ -1250,7 +1237,7 @@ impl UiModel {
             Target::DisplayCurtainMsgSave => {
                 let trimmed = self.curtain_msg_input.value.trim().to_string();
                 let next_msg = if trimmed.is_empty() {
-                    strings::DISPLAY_CURTAIN_DEFAULT_MSG.to_string()
+                    strings::DISPLAY_CURTAIN_DEFAULT_MSG.get().to_string()
                 } else {
                     trimmed
                 };
@@ -1266,6 +1253,9 @@ impl UiModel {
             }
             Target::SettingsToggleAutoHdmi => self.save_config_with(|cfg| {
                 cfg.general.auto_attach_hdmi = !cfg.general.auto_attach_hdmi;
+            }),
+            Target::SettingsLanguage => self.save_config_with(|cfg| {
+                cfg.general.language = next_language_setting(&cfg.general.language).to_string();
             }),
             Target::SettingsOpenConfig => vec![UiCommand::OpenConfigFile],
             Target::SettingsOpenLogs => vec![UiCommand::OpenLogsDir],
@@ -1386,6 +1376,24 @@ impl UiModel {
     }
 }
 
+/// The next choice of the Settings language button: Automatic → Tiếng Việt → English → …
+pub fn next_language_setting(current: &str) -> &'static str {
+    match current {
+        "vi" => "en",
+        "en" => "auto",
+        _ => "vi",
+    }
+}
+
+/// The label of a config `language` value on the Settings language button.
+pub fn language_setting_label(setting: &str) -> &'static str {
+    match setting {
+        "vi" => strings::LANGUAGE_VI.get(),
+        "en" => strings::LANGUAGE_EN.get(),
+        _ => strings::LANGUAGE_AUTO.get(),
+    }
+}
+
 fn matches_query(info: &WindowInfo, query_lower: &str) -> bool {
     if query_lower.is_empty() {
         return true;
@@ -1432,8 +1440,8 @@ mod tests {
     fn key_repeat_space_does_not_toggle_and_busy_blocks_close() {
         let mut m = UiModel::new_for_test();
         m.tab = ControlCenterTab::Privacy;
-        m.keyboard_focus = Some(Target::ToggleAutoShield);
-        let initial_shield = m.config.privacy.auto_shield_on_title_change;
+        m.keyboard_focus = Some(Target::ToggleSmartCursor);
+        let initial_shield = m.config.stage.smart_cursor_privacy;
 
         // Key repeat (is_repeat = true) must be ignored completely.
         let cmds = m.handle(
@@ -1459,7 +1467,7 @@ mod tests {
             &[],
         );
         assert!(matches!(cmds2.as_slice(), [UiCommand::SaveConfig(_)]));
-        assert_eq!(m.config.privacy.auto_shield_on_title_change, initial_shield);
+        assert_eq!(m.config.stage.smart_cursor_privacy, initial_shield);
         assert!(m.is_busy());
 
         // While busy, WindowCloseRequested and other clicks are blocked, but Minimize works!
@@ -1679,7 +1687,7 @@ mod tests {
         );
         assert!(!m.is_busy());
 
-        // Privacy add process & keyword via IME + Enter.
+        // Privacy add: a bare app name becomes a process rule ("Lương" -> "Lương.exe").
         m.tab = ControlCenterTab::Privacy;
         m.privacy_manage_open = true;
         let manage_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
@@ -1711,10 +1719,10 @@ mod tests {
             [UiCommand::SaveConfig(cfg)] => {
                 assert!(cfg
                     .privacy
-                    .blocked_title_keywords
-                    .contains(&"Lương".to_string()));
+                    .blocked_processes
+                    .contains(&"Lương.exe".to_string()));
             }
-            other => panic!("expected SaveConfig with keyword, got {other:?}"),
+            other => panic!("expected SaveConfig with process, got {other:?}"),
         }
 
         // Hovering PillStatusDot sets pip_hovered; MouseLeave clears it.
@@ -1875,7 +1883,7 @@ mod tests {
         let mut m = UiModel::new_for_test();
         m.dialog = DialogState::UnlockConfirm {
             hwnd: WindowId(777),
-            rule_id: RuleId::TitleKeyword(0),
+            rule_id: RuleId::TitleRegex(0),
             app_name: "chrome.exe".to_string(),
             rule_label: "Gmail".to_string(),
             resume_shield: true,
@@ -2034,6 +2042,24 @@ mod tests {
             vec![UiCommand::OpenControlCenter]
         );
 
+        // Clicking the collapse button hides the bar to the tray.
+        let collapse = pill_rects
+            .iter()
+            .find(|r| r.target == Target::PillCollapse)
+            .expect("pill collapse")
+            .rect;
+        m.handle(
+            UiEvent::MouseDown(collapse.x + 8.0, collapse.y + 8.0),
+            &pill_rects,
+        );
+        assert_eq!(
+            m.handle(
+                UiEvent::MouseUp(collapse.x + 8.0, collapse.y + 8.0),
+                &pill_rects
+            ),
+            vec![UiCommand::HidePill]
+        );
+
         // Clicking Pin toggles pill_pinned via SaveConfig without premature flip.
         let pin = pill_rects
             .iter()
@@ -2108,6 +2134,22 @@ mod tests {
             .iter()
             .position(|e| e.info.id == WindowId(103))
             .expect("unlocked Zalo in the safe list")
+    }
+
+    #[test]
+    fn language_button_cycles_automatic_vietnamese_english() {
+        assert_eq!(next_language_setting("auto"), "vi");
+        assert_eq!(next_language_setting("vi"), "en");
+        assert_eq!(next_language_setting("en"), "auto");
+        assert_eq!(next_language_setting("garbage"), "vi");
+
+        let mut m = UiModel::new_for_test();
+        assert_eq!(m.config.general.language, "auto");
+        let cmds = m.activate_target(Target::SettingsLanguage);
+        match cmds.as_slice() {
+            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.language, "vi"),
+            other => panic!("expected SaveConfig, got {other:?}"),
+        }
     }
 
     #[test]
@@ -2301,7 +2343,7 @@ mod tests {
             .find(|e| e.info.id == WindowId(103))
             .unwrap();
         zalo.decision = PrivacyDecision::Blocked {
-            rule_id: RuleId::TitleKeyword(3),
+            rule_id: RuleId::TitleRegex(3),
             label: "OTP".to_string(),
         };
         m.set_windows(entries, |_| true);

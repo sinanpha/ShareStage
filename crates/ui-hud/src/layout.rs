@@ -184,7 +184,7 @@ pub fn compute_control_center_max_scroll(model: &UiModel, w: f32, h: f32, scale:
         }
         ControlCenterTab::Privacy => {
             if !model.privacy_manage_open {
-                y += 5.0 * (CARD_HEIGHT_DESC + SIBLING_GAP)
+                y += 3.0 * (CARD_HEIGHT_DESC + SIBLING_GAP)
                     + (GROUP_GAP - SIBLING_GAP)
                     + CARD_HEIGHT_DESC
                     + CONTENT_MARGIN;
@@ -194,11 +194,6 @@ pub fn compute_control_center_max_scroll(model: &UiModel, w: f32, h: f32, scale:
                 y += 24.0
                     + 8.0
                     + (model.config.privacy.blocked_processes.len() as f32)
-                        * (CARD_HEIGHT_COMPACT + SIBLING_GAP);
-                y += GROUP_GAP
-                    + 24.0
-                    + 8.0
-                    + (model.config.privacy.blocked_title_keywords.len() as f32)
                         * (CARD_HEIGHT_COMPACT + SIBLING_GAP);
                 y += 8.0 + 20.0 + CONTENT_MARGIN;
             }
@@ -227,6 +222,7 @@ pub fn compute_control_center_max_scroll(model: &UiModel, w: f32, h: f32, scale:
         }
         ControlCenterTab::Settings => {
             y += (CARD_HEIGHT_DESC + SIBLING_GAP)
+                + (CARD_HEIGHT_DESC + GROUP_GAP)
                 + (CARD_HEIGHT_DESC + GROUP_GAP)
                 + (CARD_HEIGHT_DESC + SIBLING_GAP)
                 + (CARD_HEIGHT_DESC + GROUP_GAP)
@@ -451,8 +447,6 @@ pub fn compute_control_center_layout(
             if !model.privacy_manage_open {
                 let sw_x = content_x + content_w - CARD_PADDING - SWITCH_WIDTH;
                 for target in [
-                    Target::ToggleAutoShield,
-                    Target::ToggleAutoResume,
                     Target::ToggleSmartCursor,
                     Target::ToggleShowCursor,
                     Target::ToggleHideHudFromCapture,
@@ -536,22 +530,6 @@ pub fn compute_control_center_layout(
                 for idx in 0..model.config.privacy.blocked_processes.len() {
                     ctx.push(
                         Target::PrivacyRemoveProcess(idx),
-                        RectF {
-                            x: rm_x,
-                            y: y + (CARD_HEIGHT_COMPACT - BUTTON_HEIGHT) * 0.5,
-                            width: BUTTON_MIN_WIDTH,
-                            height: BUTTON_HEIGHT,
-                        },
-                        true,
-                    );
-                    y += CARD_HEIGHT_COMPACT + SIBLING_GAP;
-                }
-
-                // Section 2: Blocked title keywords.
-                y += GROUP_GAP + 24.0 + 8.0;
-                for idx in 0..model.config.privacy.blocked_title_keywords.len() {
-                    ctx.push(
-                        Target::PrivacyRemoveKeyword(idx),
                         RectF {
                             x: rm_x,
                             y: y + (CARD_HEIGHT_COMPACT - BUTTON_HEIGHT) * 0.5,
@@ -698,6 +676,18 @@ pub fn compute_control_center_layout(
             y += CARD_HEIGHT_DESC + GROUP_GAP;
 
             ctx.push(
+                Target::SettingsLanguage,
+                RectF {
+                    x: btn_x,
+                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                    width: BUTTON_MIN_WIDTH,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + GROUP_GAP;
+
+            ctx.push(
                 Target::SettingsOpenConfig,
                 RectF {
                     x: btn_x,
@@ -775,6 +765,7 @@ pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<Layout
         (Target::PillTeams, 58.0),
         (Target::PillPin, 32.0),
         (Target::PillSettings, 32.0),
+        (Target::PillCollapse, 32.0),
     ] {
         rects.push(LayoutRect {
             target,
@@ -1059,7 +1050,7 @@ mod tests {
                     feed: SlotFeed::Live,
                 }),
                 slot: SlotId::A,
-                rule_id: core_domain::RuleId::TitleKeyword(0),
+                rule_id: core_domain::RuleId::TitleRegex(0),
                 rule_label: "Gmail".into(),
             };
             let (pw2, ph2, pill_shield) = compute_pill_layout(&m_shield, scale);

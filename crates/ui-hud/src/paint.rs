@@ -480,6 +480,59 @@ fn draw_action_card(
     draw_button(pm, cx, btn_r, btn_label, ButtonKind::Secondary, target);
 }
 
+/// A settings card whose value is picked from a list: title and description, and a
+/// button showing the current option with a chevron; a click opens the list.
+#[allow(clippy::too_many_arguments)]
+fn draw_choice_card(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    model: &UiModel,
+    content_x: f32,
+    content_w: f32,
+    y: f32,
+    title: &str,
+    desc: &str,
+    target: Target,
+) {
+    let card_r = cx.snap(content_x, y, content_w, CARD_HEIGHT_DESC);
+    draw_settings_card(pm, cx, card_r, false);
+    let b = crate::layout::choice_rect(content_x, content_w, y);
+    let btn_r = cx.snap(b.x, b.y, b.width, b.height);
+    let text_x = card_r.x + cx.px(CARD_PADDING);
+    let max_w = (btn_r.x - cx.px(12.0) - text_x).max(20.0);
+    draw_card_text(
+        pm,
+        cx,
+        text_x,
+        card_r.y + card_r.height * 0.5,
+        max_w,
+        title,
+        Some((desc, cx.pal.text2)),
+    );
+    // The button frame and hover/press states, then the current option left-aligned.
+    draw_button(pm, cx, btn_r, "", ButtonKind::Secondary, target);
+    let fs = cx.fs(FS_BODY);
+    let label = model.current_choice_label(target);
+    let label_w = (btn_r.width - cx.px(12.0 + 32.0)).max(8.0);
+    let fitted = fit_text(FontFace::Regular, fs, &label, label_w);
+    let w = text_width(FontFace::Regular, fs, &fitted);
+    let text_r = RectF {
+        x: btn_r.x + cx.px(12.0),
+        y: btn_r.y,
+        width: w,
+        height: btn_r.height,
+    };
+    draw_text_centered(pm, FontFace::Regular, fs, &fitted, text_r, cx.pal.text);
+    draw_glyph_centered(
+        pm,
+        cx.fs(10.0),
+        GLYPH_CHEVRON_DOWN,
+        btn_r.x + btn_r.width - cx.px(18.0),
+        btn_r.y + btn_r.height * 0.5,
+        cx.pal.text2,
+    );
+}
+
 /// The bar-opacity card: title and description, a slider and the value in percent.
 fn draw_opacity_slider_card(
     pm: &mut PixmapMut<'_>,
@@ -1794,47 +1847,21 @@ fn paint_tab_display(
     content_w: f32,
     mut y: f32,
 ) -> f32 {
-    let hdmi_mon_desc = if model.config.general.preferred_hdmi_device.is_empty() {
-        strings::DISPLAY_HDMI_TARGET_AUTO.get().to_string()
-    } else if let Some(mon) = model
-        .monitors
-        .iter()
-        .find(|m| m.device_name == model.config.general.preferred_hdmi_device)
-    {
-        format!("{} ({} × {})", mon.device_name, mon.width, mon.height)
-    } else {
-        model.config.general.preferred_hdmi_device.clone()
-    };
-    draw_action_card(
-        pm,
-        cx,
-        content_x,
-        content_w,
-        y,
-        strings::DISPLAY_HDMI_TARGET_TITLE.get(),
-        &hdmi_mon_desc,
-        strings::CHANGE.get(),
-        Target::DisplayCycleMonitor,
-    );
-    y += CARD_HEIGHT_DESC + SIBLING_GAP;
-
-    let res_desc = match model.config.general.teams_stage_resolution.as_str() {
-        "1920x1080" => strings::DISPLAY_TEAMS_RES_1080P.get(),
-        "1280x720" => strings::DISPLAY_TEAMS_RES_720P.get(),
-        _ => strings::DISPLAY_TEAMS_RES_NATIVE.get(),
-    };
-    draw_action_card(
-        pm,
-        cx,
-        content_x,
-        content_w,
-        y,
-        strings::DISPLAY_TEAMS_RES_TITLE.get(),
-        res_desc,
-        strings::CHANGE.get(),
-        Target::DisplayCycleTeamsRes,
-    );
-    y += CARD_HEIGHT_DESC + SIBLING_GAP;
+    for (title, desc, target) in [
+        (
+            strings::DISPLAY_HDMI_TARGET_TITLE.get(),
+            strings::DISPLAY_HDMI_TARGET_DESC.get(),
+            Target::DisplayChooseMonitor,
+        ),
+        (
+            strings::DISPLAY_TEAMS_RES_TITLE.get(),
+            strings::DISPLAY_TEAMS_RES_DESC.get(),
+            Target::DisplayChooseTeamsRes,
+        ),
+    ] {
+        draw_choice_card(pm, cx, model, content_x, content_w, y, title, desc, target);
+        y += CARD_HEIGHT_DESC + SIBLING_GAP;
+    }
 
     draw_switch_card(
         pm,
@@ -1852,21 +1879,16 @@ fn paint_tab_display(
     draw_opacity_slider_card(pm, cx, model, content_x, content_w, y);
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
-    let style_desc = match model.config.stage.curtain_style.as_str() {
-        "pure_black" | "solid_black" => strings::DISPLAY_CURTAIN_BLACK.get(),
-        "slate_text" => strings::DISPLAY_CURTAIN_SLATE.get(),
-        _ => strings::DISPLAY_CURTAIN_MIDNIGHT.get(),
-    };
-    draw_action_card(
+    draw_choice_card(
         pm,
         cx,
+        model,
         content_x,
         content_w,
         y,
         strings::DISPLAY_CURTAIN_STYLE_TITLE.get(),
-        style_desc,
-        strings::CHANGE.get(),
-        Target::DisplayCycleCurtainStyle,
+        strings::DISPLAY_CURTAIN_STYLE_DESC.get(),
+        Target::DisplayChooseCurtainStyle,
     );
     y += CARD_HEIGHT_DESC + GROUP_GAP;
 
@@ -1947,15 +1969,15 @@ fn paint_tab_settings(
     );
     y += CARD_HEIGHT_DESC + GROUP_GAP;
 
-    draw_action_card(
+    draw_choice_card(
         pm,
         cx,
+        model,
         content_x,
         content_w,
         y,
         strings::SETTINGS_LANGUAGE_TITLE.get(),
         strings::SETTINGS_LANGUAGE_DESC.get(),
-        strings::language_setting_label(&model.config.general.language),
         Target::SettingsLanguage,
     );
     y += CARD_HEIGHT_DESC + GROUP_GAP;

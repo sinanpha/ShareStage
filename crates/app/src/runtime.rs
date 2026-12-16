@@ -616,7 +616,7 @@ impl ShareStageRuntime {
                     self.persist_pill_position_if_changed();
                 }
                 // The window layer shows these lists itself.
-                UiCommand::MaximizeOrRestore | UiCommand::OpenLanguageMenu(_) => {}
+                UiCommand::MaximizeOrRestore | UiCommand::OpenChoiceMenu(_) => {}
                 UiCommand::OpenSwitcher => {
                     self.hud.open_switcher();
                     self.request_window_list_refresh();
@@ -2494,7 +2494,7 @@ impl ShareStageRuntime {
             MenuItem {
                 id: MenuAction::OpenSwitcher,
                 icon: '\u{E721}',
-                label: strings::MENU_OPEN_SWITCHER.get(),
+                label: strings::MENU_OPEN_SWITCHER.get().into(),
                 enabled: true,
             },
             MenuItem {
@@ -2504,7 +2504,8 @@ impl ShareStageRuntime {
                     strings::MENU_UNFREEZE.get()
                 } else {
                     strings::MENU_FREEZE.get()
-                },
+                }
+                .into(),
                 enabled: can_freeze,
             },
             MenuItem {
@@ -2514,31 +2515,32 @@ impl ShareStageRuntime {
                     strings::MENU_CURTAIN_OFF.get()
                 } else {
                     strings::MENU_CURTAIN.get()
-                },
+                }
+                .into(),
                 enabled: true,
             },
             MenuItem {
                 id: MenuAction::ToggleHdmi,
                 icon: '\u{E7F8}',
-                label: strings::MENU_TOGGLE_HDMI.get(),
+                label: strings::MENU_TOGGLE_HDMI.get().into(),
                 enabled: has_secondary_monitor || hdmi_enabled,
             },
             MenuItem {
                 id: MenuAction::ToggleTeams,
                 icon: '\u{E8A7}',
-                label: strings::MENU_TOGGLE_TEAMS.get(),
+                label: strings::MENU_TOGGLE_TEAMS.get().into(),
                 enabled: true,
             },
             MenuItem {
                 id: MenuAction::OpenControlCenter,
                 icon: '\u{E713}',
-                label: strings::MENU_OPEN_CONTROL_CENTER.get(),
+                label: strings::MENU_OPEN_CONTROL_CENTER.get().into(),
                 enabled: true,
             },
             MenuItem {
                 id: MenuAction::Exit,
                 icon: '\u{E7E8}',
-                label: strings::MENU_EXIT.get(),
+                label: strings::MENU_EXIT.get().into(),
                 enabled: true,
             },
         ]

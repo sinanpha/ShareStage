@@ -184,7 +184,9 @@ define_strings! {
     DONE = "Xong" | "Done" | "完成" | "完了" | "완료";
     ADD = "Thêm" | "Add" | "添加" | "追加" | "추가";
     REMOVE = "Xóa" | "Remove" | "删除" | "削除" | "삭제";
-    CHANGE = "Đổi" | "Change" | "更改" | "変更" | "변경";
+    DISPLAY_HDMI_TARGET_DESC = "Màn hình nhận hình khi bật HDMI" | "The display that shows the picture when HDMI is on" | "开启 HDMI 时显示画面的屏幕" | "HDMI をオンにしたときに映すディスプレイ" | "HDMI를 켰을 때 화면을 보여 줄 디스플레이";
+    DISPLAY_TEAMS_RES_DESC = "Cỡ hình gửi vào Meet" | "Picture size sent to Meet" | "发送到 Meet 的画面尺寸" | "Meet に送る画面サイズ" | "Meet로 보내는 화면 크기";
+    DISPLAY_CURTAIN_STYLE_DESC = "Hiện ra khi bấm Che" | "Shown when you press Curtain" | "按下“遮挡”时显示" | "「隠す」を押したときに表示" | "가리기를 누르면 표시";
     RESTORE_DEFAULTS = "Khôi phục mặc định" | "Restore defaults" | "恢复默认" | "既定に戻す" | "기본값 복원";
     VERSION_TEMPLATE = "Phiên bản {v}" | "Version {v}" | "版本 {v}" | "バージョン {v}" | "버전 {v}";
 
@@ -251,11 +253,11 @@ define_strings! {
     // Control Center Tab 4: Hiển thị (Display)
     DISPLAY_TITLE = "Hiển thị" | "Display" | "显示" | "表示" | "디스플레이";
     DISPLAY_HDMI_TARGET_TITLE = "Màn hình HDMI đích" | "HDMI target display" | "HDMI 目标屏幕" | "HDMI 出力先ディスプレイ" | "HDMI 대상 디스플레이";
-    DISPLAY_HDMI_TARGET_AUTO = "Tự chọn màn hình phụ đầu tiên" | "Use the first secondary display" | "使用第一个副屏" | "最初のサブディスプレイを使用" | "첫 번째 보조 디스플레이 사용";
+    DISPLAY_HDMI_TARGET_AUTO = "Tự động" | "Automatic" | "自动" | "自動" | "자동";
     DISPLAY_TEAMS_RES_TITLE = "Độ phân giải cửa sổ Meet" | "Meet window resolution" | "Meet 窗口分辨率" | "Meet ウィンドウの解像度" | "Meet 창 해상도";
-    DISPLAY_TEAMS_RES_NATIVE = "Khớp cửa sổ gốc (Nét nhất)" | "Match the source window (sharpest)" | "匹配源窗口（最清晰）" | "元のウィンドウに合わせる (最も鮮明)" | "원본 창과 동일(가장 선명)";
-    DISPLAY_TEAMS_RES_1080P = "1920 × 1080 (Full HD)" | "1920 × 1080 (Full HD)" | "1920 × 1080 (Full HD)" | "1920 × 1080 (Full HD)" | "1920 × 1080 (Full HD)";
-    DISPLAY_TEAMS_RES_720P = "1280 × 720 (Tiết kiệm băng thông)" | "1280 × 720 (Saves bandwidth)" | "1280 × 720（节省带宽）" | "1280 × 720 (帯域を節約)" | "1280 × 720 (대역폭 절약)";
+    DISPLAY_TEAMS_RES_NATIVE = "Gốc (nét nhất)" | "Original (sharpest)" | "原始（最清晰）" | "元のサイズ (最も鮮明)" | "원본(가장 선명)";
+    DISPLAY_TEAMS_RES_1080P = "1920 × 1080" | "1920 × 1080" | "1920 × 1080" | "1920 × 1080" | "1920 × 1080";
+    DISPLAY_TEAMS_RES_720P = "1280 × 720 (nhẹ mạng)" | "1280 × 720 (light)" | "1280 × 720（省流量）" | "1280 × 720 (軽量)" | "1280 × 720 (가벼움)";
     DISPLAY_HDMI_TOPMOST_TITLE = "Luôn nổi trên thanh tác vụ màn phụ" | "Stay above the taskbar on the second display" | "在副屏任务栏上方显示" | "サブディスプレイのタスクバーより前面に表示" | "보조 디스플레이 작업 표시줄 위에 표시";
     DISPLAY_HDMI_TOPMOST_DESC = "Giữ màn chiếu HDMI không bị thanh tác vụ che khuất" | "Keep the HDMI presentation from being covered by the taskbar" | "防止 HDMI 演示被任务栏遮挡" | "HDMI の表示がタスクバーに隠れないようにします" | "HDMI 발표 화면이 작업 표시줄에 가려지지 않게 합니다";
     DISPLAY_CURTAIN_STYLE_TITLE = "Kiểu màn che riêng tư" | "Privacy curtain style" | "隐私幕布样式" | "プライバシーカーテンのスタイル" | "가림 화면 스타일";

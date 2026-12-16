@@ -175,7 +175,7 @@ struct PostActions {
     set_capture: Option<HWND>,
     release_capture: bool,
     track_leave: Option<HWND>,
-    open_language_menu: Option<Target>,
+    open_choice_menu: Option<Target>,
 }
 
 impl PostActions {
@@ -189,7 +189,7 @@ impl PostActions {
                 UiCommand::CloseSwitcher => self.close_switcher = true,
                 UiCommand::OpenControlCenter => self.open_control_center = true,
                 UiCommand::ToggleExpanded => self.toggle_expanded = true,
-                UiCommand::OpenLanguageMenu(target) => self.open_language_menu = Some(*target),
+                UiCommand::OpenChoiceMenu(target) => self.open_choice_menu = Some(*target),
                 _ => {}
             }
         }
@@ -396,8 +396,8 @@ impl HudShared {
                 MenuAction::Exit => {
                     self.pending_commands.push(UiCommand::ExitApp);
                 }
-                MenuAction::SetLanguage(lang) => {
-                    let cmds = self.model.set_language_setting(lang);
+                MenuAction::Choose(target, index) => {
+                    let cmds = self.model.apply_choice(target, usize::from(index));
                     post.invalidate_cc = true;
                     post.apply_commands(&cmds);
                     self.pending_commands.extend(cmds);
@@ -1762,10 +1762,10 @@ fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
 
 /// Shows the language list under `target` (a control of the expanded window): "Automatic"
 /// and every UI language by its own name, with a check on the current setting.
-fn show_language_menu(storage: &Rc<HudStorage>, target: Target) {
+fn show_choice_menu(storage: &Rc<HudStorage>, target: Target) {
     let prev_menu = storage.with_mut(|s| s.active_menu.take()).flatten();
     drop(prev_menu);
-    let Some((cc_hwnd, anchor, theme, exclude, setting, queue_rc)) = storage
+    let Some((cc_hwnd, anchor, theme, exclude, choices, current, queue_rc)) = storage
         .with_mut(|s| {
             let rect = s
                 .layout_rects_for_hwnd(SurfaceKind::ControlCenter)
@@ -1777,7 +1777,8 @@ fn show_language_menu(storage: &Rc<HudStorage>, target: Target) {
                 rect,
                 s.theme,
                 s.model.config.privacy.hide_hud_from_capture,
-                s.model.config.general.language.clone(),
+                s.model.choices_for(target),
+                s.model.current_choice(target),
                 Rc::clone(&s.queued_menu_actions),
             ))
         })
@@ -1785,7 +1786,7 @@ fn show_language_menu(storage: &Rc<HudStorage>, target: Target) {
     else {
         return;
     };
-    if cc_hwnd.is_invalid() {
+    if cc_hwnd.is_invalid() || choices.is_empty() {
         return;
     }
     let mut pt = POINT {
@@ -1798,16 +1799,14 @@ fn show_language_menu(storage: &Rc<HudStorage>, target: Target) {
     let (_, scale) = monitor_work_and_scale_at(pt);
 
     const GLYPH_CHECK: char = '\u{E73E}';
-    let current = crate::strings::Lang::from_code(&setting);
-    let choices = std::iter::once(None).chain(crate::strings::Lang::ALL.into_iter().map(Some));
     let items: Vec<MenuItem> = choices
-        .map(|choice| MenuItem {
-            id: MenuAction::SetLanguage(choice),
-            icon: if choice == current { GLYPH_CHECK } else { ' ' },
-            label: match choice {
-                Some(lang) => lang.native_name(),
-                None => crate::strings::LANGUAGE_AUTO.get(),
-            },
+        .into_iter()
+        .take(u8::MAX as usize)
+        .enumerate()
+        .map(|(i, (value, label))| MenuItem {
+            id: MenuAction::Choose(target, i as u8),
+            icon: if value == current { GLYPH_CHECK } else { ' ' },
+            label,
             enabled: true,
         })
         .collect();
@@ -1888,8 +1887,8 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
     if post.open_switcher {
         open_switcher_window(storage);
     }
-    if let Some(target) = post.open_language_menu {
-        show_language_menu(storage, target);
+    if let Some(target) = post.open_choice_menu {
+        show_choice_menu(storage, target);
     }
     if post.close_switcher {
         close_switcher_window(storage);
@@ -3009,6 +3008,48 @@ mod tests {
             let _ = UpdateWindow(sw);
         }
         assert!(has_dib(&hud, SurfaceKind::QuickSwitcher));
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn clicking_a_pick_list_opens_its_list_and_a_pick_saves_it() {
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        hud.show_control_center();
+        hud.model_mut().tab = crate::model::ControlCenterTab::Display;
+        let (cc_hwnd, btn) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            let btn = s
+                .layout_rects_for_hwnd(SurfaceKind::ControlCenter)
+                .into_iter()
+                .find(|r| r.target == Target::DisplayChooseCurtainStyle)
+                .expect("curtain style pick list")
+                .rect;
+            (s.cc.hwnd, btn)
+        };
+        let lp = LPARAM(
+            (((btn.y + 4.0) as i32 & 0xFFFF) << 16) as isize
+                | ((btn.x + 4.0) as i32 & 0xFFFF) as isize,
+        );
+        unsafe {
+            SendMessageW(cc_hwnd, WM_LBUTTONDOWN, None, Some(lp));
+            SendMessageW(cc_hwnd, WM_LBUTTONUP, None, Some(lp));
+        }
+        let open = unsafe { (*hud.storage.inner.get()).active_menu.is_some() };
+        assert!(open, "the list opens");
+        // Picking "Pure black" (third option) saves it.
+        unsafe {
+            let s = &*hud.storage.inner.get();
+            s.queued_menu_actions
+                .borrow_mut()
+                .push_back(MenuAction::Choose(Target::DisplayChooseCurtainStyle, 2));
+            SendMessageW(cc_hwnd, WM_APP_MENU_ACTION, None, None);
+        }
+        let saved = hud.drain_commands().into_iter().any(|c| {
+            matches!(c, crate::model::UiCommand::SaveConfig(cfg) if cfg.stage.curtain_style == "pure_black")
+        });
+        assert!(saved, "the pick is saved");
     }
 
     #[cfg(feature = "win-integration")]

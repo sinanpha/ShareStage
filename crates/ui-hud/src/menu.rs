@@ -60,16 +60,17 @@ pub enum MenuAction {
     ToggleHdmi,
     ToggleTeams,
     Exit,
-    /// A pick from the language list: a language, or `None` to follow Windows.
-    SetLanguage(Option<crate::strings::Lang>),
+    /// A pick from a settings pick list: option `index` of the list behind `target`
+    /// (see `UiModel::choices_for`).
+    Choose(crate::model::Target, u8),
 }
 
 /// Single row entry in [`AcrylicMenu`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
     pub id: MenuAction,
     pub icon: char,
-    pub label: &'static str,
+    pub label: String,
     pub enabled: bool,
 }
 
@@ -253,7 +254,7 @@ fn measure_menu(items: &[MenuItem], scale: f32) -> MenuLayout {
         } else {
             None
         };
-        max_text = max_text.max(text_width(FontFace::Regular, fs, item.label));
+        max_text = max_text.max(text_width(FontFace::Regular, fs, &item.label));
         rows.push(RowGeometry {
             top: y,
             height: row_h,
@@ -424,7 +425,7 @@ impl MenuState {
                 fg,
             );
 
-            let fitted = fit_text(FontFace::Regular, fs, item.label, max_text_w);
+            let fitted = fit_text(FontFace::Regular, fs, &item.label, max_text_w);
             draw_text_baseline(
                 &mut pm,
                 FontFace::Regular,
@@ -830,13 +831,13 @@ mod tests {
             MenuItem {
                 id: MenuAction::OpenControlCenter,
                 icon: '\u{E713}',
-                label: "Mở bảng điều khiển",
+                label: "Mở bảng điều khiển".into(),
                 enabled: true,
             },
             MenuItem {
                 id: MenuAction::Exit,
                 icon: '\u{E7E8}',
-                label: "Thoát",
+                label: "Thoát".into(),
                 enabled: true,
             },
         ];

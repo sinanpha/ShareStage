@@ -171,7 +171,7 @@ pub enum UiCommand {
     ReloadRealState,
     RestoreMinimizedWindow(WindowId),
     /// Show the language list next to this control.
-    OpenLanguageMenu(Target),
+    OpenChoiceMenu(Target),
 }
 
 /// Interactive hit-test target across all ShareStage HUD surfaces.
@@ -219,10 +219,10 @@ pub enum Target {
     PrivacyRemoveProcess(usize),
     PrivacyResetDefaults,
     HotkeyRow(usize),
-    DisplayCycleMonitor,
-    DisplayCycleTeamsRes,
+    DisplayChooseMonitor,
+    DisplayChooseTeamsRes,
     DisplayToggleHdmiTopmost,
-    DisplayCycleCurtainStyle,
+    DisplayChooseCurtainStyle,
     /// Display: cycle the floating bar opacity (100 → 85 → 70 → 55 %).
     DisplayPillOpacitySlider,
     DisplayCurtainMsgInput,
@@ -1105,6 +1105,102 @@ impl UiModel {
 
     /// Emits a `SaveConfig` command toggling whether the Floating Pill stays pinned on top.
     /// Saves a pick from the language list: a language, or `None` to follow Windows.
+    /// The options of a pick-list setting (`target` is its button), in menu order, as
+    /// `(stored value, label)`. Empty for targets that are not pick lists.
+    pub fn choices_for(&self, target: Target) -> Vec<(String, String)> {
+        let own = |v: &str, label: &str| (v.to_string(), label.to_string());
+        match target {
+            Target::NavLanguage | Target::SettingsLanguage => {
+                std::iter::once(own("auto", strings::LANGUAGE_AUTO.get()))
+                    .chain(
+                        strings::Lang::ALL
+                            .into_iter()
+                            .map(|l| own(l.code(), l.native_name())),
+                    )
+                    .collect()
+            }
+            Target::DisplayChooseMonitor => {
+                std::iter::once(own("", strings::DISPLAY_HDMI_TARGET_AUTO.get()))
+                    .chain(self.monitors.iter().filter(|m| !m.is_primary).map(|m| {
+                        (
+                            m.device_name.clone(),
+                            format!("{} ({} × {})", m.device_name, m.width, m.height),
+                        )
+                    }))
+                    .collect()
+            }
+            Target::DisplayChooseTeamsRes => vec![
+                own("native", strings::DISPLAY_TEAMS_RES_NATIVE.get()),
+                own("1920x1080", strings::DISPLAY_TEAMS_RES_1080P.get()),
+                own("1280x720", strings::DISPLAY_TEAMS_RES_720P.get()),
+            ],
+            Target::DisplayChooseCurtainStyle => vec![
+                own("midnight", strings::DISPLAY_CURTAIN_MIDNIGHT.get()),
+                own("slate_text", strings::DISPLAY_CURTAIN_SLATE.get()),
+                own("pure_black", strings::DISPLAY_CURTAIN_BLACK.get()),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The stored value a pick-list setting has now, matched to its options.
+    pub fn current_choice(&self, target: Target) -> String {
+        let g = &self.config.general;
+        match target {
+            Target::NavLanguage | Target::SettingsLanguage => {
+                { strings::Lang::from_code(&g.language).map_or("auto", strings::Lang::code) }
+                    .to_string()
+            }
+            Target::DisplayChooseMonitor => g.preferred_hdmi_device.clone(),
+            Target::DisplayChooseTeamsRes => match g.teams_stage_resolution.as_str() {
+                "1920x1080" | "1280x720" => g.teams_stage_resolution.clone(),
+                _ => "native".to_string(),
+            },
+            Target::DisplayChooseCurtainStyle => match self.config.stage.curtain_style.as_str() {
+                "slate_text" => "slate_text",
+                "pure_black" | "solid_black" => "pure_black",
+                _ => "midnight",
+            }
+            .to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// The label of a pick-list setting's current option (what its button shows).
+    pub fn current_choice_label(&self, target: Target) -> String {
+        let current = self.current_choice(target);
+        self.choices_for(target)
+            .into_iter()
+            .find(|(v, _)| *v == current)
+            .map(|(_, label)| label)
+            .unwrap_or(current)
+    }
+
+    /// Applies option `index` of `target`'s pick list (as listed by [`Self::choices_for`]).
+    pub fn apply_choice(&mut self, target: Target, index: usize) -> Vec<UiCommand> {
+        let Some((value, _)) = self.choices_for(target).into_iter().nth(index) else {
+            return Vec::new();
+        };
+        if value == self.current_choice(target) {
+            return Vec::new();
+        }
+        match target {
+            Target::NavLanguage | Target::SettingsLanguage => {
+                self.set_language_setting(strings::Lang::from_code(&value))
+            }
+            Target::DisplayChooseMonitor => {
+                self.save_config_with(|cfg| cfg.general.preferred_hdmi_device = value)
+            }
+            Target::DisplayChooseTeamsRes => {
+                self.save_config_with(|cfg| cfg.general.teams_stage_resolution = value)
+            }
+            Target::DisplayChooseCurtainStyle => {
+                self.save_config_with(|cfg| cfg.stage.curtain_style = value)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub fn set_language_setting(&mut self, lang: Option<strings::Lang>) -> Vec<UiCommand> {
         let code = lang.map_or("auto", strings::Lang::code);
         if self.config.general.language == code {
@@ -1173,7 +1269,7 @@ impl UiModel {
                 self.recorder.action_id = Some("quick_switcher".to_string());
                 vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
             }
-            Target::NavLanguage => vec![UiCommand::OpenLanguageMenu(target)],
+            Target::NavLanguage => vec![UiCommand::OpenChoiceMenu(target)],
 
             Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
             Target::PillSettings => vec![UiCommand::ToggleExpanded],
@@ -1269,47 +1365,16 @@ impl UiModel {
                 Vec::new()
             }
 
-            Target::DisplayCycleMonitor => {
-                let mut candidates: Vec<String> = vec![String::new()];
-                for mon in &self.monitors {
-                    if !mon.is_primary {
-                        candidates.push(mon.device_name.clone());
-                    }
-                }
-                let next_device = match candidates
-                    .iter()
-                    .position(|d| *d == self.config.general.preferred_hdmi_device)
-                {
-                    Some(pos) => candidates[(pos + 1) % candidates.len()].clone(),
-                    None => candidates.into_iter().nth(1).unwrap_or_default(),
-                };
-                self.save_config_with(|cfg| {
-                    cfg.general.preferred_hdmi_device = next_device;
-                })
+            Target::DisplayChooseMonitor | Target::DisplayChooseTeamsRes => {
+                vec![UiCommand::OpenChoiceMenu(target)]
             }
-            Target::DisplayCycleTeamsRes => self.save_config_with(|cfg| {
-                cfg.general.teams_stage_resolution =
-                    match cfg.general.teams_stage_resolution.as_str() {
-                        "native" => "1920x1080".to_string(),
-                        "1920x1080" => "1280x720".to_string(),
-                        _ => "native".to_string(),
-                    };
-            }),
             Target::DisplayToggleHdmiTopmost => {
                 self.hdmi_topmost = !self.hdmi_topmost;
                 vec![UiCommand::SetHdmiTopmost(self.hdmi_topmost)]
             }
             // Set by dragging (mouse) or the arrow keys, not by a click.
             Target::DisplayPillOpacitySlider => Vec::new(),
-            Target::DisplayCycleCurtainStyle => self.save_config_with(|cfg| {
-                // Midnight blue → slate with the message → pure black → midnight blue.
-                cfg.stage.curtain_style = match cfg.stage.curtain_style.as_str() {
-                    "slate_text" => "pure_black",
-                    "pure_black" | "solid_black" => "midnight",
-                    _ => "slate_text",
-                }
-                .to_string();
-            }),
+            Target::DisplayChooseCurtainStyle => vec![UiCommand::OpenChoiceMenu(target)],
             Target::DisplayCurtainMsgInput => {
                 self.curtain_msg_input.focused = true;
                 Vec::new()
@@ -1329,7 +1394,7 @@ impl UiModel {
             Target::SettingsToggleAutoHdmi => self.save_config_with(|cfg| {
                 cfg.general.auto_attach_hdmi = !cfg.general.auto_attach_hdmi;
             }),
-            Target::SettingsLanguage => vec![UiCommand::OpenLanguageMenu(target)],
+            Target::SettingsLanguage => vec![UiCommand::OpenChoiceMenu(target)],
             Target::SettingsOpenConfig => vec![UiCommand::OpenConfigFile],
             Target::SettingsOpenLogs => vec![UiCommand::OpenLogsDir],
 
@@ -2035,37 +2100,40 @@ mod tests {
     }
 
     #[test]
-    fn curtain_style_cycles_with_canonical_pure_black_and_solid_black_alias() {
+    fn curtain_style_is_picked_from_a_list_with_the_current_one_marked() {
         let mut m = UiModel::new_for_test();
         assert_eq!(m.config.stage.curtain_style, "midnight");
         m.tab = ControlCenterTab::Display;
         let rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
         let btn = rects
             .iter()
-            .find(|r| r.target == Target::DisplayCycleCurtainStyle)
+            .find(|r| r.target == Target::DisplayChooseCurtainStyle)
             .expect("curtain style button")
             .rect;
-
         m.handle(UiEvent::MouseDown(btn.x + 4.0, btn.y + 4.0), &rects);
         let cmds = m.handle(UiEvent::MouseUp(btn.x + 4.0, btn.y + 4.0), &rects);
-        match cmds.as_slice() {
-            [UiCommand::SaveConfig(cfg)] => {
-                assert_eq!(cfg.stage.curtain_style, "slate_text");
-            }
-            other => panic!("expected SaveConfig with slate_text, got {other:?}"),
-        }
+        assert_eq!(
+            cmds,
+            vec![UiCommand::OpenChoiceMenu(Target::DisplayChooseCurtainStyle)]
+        );
 
-        // Backward-compatible alias "solid_black" cycles on to the default midnight blue.
-        m.busy_keys.clear();
+        let t = Target::DisplayChooseCurtainStyle;
+        let values: Vec<String> = m.choices_for(t).into_iter().map(|(v, _)| v).collect();
+        assert_eq!(values, ["midnight", "slate_text", "pure_black"]);
+        assert_eq!(m.current_choice(t), "midnight");
+        assert_eq!(
+            m.current_choice_label(t),
+            strings::DISPLAY_CURTAIN_MIDNIGHT.get()
+        );
+        assert_eq!(
+            saved_config(&m.apply_choice(t, 2)).stage.curtain_style,
+            "pure_black"
+        );
+        // Picking the option already in use saves nothing.
+        assert!(m.apply_choice(t, 0).is_empty());
+        // The old "solid_black" name counts as pure black.
         m.config.stage.curtain_style = "solid_black".to_string();
-        m.handle(UiEvent::MouseDown(btn.x + 4.0, btn.y + 4.0), &rects);
-        let cmds2 = m.handle(UiEvent::MouseUp(btn.x + 4.0, btn.y + 4.0), &rects);
-        match cmds2.as_slice() {
-            [UiCommand::SaveConfig(cfg)] => {
-                assert_eq!(cfg.stage.curtain_style, "midnight");
-            }
-            other => panic!("expected SaveConfig with midnight, got {other:?}"),
-        }
+        assert_eq!(m.current_choice(t), "pure_black");
     }
 
     #[test]
@@ -2157,29 +2225,36 @@ mod tests {
     }
 
     #[test]
-    fn display_teams_resolution_cycles_native_1080p_720p() {
+    fn hdmi_display_and_meet_resolution_are_picked_from_lists() {
         let mut m = UiModel::new_for_test();
-        m.tab = ControlCenterTab::Display;
         assert_eq!(m.config.general.teams_stage_resolution, "native");
-        let rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
-        let btn = rects
-            .iter()
-            .find(|r| r.target == Target::DisplayCycleTeamsRes)
-            .expect("teams res button")
-            .rect;
+        let res = Target::DisplayChooseTeamsRes;
+        let values: Vec<String> = m.choices_for(res).into_iter().map(|(v, _)| v).collect();
+        assert_eq!(values, ["native", "1920x1080", "1280x720"]);
+        m.busy_keys.clear();
+        let cfg = saved_config(&m.apply_choice(res, 2));
+        assert_eq!(cfg.general.teams_stage_resolution, "1280x720");
 
-        for expected in ["1920x1080", "1280x720", "native"] {
-            m.busy_keys.clear();
-            m.handle(UiEvent::MouseDown(btn.x + 4.0, btn.y + 4.0), &rects);
-            let cmds = m.handle(UiEvent::MouseUp(btn.x + 4.0, btn.y + 4.0), &rects);
-            match cmds.as_slice() {
-                [UiCommand::SaveConfig(cfg)] => {
-                    assert_eq!(cfg.general.teams_stage_resolution, expected);
-                    m.config = cfg.clone();
-                }
-                other => panic!("expected SaveConfig with {expected}, got {other:?}"),
-            }
-        }
+        // The HDMI list is "first secondary display" followed by every secondary display.
+        let mon = Target::DisplayChooseMonitor;
+        let first = m.choices_for(mon);
+        assert_eq!(
+            first[0],
+            (
+                String::new(),
+                strings::DISPLAY_HDMI_TARGET_AUTO.get().to_string()
+            )
+        );
+        assert_eq!(
+            first.len(),
+            1 + m.monitors.iter().filter(|x| !x.is_primary).count()
+        );
+        assert_eq!(
+            m.current_choice_label(mon),
+            strings::DISPLAY_HDMI_TARGET_AUTO.get()
+        );
+        // Out-of-range picks do nothing.
+        assert!(m.apply_choice(mon, 99).is_empty());
     }
 
     /// The config a command list asks the runtime to save; panics if there is none.
@@ -2233,11 +2308,11 @@ mod tests {
         let mut m = UiModel::new_for_test();
         assert_eq!(
             m.activate_target(Target::NavLanguage),
-            vec![UiCommand::OpenLanguageMenu(Target::NavLanguage)]
+            vec![UiCommand::OpenChoiceMenu(Target::NavLanguage)]
         );
         assert_eq!(
             m.activate_target(Target::SettingsLanguage),
-            vec![UiCommand::OpenLanguageMenu(Target::SettingsLanguage)]
+            vec![UiCommand::OpenChoiceMenu(Target::SettingsLanguage)]
         );
         match m.set_language_setting(Some(strings::Lang::Ja)).as_slice() {
             [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.language, "ja"),

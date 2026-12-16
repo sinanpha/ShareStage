@@ -12,6 +12,16 @@ pub const PILL_GRIP_W: f32 = 16.0;
 /// The window-name chip on the bar. HDMI and Meet live in the switcher, so the name gets
 /// their room and the bar keeps its width.
 pub const PILL_SOURCE_W: f32 = 304.0;
+/// The pick-list button of a settings card whose top is at `y`.
+pub fn choice_rect(content_x: f32, content_w: f32, y: f32) -> RectF {
+    RectF {
+        x: content_x + content_w - CARD_PADDING - CHOICE_WIDTH,
+        y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+        width: CHOICE_WIDTH,
+        height: BUTTON_HEIGHT,
+    }
+}
+
 /// Width of the text-only navigation column.
 const NAV_WIDTH: f32 = 150.0;
 const NAV_ITEM_HEIGHT: f32 = 40.0;
@@ -26,6 +36,8 @@ const SWITCH_WIDTH: f32 = 40.0;
 const SWITCH_HEIGHT: f32 = 20.0;
 const BUTTON_HEIGHT: f32 = 32.0;
 const BUTTON_MIN_WIDTH: f32 = 120.0;
+/// Width of a pick-list button (the current option and a chevron; a click opens the list).
+pub const CHOICE_WIDTH: f32 = 200.0;
 const DIALOG_PADDING: f32 = 24.0;
 const DIALOG_FOOTER_HEIGHT: f32 = 80.0;
 
@@ -574,25 +586,15 @@ pub fn compute_control_center_layout(
             let sw_x = content_x + content_w - CARD_PADDING - SWITCH_WIDTH;
 
             ctx.push(
-                Target::DisplayCycleMonitor,
-                RectF {
-                    x: btn_x,
-                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
-                    width: BUTTON_MIN_WIDTH,
-                    height: BUTTON_HEIGHT,
-                },
+                Target::DisplayChooseMonitor,
+                choice_rect(content_x, content_w, y),
                 true,
             );
             y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
             ctx.push(
-                Target::DisplayCycleTeamsRes,
-                RectF {
-                    x: btn_x,
-                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
-                    width: BUTTON_MIN_WIDTH,
-                    height: BUTTON_HEIGHT,
-                },
+                Target::DisplayChooseTeamsRes,
+                choice_rect(content_x, content_w, y),
                 true,
             );
             y += CARD_HEIGHT_DESC + SIBLING_GAP;
@@ -617,13 +619,8 @@ pub fn compute_control_center_layout(
             y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
             ctx.push(
-                Target::DisplayCycleCurtainStyle,
-                RectF {
-                    x: btn_x,
-                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
-                    width: BUTTON_MIN_WIDTH,
-                    height: BUTTON_HEIGHT,
-                },
+                Target::DisplayChooseCurtainStyle,
+                choice_rect(content_x, content_w, y),
                 true,
             );
             y += CARD_HEIGHT_DESC + GROUP_GAP;
@@ -683,12 +680,7 @@ pub fn compute_control_center_layout(
 
             ctx.push(
                 Target::SettingsLanguage,
-                RectF {
-                    x: btn_x,
-                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
-                    width: BUTTON_MIN_WIDTH,
-                    height: BUTTON_HEIGHT,
-                },
+                choice_rect(content_x, content_w, y),
                 true,
             );
             y += CARD_HEIGHT_DESC + GROUP_GAP;

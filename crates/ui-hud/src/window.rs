@@ -1465,7 +1465,7 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
             s.pill.hwnd,
             w.round() as i32,
             h.round() as i32,
-            s.model.config.general.pill_opacity,
+            s.model.pill_opacity(),
         )
     };
     if hwnd.is_invalid() {

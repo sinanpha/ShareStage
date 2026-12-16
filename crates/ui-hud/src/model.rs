@@ -96,6 +96,8 @@ pub struct UiModel {
     pub curtain_msg_input: TextInputState,
     pub privacy_manage_open: bool,
     pub pip_hovered: bool,
+    /// Bar opacity while the slider is being dragged (saved on release).
+    pub pill_opacity_drag: Option<u8>,
     pub busy_keys: HashSet<String>,
     pub status_banner: Option<String>,
     pub hover: Option<Target>,
@@ -222,7 +224,7 @@ pub enum Target {
     DisplayToggleHdmiTopmost,
     DisplayCycleCurtainStyle,
     /// Display: cycle the floating bar opacity (100 → 85 → 70 → 55 %).
-    DisplayCyclePillOpacity,
+    DisplayPillOpacitySlider,
     DisplayCurtainMsgInput,
     DisplayCurtainMsgSave,
     SettingsToggleAutostart,
@@ -280,6 +282,7 @@ impl UiModel {
             },
             privacy_manage_open: false,
             pip_hovered: false,
+            pill_opacity_drag: None,
             busy_keys: HashSet::new(),
             status_banner: None,
             hover: None,
@@ -661,6 +664,12 @@ impl UiModel {
                 }
             }
             UiEvent::MouseMove(x, y) => {
+                if self.pressed == Some(Target::DisplayPillOpacitySlider)
+                    && self.pill_opacity_drag.is_some()
+                {
+                    self.pill_opacity_drag = slider_value_at(rects, x);
+                    return Vec::new();
+                }
                 let hit = crate::layout::hit_test(rects, x, y);
                 self.hover = hit;
                 self.pip_hovered = matches!(hit, Some(Target::PillStatusDot));
@@ -672,6 +681,8 @@ impl UiModel {
                 Vec::new()
             }
             UiEvent::CaptureChanged => {
+                // Capture lost mid-drag: the slider goes back to the saved value.
+                self.pill_opacity_drag = None;
                 self.pressed = None;
                 Vec::new()
             }
@@ -700,6 +711,9 @@ impl UiModel {
                 }
                 self.keyboard_focus = None;
                 self.pressed = hit;
+                if hit == Some(Target::DisplayPillOpacitySlider) {
+                    self.pill_opacity_drag = slider_value_at(rects, x);
+                }
                 self.sync_input_focus_from_target(hit);
                 if !matches!(hit, Some(Target::HotkeyRow(_))) {
                     self.recorder.action_id = None;
@@ -707,6 +721,16 @@ impl UiModel {
                 Vec::new()
             }
             UiEvent::MouseUp(x, y) => {
+                if self.pressed == Some(Target::DisplayPillOpacitySlider) {
+                    self.pressed = None;
+                    self.hover = crate::layout::hit_test(rects, x, y);
+                    let value = slider_value_at(rects, x).or(self.pill_opacity_drag.take());
+                    self.pill_opacity_drag = None;
+                    return match value {
+                        Some(v) => self.set_pill_opacity(v),
+                        None => Vec::new(),
+                    };
+                }
                 let pressed = self.pressed.take();
                 let released_on = crate::layout::hit_test(rects, x, y);
                 self.hover = released_on;
@@ -807,6 +831,20 @@ impl UiModel {
                 return vec![UiCommand::RebindHotkey { action, chord }];
             }
             return Vec::new();
+        }
+
+        // Arrow keys move the focused bar-opacity slider.
+        if self.keyboard_focus == Some(Target::DisplayPillOpacitySlider)
+            && matches!(self.dialog, DialogState::None)
+            && (vk == VK_LEFT || vk == VK_RIGHT)
+        {
+            let cur = self.config.general.pill_opacity;
+            let next = if vk == VK_LEFT {
+                cur.saturating_sub(PILL_OPACITY_STEP)
+            } else {
+                cur.saturating_add(PILL_OPACITY_STEP)
+            };
+            return self.set_pill_opacity(next);
         }
 
         if vk == VK_ESCAPE {
@@ -1081,6 +1119,21 @@ impl UiModel {
         })
     }
 
+    /// The bar opacity to show now: the dragged value while the slider is held.
+    pub fn pill_opacity(&self) -> u8 {
+        self.pill_opacity_drag
+            .unwrap_or(self.config.general.pill_opacity)
+    }
+
+    /// Saves bar opacity `percent` (clamped to the slider's range) if it changed.
+    pub fn set_pill_opacity(&mut self, percent: u8) -> Vec<UiCommand> {
+        let v = percent.clamp(PILL_OPACITY_MIN, 100);
+        if v == self.config.general.pill_opacity {
+            return Vec::new();
+        }
+        self.save_config_with(|cfg| cfg.general.pill_opacity = v)
+    }
+
     fn save_config_with(&mut self, mutate: impl FnOnce(&mut AppConfig)) -> Vec<UiCommand> {
         let mut next = self.config.clone();
         mutate(&mut next);
@@ -1246,9 +1299,8 @@ impl UiModel {
                 self.hdmi_topmost = !self.hdmi_topmost;
                 vec![UiCommand::SetHdmiTopmost(self.hdmi_topmost)]
             }
-            Target::DisplayCyclePillOpacity => self.save_config_with(|cfg| {
-                cfg.general.pill_opacity = next_pill_opacity(cfg.general.pill_opacity);
-            }),
+            // Set by dragging (mouse) or the arrow keys, not by a click.
+            Target::DisplayPillOpacitySlider => Vec::new(),
             Target::DisplayCycleCurtainStyle => self.save_config_with(|cfg| {
                 // Soft gray → slate with the message → pure black → soft gray.
                 cfg.stage.curtain_style = match cfg.stage.curtain_style.as_str() {
@@ -1397,14 +1449,28 @@ impl UiModel {
     }
 }
 
-/// The floating bar opacity after a click on its button: 100 → 85 → 70 → 55 → 100 %.
-pub fn next_pill_opacity(current: u8) -> u8 {
-    match current {
-        86..=u8::MAX => 85,
-        71..=85 => 70,
-        56..=70 => 55,
-        _ => 100,
-    }
+/// Lowest bar opacity the slider allows (the bar must stay visible).
+pub const PILL_OPACITY_MIN: u8 = 30;
+/// Step of the arrow keys on the bar-opacity slider.
+pub const PILL_OPACITY_STEP: u8 = 5;
+
+/// Slider value (percent, `PILL_OPACITY_MIN..=100`) at x position `x` on the opacity slider.
+fn slider_value_at(rects: &[LayoutRect], x: f32) -> Option<u8> {
+    let r = rects
+        .iter()
+        .find(|r| r.target == Target::DisplayPillOpacitySlider)?
+        .rect;
+    Some(slider_value_in(r.x, r.width, x))
+}
+
+/// Slider value for `x` on a track `track_x..track_x + track_w` (pixels), ends inset by
+/// half a knob so the extremes are easy to hit.
+pub fn slider_value_in(track_x: f32, track_w: f32, x: f32) -> u8 {
+    let inset = (track_w * 0.06).min(10.0);
+    let usable = (track_w - inset * 2.0).max(1.0);
+    let t = ((x - track_x - inset) / usable).clamp(0.0, 1.0);
+    let min = PILL_OPACITY_MIN as f32;
+    (min + t * (100.0 - min)).round() as u8
 }
 
 fn matches_query(info: &WindowInfo, query_lower: &str) -> bool {
@@ -2199,18 +2265,66 @@ mod tests {
     }
 
     #[test]
-    fn bar_opacity_defaults_to_85_and_cycles() {
+    fn bar_opacity_defaults_to_85_and_follows_the_slider() {
         let mut m = UiModel::new_for_test();
         assert_eq!(m.config.general.pill_opacity, 85);
-        assert_eq!(
-            [100, 85, 70, 55, 30].map(next_pill_opacity),
-            [85, 70, 55, 100, 100]
-        );
-        match m
-            .activate_target(Target::DisplayCyclePillOpacity)
-            .as_slice()
-        {
-            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.pill_opacity, 70),
+        assert_eq!(m.pill_opacity(), 85);
+        // Ends of a 200 px track (inset 10 px) and its middle.
+        assert_eq!(slider_value_in(100.0, 200.0, 50.0), PILL_OPACITY_MIN);
+        assert_eq!(slider_value_in(100.0, 200.0, 110.0), PILL_OPACITY_MIN);
+        assert_eq!(slider_value_in(100.0, 200.0, 290.0), 100);
+        assert_eq!(slider_value_in(100.0, 200.0, 400.0), 100);
+        assert_eq!(slider_value_in(100.0, 200.0, 200.0), 65);
+
+        let slider = LayoutRect {
+            target: Target::DisplayPillOpacitySlider,
+            rect: core_domain::RectF {
+                x: 100.0,
+                y: 0.0,
+                width: 200.0,
+                height: 32.0,
+            },
+            focusable: true,
+        };
+        let rects = [slider];
+        // Drag: the bar previews the value, nothing is saved until release.
+        assert!(m.handle(UiEvent::MouseDown(200.0, 16.0), &rects).is_empty());
+        assert_eq!(m.pill_opacity(), 65);
+        assert!(m.handle(UiEvent::MouseMove(260.0, 90.0), &rects).is_empty());
+        let dragged = m.pill_opacity();
+        assert!(dragged > 65, "follows the pointer even off the track");
+        match m.handle(UiEvent::MouseUp(260.0, 90.0), &rects).as_slice() {
+            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.pill_opacity, dragged),
+            other => panic!("expected SaveConfig, got {other:?}"),
+        }
+        assert_eq!(m.pill_opacity_drag, None);
+
+        // Losing the mouse mid-drag goes back to the saved value.
+        m.busy_keys.clear();
+        m.handle(UiEvent::MouseDown(110.0, 16.0), &rects);
+        assert_eq!(m.pill_opacity(), PILL_OPACITY_MIN);
+        m.handle(UiEvent::CaptureChanged, &rects);
+        assert_eq!(m.pill_opacity(), 85);
+
+        // Arrow keys step by 5 when the slider has focus, within 30..=100.
+        m.keyboard_focus = Some(Target::DisplayPillOpacitySlider);
+        let key = |vk| UiEvent::KeyDown {
+            vk,
+            shift: false,
+            ctrl: false,
+            is_repeat: false,
+        };
+        match m.handle(key(VK_RIGHT), &rects).as_slice() {
+            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.pill_opacity, 90),
+            other => panic!("expected SaveConfig, got {other:?}"),
+        }
+        m.busy_keys.clear(); // the save finished
+        m.config.general.pill_opacity = 100;
+        assert!(m.handle(key(VK_RIGHT), &rects).is_empty(), "already at 100");
+        m.busy_keys.clear(); // the save finished
+        m.config.general.pill_opacity = 32;
+        match m.handle(key(VK_LEFT), &rects).as_slice() {
+            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.pill_opacity, 30),
             other => panic!("expected SaveConfig, got {other:?}"),
         }
     }

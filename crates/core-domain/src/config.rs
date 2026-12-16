@@ -166,7 +166,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 3,
             general: GeneralConfig::default(),
             stage: StageConfig::default(),
             privacy: PrivacyConfig::default(),
@@ -215,6 +215,13 @@ pub fn load_config_or_default(path: &Path) -> (AppConfig, Option<String>) {
                     cfg.general.teams_stage_resolution = "native".to_string();
                 }
                 cfg.schema_version = 2;
+            }
+            if cfg.schema_version < 3 {
+                // Black was the curtain default before soft gray: move files still on it.
+                if cfg.stage.curtain_style == "pure_black" {
+                    cfg.stage.curtain_style = "soft_gray".to_string();
+                }
+                cfg.schema_version = 3;
             }
             (cfg, None)
         }
@@ -327,7 +334,7 @@ mod tests {
 
         let (missing_cfg, missing_warn) = load_config_or_default(&cfg_path);
         assert!(missing_warn.is_none());
-        assert_eq!(missing_cfg.schema_version, 2);
+        assert_eq!(missing_cfg.schema_version, 3);
         assert_eq!(missing_cfg.privacy.blocked_processes.len(), 12);
         assert_eq!(missing_cfg.general.teams_stage_resolution, "native");
         assert!(missing_cfg.general.pill_pinned);
@@ -337,7 +344,7 @@ mod tests {
 
         let (corrupt_cfg, corrupt_warn) = load_config_or_default(&cfg_path);
         assert!(corrupt_warn.is_some());
-        assert_eq!(corrupt_cfg.schema_version, 2);
+        assert_eq!(corrupt_cfg.schema_version, 3);
         assert_eq!(corrupt_cfg.privacy.blocked_processes.len(), 12);
         assert_eq!(corrupt_cfg.general.teams_stage_resolution, "native");
         assert!(corrupt_cfg.general.pill_pinned);
@@ -391,11 +398,40 @@ mod tests {
     }
 
     #[test]
+    fn the_old_black_curtain_default_becomes_soft_gray_once_and_a_later_choice_stays() {
+        let dir = TempDirGuard::new("curtain_v3");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "schema_version = 2\n[stage]\ncurtain_style = \"pure_black\"\n",
+        )
+        .expect("write v2 config");
+        let (cfg, warn) = load_config_or_default(&cfg_path);
+        assert!(warn.is_none());
+        assert_eq!(cfg.stage.curtain_style, "soft_gray");
+        assert_eq!(cfg.schema_version, 3);
+
+        std::fs::write(
+            &cfg_path,
+            "schema_version = 3\n[stage]\ncurtain_style = \"pure_black\"\n",
+        )
+        .expect("write v3 config");
+        let (kept, _) = load_config_or_default(&cfg_path);
+        assert_eq!(
+            kept.stage.curtain_style, "pure_black",
+            "chosen after the change"
+        );
+    }
+
+    #[test]
     fn solid_black_curtain_style_normalizes_to_pure_black_on_load() {
         let dir = TempDirGuard::new("curtain_alias");
         let cfg_path = dir.path().join("config.toml");
-        std::fs::write(&cfg_path, "[stage]\ncurtain_style = \"solid_black\"\n")
-            .expect("write legacy curtain_style");
+        std::fs::write(
+            &cfg_path,
+            "schema_version = 3\n[stage]\ncurtain_style = \"solid_black\"\n",
+        )
+        .expect("write legacy curtain_style");
 
         let (cfg, warn) = load_config_or_default(&cfg_path);
         assert!(warn.is_none());
@@ -414,7 +450,7 @@ mod tests {
 
         let (cfg, warn) = load_config_or_default(&cfg_path);
         assert!(warn.is_none());
-        assert_eq!(cfg.schema_version, 2);
+        assert_eq!(cfg.schema_version, 3);
         assert_eq!(cfg.general.teams_stage_resolution, "1920x1080");
         assert_eq!(cfg.general.pill_position, [760, 12]);
         assert!(cfg.general.pill_pinned);
@@ -436,7 +472,7 @@ mod tests {
         .expect("write v1 config");
         let (migrated, warn1) = load_config_or_default(&cfg_path);
         assert!(warn1.is_none());
-        assert_eq!(migrated.schema_version, 2);
+        assert_eq!(migrated.schema_version, 3);
         assert_eq!(migrated.general.teams_stage_resolution, "native");
         assert!(migrated.general.pill_pinned);
 
@@ -447,7 +483,7 @@ mod tests {
         .expect("write v2 config");
         let (kept, warn2) = load_config_or_default(&cfg_path);
         assert!(warn2.is_none());
-        assert_eq!(kept.schema_version, 2);
+        assert_eq!(kept.schema_version, 3);
         assert_eq!(kept.general.teams_stage_resolution, "1280x720");
     }
 

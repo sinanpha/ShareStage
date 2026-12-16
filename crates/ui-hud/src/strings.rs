@@ -260,8 +260,8 @@ define_strings! {
     DISPLAY_HDMI_TOPMOST_DESC = "Giữ màn chiếu HDMI không bị thanh tác vụ che khuất" | "Keep the HDMI presentation from being covered by the taskbar" | "防止 HDMI 演示被任务栏遮挡" | "HDMI の表示がタスクバーに隠れないようにします" | "HDMI 발표 화면이 작업 표시줄에 가려지지 않게 합니다";
     DISPLAY_CURTAIN_STYLE_TITLE = "Kiểu màn che riêng tư" | "Privacy curtain style" | "隐私幕布样式" | "プライバシーカーテンのスタイル" | "가림 화면 스타일";
     DISPLAY_PILL_OPACITY_TITLE = "Độ đậm của thanh nổi" | "Floating bar opacity" | "浮动栏不透明度" | "フローティングバーの不透明度" | "플로팅 바 불투명도";
-    DISPLAY_PILL_OPACITY_DESC = "Thanh hơi trong để thấy nội dung phía sau" | "A little see-through so what is behind stays visible" | "略微透明，可看到后方内容" | "少し透かして後ろの内容が見えるようにします" | "살짝 투명하게 해 뒤의 내용이 보이게 합니다";
-    DISPLAY_CURTAIN_GRAY = "Xám dịu" | "Soft gray" | "柔和灰" | "ソフトグレー" | "부드러운 회색";
+    DISPLAY_PILL_OPACITY_DESC = "Kéo để chỉnh độ trong" | "Drag to adjust" | "拖动调整透明度" | "ドラッグで透明度を調整" | "끌어서 투명도 조절";
+    DISPLAY_CURTAIN_GRAY = "Xám nhạt" | "Light gray" | "浅灰" | "ライトグレー" | "연한 회색";
     DISPLAY_CURTAIN_SLATE = "Màn chờ tối dịu" | "Soft dark screen" | "柔和深色" | "落ち着いたダーク" | "부드러운 어두운 화면";
     DISPLAY_CURTAIN_BLACK = "Đen thuần" | "Pure black" | "纯黑" | "真っ黒" | "완전한 검정";
     DISPLAY_CURTAIN_MSG_TITLE = "Thông điệp trên màn che" | "Curtain message" | "幕布提示文字" | "カーテンのメッセージ" | "가림 화면 메시지";

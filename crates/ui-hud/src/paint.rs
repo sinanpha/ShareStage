@@ -480,6 +480,89 @@ fn draw_action_card(
     draw_button(pm, cx, btn_r, btn_label, ButtonKind::Secondary, target);
 }
 
+/// The bar-opacity card: title and description, a slider and the value in percent.
+fn draw_opacity_slider_card(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    model: &UiModel,
+    content_x: f32,
+    content_w: f32,
+    y: f32,
+) {
+    let target = Target::DisplayPillOpacitySlider;
+    let card_r = cx.snap(content_x, y, content_w, CARD_HEIGHT_DESC);
+    draw_settings_card(pm, cx, card_r, false);
+    let hit = crate::layout::pill_opacity_slider_rect(content_x, content_w, y);
+    let hit_r = cx.snap(hit.x, hit.y, hit.width, hit.height);
+    let text_x = card_r.x + cx.px(CARD_PADDING);
+    let max_w = (hit_r.x - cx.px(12.0) - text_x).max(20.0);
+    draw_card_text(
+        pm,
+        cx,
+        text_x,
+        card_r.y + card_r.height * 0.5,
+        max_w,
+        strings::DISPLAY_PILL_OPACITY_TITLE.get(),
+        Some((strings::DISPLAY_PILL_OPACITY_DESC.get(), cx.pal.text2)),
+    );
+
+    let value = model.pill_opacity();
+    let min = crate::model::PILL_OPACITY_MIN as f32;
+    let t = ((value as f32 - min) / (100.0 - min)).clamp(0.0, 1.0);
+    // Same inset as the value mapping, so the knob sits where the pointer is.
+    let inset = (hit_r.width * 0.06).min(cx.px(10.0));
+    let track_x = hit_r.x + inset;
+    let track_w = (hit_r.width - inset * 2.0).max(1.0);
+    let mid_y = hit_r.y + hit_r.height * 0.5;
+    let track_h = cx.px(4.0);
+    let track = RectF {
+        x: track_x,
+        y: mid_y - track_h * 0.5,
+        width: track_w,
+        height: track_h,
+    };
+    fill_rounded_rect(pm, track, track_h * 0.5, cx.pal.switch_off);
+    stroke_rounded_rect_inset(pm, track, track_h * 0.5, cx.pal.control_stroke);
+    let knob_x = track_x + track_w * t;
+    fill_rounded_rect(
+        pm,
+        RectF {
+            width: (knob_x - track_x).max(track_h),
+            ..track
+        },
+        track_h * 0.5,
+        cx.accent,
+    );
+    let active = cx.is_hovered(target) || cx.is_pressed(target);
+    let outer = cx.px(10.0);
+    let inner = if cx.is_pressed(target) {
+        cx.px(5.0)
+    } else if active {
+        cx.px(7.0)
+    } else {
+        cx.px(6.0)
+    };
+    fill_circle(pm, knob_x, mid_y, outer, cx.pal.control_stroke);
+    fill_circle(pm, knob_x, mid_y, outer - cx.px(1.0), cx.pal.control);
+    fill_circle(pm, knob_x, mid_y, inner, cx.accent);
+
+    let label = format!("{value}%");
+    let value_r = RectF {
+        x: hit_r.x + hit_r.width,
+        y: hit_r.y,
+        width: cx.px(crate::layout::OPACITY_VALUE_W),
+        height: hit_r.height,
+    };
+    draw_text_centered(
+        pm,
+        FontFace::Regular,
+        cx.fs(FS_BODY),
+        &label,
+        value_r,
+        cx.pal.text,
+    );
+}
+
 fn draw_pip_preview_box(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
@@ -1766,18 +1849,7 @@ fn paint_tab_display(
     );
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
-    let opacity_label = format!("{}%", model.config.general.pill_opacity);
-    draw_action_card(
-        pm,
-        cx,
-        content_x,
-        content_w,
-        y,
-        strings::DISPLAY_PILL_OPACITY_TITLE.get(),
-        strings::DISPLAY_PILL_OPACITY_DESC.get(),
-        &opacity_label,
-        Target::DisplayCyclePillOpacity,
-    );
+    draw_opacity_slider_card(pm, cx, model, content_x, content_w, y);
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
     let style_desc = match model.config.stage.curtain_style.as_str() {

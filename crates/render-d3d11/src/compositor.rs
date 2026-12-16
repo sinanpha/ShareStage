@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 
 const SLATE_BG: [f32; 4] = [15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 1.0];
 const PURE_BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-const SOFT_GRAY: [f32; 4] = [72.0 / 255.0, 75.0 / 255.0, 80.0 / 255.0, 1.0];
+const SOFT_GRAY: [f32; 4] = [150.0 / 255.0, 155.0 / 255.0, 162.0 / 255.0, 1.0];
 const SLATE_CARD_COLOR: [f32; 4] = [30.0 / 255.0, 41.0 / 255.0, 59.0 / 255.0, 1.0];
 const SLATE_ACCENT_COLOR: [f32; 4] = [51.0 / 255.0, 65.0 / 255.0, 85.0 / 255.0, 1.0];
 const SPLIT_DIVIDER_COLOR: [f32; 4] = [30.0 / 255.0, 41.0 / 255.0, 59.0 / 255.0, 1.0];

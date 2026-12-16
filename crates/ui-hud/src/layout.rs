@@ -610,13 +610,8 @@ pub fn compute_control_center_layout(
             y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
             ctx.push(
-                Target::DisplayCyclePillOpacity,
-                RectF {
-                    x: btn_x,
-                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
-                    width: BUTTON_MIN_WIDTH,
-                    height: BUTTON_HEIGHT,
-                },
+                Target::DisplayPillOpacitySlider,
+                pill_opacity_slider_rect(content_x, content_w, y),
                 true,
             );
             y += CARD_HEIGHT_DESC + SIBLING_GAP;
@@ -804,6 +799,20 @@ fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
     }
 
     (x, rects)
+}
+
+/// Width of the bar-opacity slider's track area and of the percentage beside it.
+pub const OPACITY_SLIDER_W: f32 = 150.0;
+pub const OPACITY_VALUE_W: f32 = 48.0;
+
+/// The bar-opacity slider (its hit area) in a settings card at `y`, logical units.
+pub fn pill_opacity_slider_rect(content_x: f32, content_w: f32, y: f32) -> RectF {
+    RectF {
+        x: content_x + content_w - CARD_PADDING - OPACITY_VALUE_W - OPACITY_SLIDER_W,
+        y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+        width: OPACITY_SLIDER_W,
+        height: BUTTON_HEIGHT,
+    }
 }
 
 /// Computes `(width_px, height_px, rects)` for the Spotlight Quick Switcher at DPI `scale`.

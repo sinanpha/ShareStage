@@ -2141,7 +2141,11 @@ fn paint_content_dialog(
             resume_shield,
             ..
         } => (
-            strings::unlock_confirm_title(app_name),
+            if *resume_shield {
+                strings::unlock_confirm_title(app_name)
+            } else {
+                strings::unlock_to_list_title(app_name)
+            },
             if *resume_shield {
                 strings::unlock_confirm_body(app_name)
             } else {
@@ -2664,7 +2668,7 @@ fn paint_quick_switcher_inner(
                 );
 
                 let is_active = entry.is_active_primary || entry.is_active_secondary;
-                // Every row carries the "Ẩn nhanh" button instead of an "An toàn" badge; a live
+                // Every row carries the "Ẩn" button instead of an "An toàn" badge; a live
                 // row still shows "Đang chiếu".
                 let badge_txt = is_active.then_some(strings::SWITCHER_BADGE_LIVE);
                 let text_right = match badge_txt {

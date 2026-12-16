@@ -221,7 +221,7 @@ pub enum Target {
     SwitcherTogglePin(usize),
     SwitcherToggleBlocked,
     SwitcherUnlockBlocked(usize),
-    /// "Ẩn nhanh" on a session-unlocked safe row: lock it again.
+    /// "Ẩn" on a safe row: hide the row's app (remembered).
     SwitcherQuickHide(usize),
     DialogPrimary,
     DialogCancel,

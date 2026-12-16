@@ -175,7 +175,8 @@ define_strings! {
     // ContentDialog: Temporary Privacy Unlock & Close Teams Stage Confirm
     DIALOG_UNLOCK_TITLE_TEMPLATE = "Cho phép chiếu {app} trong phiên này";
     DIALOG_UNLOCK_BODY_TEMPLATE = "Cửa sổ {app} sẽ hiển thị lên máy chiếu và Teams cho tới khi bạn đổi cửa sổ hoặc thoát ứng dụng.";
-    DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE = "Cửa sổ {app} sẽ vào danh sách chiếu được (chưa chiếu ngay) cho tới khi bạn bấm Ẩn nhanh, đóng cửa sổ hoặc thoát ứng dụng.";
+    DIALOG_UNLOCK_TO_LIST_TITLE_TEMPLATE = "Cho phép chiếu {app}";
+    DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE = "Cửa sổ {app} sẽ vào danh sách chiếu được (chưa chiếu ngay). ShareStage nhớ lựa chọn này cho tới khi bạn bấm Ẩn.";
     DIALOG_UNLOCK_PRIMARY = "Mở khóa";
     DIALOG_CANCEL = "Huỷ";
     DIALOG_CLOSE_TEAMS_TITLE = "Đóng cửa sổ chia sẻ Teams?";
@@ -240,8 +241,14 @@ pub fn unlock_confirm_body(app: &str) -> String {
     DIALOG_UNLOCK_BODY_TEMPLATE.replace("{app}", app)
 }
 
-/// Formats the unlock `ContentDialog` body for `app` when it is unlocked from the Quick
-/// Switcher into the safe list (not projected yet).
+/// Formats the unlock `ContentDialog` title for `app` when it is unlocked into the safe
+/// list (remembered, not projected yet).
+pub fn unlock_to_list_title(app: &str) -> String {
+    DIALOG_UNLOCK_TO_LIST_TITLE_TEMPLATE.replace("{app}", app)
+}
+
+/// Formats the unlock `ContentDialog` body for `app` when it is unlocked into the safe list
+/// (remembered, not projected yet).
 pub fn unlock_to_list_body(app: &str) -> String {
     DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE.replace("{app}", app)
 }

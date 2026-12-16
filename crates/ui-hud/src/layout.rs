@@ -765,6 +765,7 @@ pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<Layout
         (Target::PillTeams, 58.0),
         (Target::PillPin, 32.0),
         (Target::PillSettings, 32.0),
+        (Target::PillCollapse, 32.0),
     ] {
         rects.push(LayoutRect {
             target,

@@ -2389,30 +2389,43 @@ pub fn paint_floating_pill(
             Target::PillPin,
         );
     }
-    if let Some(set_r) = find_rect(rects, Target::PillSettings) {
-        let rad = RADIUS_CONTROL * cx.scale;
-        fill_rounded_rect(pm, set_r, rad, cx.pal.control);
-        if cx.is_pressed(Target::PillSettings) {
-            fill_rounded_rect(pm, set_r, rad, cx.pal.pressed);
-        } else if cx.is_hovered(Target::PillSettings) {
-            fill_rounded_rect(pm, set_r, rad, cx.pal.hover);
-        }
-        stroke_rounded_rect_inset(pm, set_r, rad, cx.pal.control_stroke);
-        draw_glyph_centered(
-            pm,
-            cx.fs(14.0),
-            GLYPH_SETTINGS,
-            set_r.x + set_r.width * 0.5,
-            set_r.y + set_r.height * 0.5,
-            if cx.is_pressed(Target::PillSettings) {
-                cx.pal.text2
-            } else {
-                cx.pal.text
-            },
-        );
-    }
+    draw_pill_icon_button(pm, &cx, rects, Target::PillSettings, GLYPH_SETTINGS);
+    draw_pill_icon_button(pm, &cx, rects, Target::PillCollapse, GLYPH_MINIMIZE);
 
     draw_focus_ring(pm, &cx, rects);
+}
+
+/// Paints a square icon-only button on the Floating Control Pill.
+fn draw_pill_icon_button(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    rects: &[LayoutRect],
+    target: Target,
+    glyph: char,
+) {
+    let Some(r) = find_rect(rects, target) else {
+        return;
+    };
+    let rad = RADIUS_CONTROL * cx.scale;
+    fill_rounded_rect(pm, r, rad, cx.pal.control);
+    if cx.is_pressed(target) {
+        fill_rounded_rect(pm, r, rad, cx.pal.pressed);
+    } else if cx.is_hovered(target) {
+        fill_rounded_rect(pm, r, rad, cx.pal.hover);
+    }
+    stroke_rounded_rect_inset(pm, r, rad, cx.pal.control_stroke);
+    draw_glyph_centered(
+        pm,
+        cx.fs(14.0),
+        glyph,
+        r.x + r.width * 0.5,
+        r.y + r.height * 0.5,
+        if cx.is_pressed(target) {
+            cx.pal.text2
+        } else {
+            cx.pal.text
+        },
+    );
 }
 
 // ---------------------------------------------------------------- PiP Flyout

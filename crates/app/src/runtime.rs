@@ -653,6 +653,10 @@ impl ShareStageRuntime {
                 UiCommand::ToggleTeams => {
                     self.toggle_teams();
                 }
+                UiCommand::HidePill => {
+                    self.persist_pill_position_if_changed();
+                    self.hud.hide_pill();
+                }
                 UiCommand::TuckTeams => {
                     if let Some(gpu) = &self.gpu {
                         if let Some(teams) = &gpu.teams_sink {

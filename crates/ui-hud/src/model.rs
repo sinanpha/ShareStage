@@ -150,6 +150,8 @@ pub enum UiCommand {
     OpenSwitcher,
     CloseSwitcher,
     OpenControlCenter,
+    /// Hide the floating bar; the tray icon brings it back.
+    HidePill,
     OpenConfigFile,
     OpenLogsDir,
     ExitApp,
@@ -160,7 +162,10 @@ pub enum UiCommand {
     TuckTeams,
     SaveConfig(AppConfig),
     SetAutostart(bool),
-    RebindHotkey { action: String, chord: String },
+    RebindHotkey {
+        action: String,
+        chord: String,
+    },
     ReloadRealState,
     RestoreMinimizedWindow(WindowId),
 }
@@ -181,6 +186,8 @@ pub enum Target {
     PillTeams,
     PillPin,
     PillSettings,
+    /// Hides the floating bar to the tray icon.
+    PillCollapse,
     PillResumeShield,
     PillRestoreMinimized,
     PresentOpenSwitcher,
@@ -1091,6 +1098,7 @@ impl UiModel {
 
             Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
             Target::PillSettings => vec![UiCommand::OpenControlCenter],
+            Target::PillCollapse => vec![UiCommand::HidePill],
             Target::PillPin => self.toggle_pill_pinned(),
             Target::PillFreeze | Target::PresentFreeze => {
                 vec![UiCommand::Stage(StageEvent::ToggleFreeze)]
@@ -2032,6 +2040,24 @@ mod tests {
         assert_eq!(
             m.handle(UiEvent::MouseUp(gear.x + 8.0, gear.y + 8.0), &pill_rects),
             vec![UiCommand::OpenControlCenter]
+        );
+
+        // Clicking the collapse button hides the bar to the tray.
+        let collapse = pill_rects
+            .iter()
+            .find(|r| r.target == Target::PillCollapse)
+            .expect("pill collapse")
+            .rect;
+        m.handle(
+            UiEvent::MouseDown(collapse.x + 8.0, collapse.y + 8.0),
+            &pill_rects,
+        );
+        assert_eq!(
+            m.handle(
+                UiEvent::MouseUp(collapse.x + 8.0, collapse.y + 8.0),
+                &pill_rects
+            ),
+            vec![UiCommand::HidePill]
         );
 
         // Clicking Pin toggles pill_pinned via SaveConfig without premature flip.

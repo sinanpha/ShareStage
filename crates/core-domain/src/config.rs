@@ -11,6 +11,14 @@ pub struct NamedRegexRule {
     pub pattern: String,
 }
 
+/// An app the user unlocked from a privacy rule in the Quick Switcher. `rule` is the
+/// matched rule's label, so a different rule matching later still blocks the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlockedApp {
+    pub process: String,
+    pub rule: String,
+}
+
 /// General application behavior and output defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -70,6 +78,12 @@ pub struct PrivacyConfig {
     pub blocked_processes: Vec<String>,
     pub blocked_title_keywords: Vec<String>,
     pub blocked_title_regexes: Vec<NamedRegexRule>,
+    /// Apps (process names, lower case) hidden from the Quick Switcher's safe list with "Ẩn".
+    pub switcher_hidden_apps: Vec<String>,
+    /// Apps unlocked into the Quick Switcher's safe list with "Mở khóa tạm".
+    pub switcher_unlocked_apps: Vec<UnlockedApp>,
+    /// Whether the Quick Switcher's "Đã khóa riêng tư" section is expanded.
+    pub switcher_show_blocked: bool,
 }
 
 pub(crate) const DEFAULT_BLOCKED_PROCESSES: &[&str] = &[
@@ -116,6 +130,9 @@ impl Default for PrivacyConfig {
                 "VPBank".to_string(),
             ],
             blocked_title_regexes: Vec::new(),
+            switcher_hidden_apps: Vec::new(),
+            switcher_unlocked_apps: Vec::new(),
+            switcher_show_blocked: true,
         }
     }
 }
@@ -437,5 +454,29 @@ mod tests {
         let (reloaded, warn) = load_config_or_default(&cfg_path);
         assert!(warn.is_none());
         assert!(!reloaded.privacy.hide_hud_from_capture);
+    }
+
+    #[test]
+    fn switcher_app_choices_default_empty_and_persist() {
+        assert!(AppConfig::default().privacy.switcher_hidden_apps.is_empty());
+        assert!(AppConfig::default()
+            .privacy
+            .switcher_unlocked_apps
+            .is_empty());
+        assert!(AppConfig::default().privacy.switcher_show_blocked);
+
+        let dir = TempDirGuard::new("switcher_app_choices");
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = AppConfig::default();
+        cfg.privacy.switcher_hidden_apps = vec!["taskmgr.exe".to_string()];
+        cfg.privacy.switcher_unlocked_apps = vec![UnlockedApp {
+            process: "olk.exe".to_string(),
+            rule: "olk.exe".to_string(),
+        }];
+        cfg.privacy.switcher_show_blocked = false;
+        save_config_atomic(&cfg_path, &cfg).expect("save config");
+        let (reloaded, warn) = load_config_or_default(&cfg_path);
+        assert!(warn.is_none());
+        assert_eq!(reloaded.privacy, cfg.privacy);
     }
 }

@@ -1342,14 +1342,9 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
 }
 
 fn reload_control_center_icons(storage: &Rc<HudStorage>) {
-    let (hwnd, scale, accent, on_accent) = {
+    let (hwnd, scale) = {
         let s = unsafe { &*storage.inner.get() };
-        (
-            s.cc.hwnd,
-            s.cc.scale,
-            s.theme.accent,
-            s.theme.palette.text_on_accent,
-        )
+        (s.cc.hwnd, s.cc.scale)
     };
     if hwnd.is_invalid() {
         return;
@@ -1358,7 +1353,7 @@ fn reload_control_center_icons(storage: &Rc<HudStorage>) {
     let mut fresh = Vec::with_capacity(2);
     for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
         let sz = unsafe { GetSystemMetricsForDpi(metric, dpi) }.max(16) as u32;
-        if let Some(icon) = create_sharestage_hicon(sz, accent, on_accent) {
+        if let Some(icon) = create_sharestage_hicon(sz) {
             unsafe {
                 SendMessageW(
                     hwnd,

@@ -66,8 +66,8 @@ define_strings! {
     HDMI_CARD_TITLE = "Máy chiếu HDMI";
     HDMI_CARD_DESC_CONNECTED = "Đang phát lên màn hình mở rộng";
     HDMI_CARD_DESC_DISCONNECTED = "Chưa phát hiện màn hình phụ";
-    TEAMS_CARD_TITLE = "Cửa sổ Teams / Meet";
-    TEAMS_CARD_DESC_ON = "Đang mở cửa sổ chia sẻ cho Teams và Google Meet";
+    TEAMS_CARD_TITLE = "Cửa sổ Meet";
+    TEAMS_CARD_DESC_ON = "Đang mở cửa sổ chia sẻ cho Google Meet (dùng được cả với Teams)";
     TEAMS_CARD_DESC_OFF = "Bật để tạo cửa sổ chia sẻ riêng cho họp trực tuyến";
     TEAMS_TUCK_BUTTON = "Ẩn xuống nền";
 
@@ -102,7 +102,7 @@ define_strings! {
     HK_TOGGLE_FREEZE = "Đóng băng hoặc tiếp tục khung hình";
     HK_TOGGLE_CURTAIN = "Bật hoặc tắt màn che riêng tư";
     HK_TOGGLE_HDMI = "Bật hoặc tắt máy chiếu HDMI";
-    HK_TOGGLE_TEAMS = "Mở hoặc ẩn cửa sổ Teams / Meet";
+    HK_TOGGLE_TEAMS = "Mở hoặc ẩn cửa sổ Meet";
     HK_TOGGLE_SPLIT = "Đổi bố cục 1 cửa sổ và chia đôi";
     HK_RESUME_SHIELD = "Tiếp tục chiếu sau khi tự che";
 
@@ -110,7 +110,7 @@ define_strings! {
     DISPLAY_TITLE = "Hiển thị";
     DISPLAY_HDMI_TARGET_TITLE = "Màn hình HDMI đích";
     DISPLAY_HDMI_TARGET_AUTO = "Tự chọn màn hình phụ đầu tiên";
-    DISPLAY_TEAMS_RES_TITLE = "Độ phân giải cửa sổ Teams / Meet";
+    DISPLAY_TEAMS_RES_TITLE = "Độ phân giải cửa sổ Meet";
     DISPLAY_TEAMS_RES_NATIVE = "Khớp cửa sổ gốc (Nét nhất)";
     DISPLAY_TEAMS_RES_1080P = "1920 × 1080 (Full HD)";
     DISPLAY_TEAMS_RES_720P = "1280 × 720 (Tiết kiệm băng thông)";
@@ -150,11 +150,11 @@ define_strings! {
     PILL_BTN_RESUME = "Tiếp tục";
     PILL_BTN_CURTAIN = "Che";
     PILL_BTN_HDMI = "HDMI";
-    PILL_BTN_TEAMS = "Teams";
+    PILL_BTN_TEAMS = "Meet";
     PILL_BTN_SETTINGS = "Cài đặt";
-    PIP_OUTPUT_BOTH = "Đang phát tới HDMI và Teams";
+    PIP_OUTPUT_BOTH = "Đang phát tới HDMI và Meet";
     PIP_OUTPUT_HDMI = "Đang phát tới HDMI";
-    PIP_OUTPUT_TEAMS = "Đang phát tới Teams";
+    PIP_OUTPUT_TEAMS = "Đang phát tới Meet";
     PIP_OUTPUT_NONE = "Chưa bật đầu ra trình chiếu";
     PIP_UNAVAILABLE = "Xem trước tạm tắt khi ở màn chờ";
 
@@ -163,24 +163,24 @@ define_strings! {
     SWITCHER_MODE_SINGLE = "1 cửa sổ";
     SWITCHER_MODE_SPLIT = "Chia đôi";
     SWITCHER_BADGE_LIVE = "Đang chiếu";
-    SWITCHER_BADGE_SAFE = "An toàn";
     SWITCHER_ADD_SECOND = "+2";
     SWITCHER_LOCKED_SECTION_TEMPLATE = "Đã khóa riêng tư ({n} cửa sổ ẩn khỏi phím số 1–9)";
     SWITCHER_SHOW_LOCKED = "Xem";
     SWITCHER_HIDE_LOCKED = "Ẩn";
     SWITCHER_TEMP_UNLOCK = "Mở khóa tạm";
-    SWITCHER_QUICK_HIDE = "Ẩn nhanh";
+    SWITCHER_QUICK_HIDE = "Ẩn";
     SWITCHER_EMPTY = "Không tìm thấy cửa sổ phù hợp";
     SWITCHER_FOOTER_HINT = "Enter: Chiếu ngay   |   Shift+Enter: Chia đôi   |   Esc: Đóng";
 
     // ContentDialog: Temporary Privacy Unlock & Close Teams Stage Confirm
     DIALOG_UNLOCK_TITLE_TEMPLATE = "Cho phép chiếu {app} trong phiên này";
-    DIALOG_UNLOCK_BODY_TEMPLATE = "Cửa sổ {app} sẽ hiển thị lên máy chiếu và Teams cho tới khi bạn đổi cửa sổ hoặc thoát ứng dụng.";
-    DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE = "Cửa sổ {app} sẽ vào danh sách chiếu được (chưa chiếu ngay) cho tới khi bạn bấm Ẩn nhanh, đóng cửa sổ hoặc thoát ứng dụng.";
+    DIALOG_UNLOCK_BODY_TEMPLATE = "Cửa sổ {app} sẽ hiển thị lên máy chiếu và Meet cho tới khi bạn đổi cửa sổ hoặc thoát ứng dụng.";
+    DIALOG_UNLOCK_TO_LIST_TITLE_TEMPLATE = "Cho phép chiếu {app}";
+    DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE = "Cửa sổ {app} sẽ vào danh sách chiếu được (chưa chiếu ngay). ShareStage nhớ lựa chọn này cho tới khi bạn bấm Ẩn.";
     DIALOG_UNLOCK_PRIMARY = "Mở khóa";
     DIALOG_CANCEL = "Huỷ";
-    DIALOG_CLOSE_TEAMS_TITLE = "Đóng cửa sổ chia sẻ Teams?";
-    DIALOG_CLOSE_TEAMS_BODY = "Nếu đang chia sẻ cửa sổ này trong Teams hoặc Google Meet, cuộc họp sẽ mất hình cho tới khi bạn bật lại.";
+    DIALOG_CLOSE_TEAMS_TITLE = "Đóng cửa sổ chia sẻ Meet?";
+    DIALOG_CLOSE_TEAMS_BODY = "Nếu đang chia sẻ cửa sổ này trong Google Meet hoặc Teams, cuộc họp sẽ mất hình cho tới khi bạn bật lại.";
     DIALOG_CLOSE_TEAMS_PRIMARY = "Đóng cửa sổ";
 
     // System Tray & Acrylic Context Menu
@@ -196,7 +196,7 @@ define_strings! {
     MENU_CURTAIN = "Bật màn che riêng tư";
     MENU_CURTAIN_OFF = "Tắt màn che riêng tư";
     MENU_TOGGLE_HDMI = "Bật hoặc tắt HDMI";
-    MENU_TOGGLE_TEAMS = "Mở hoặc ẩn Teams Stage";
+    MENU_TOGGLE_TEAMS = "Mở hoặc ẩn cửa sổ Meet";
     MENU_EXIT = "Thoát";
 
     // Notices & Error States
@@ -241,8 +241,14 @@ pub fn unlock_confirm_body(app: &str) -> String {
     DIALOG_UNLOCK_BODY_TEMPLATE.replace("{app}", app)
 }
 
-/// Formats the unlock `ContentDialog` body for `app` when it is unlocked from the Quick
-/// Switcher into the safe list (not projected yet).
+/// Formats the unlock `ContentDialog` title for `app` when it is unlocked into the safe
+/// list (remembered, not projected yet).
+pub fn unlock_to_list_title(app: &str) -> String {
+    DIALOG_UNLOCK_TO_LIST_TITLE_TEMPLATE.replace("{app}", app)
+}
+
+/// Formats the unlock `ContentDialog` body for `app` when it is unlocked into the safe list
+/// (remembered, not projected yet).
 pub fn unlock_to_list_body(app: &str) -> String {
     DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE.replace("{app}", app)
 }

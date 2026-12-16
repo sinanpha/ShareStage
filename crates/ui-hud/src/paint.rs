@@ -243,42 +243,17 @@ fn text_mid(
     draw_text_baseline(pm, face, fs, text, x, (mid_y + fs * 0.35).round(), color)
 }
 
-fn draw_app_icon(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, x: f32, y: f32, size: f32) {
-    let rect = RectF {
-        x,
-        y,
-        width: size,
-        height: size,
-    };
-    fill_rounded_rect(pm, rect, 3.5 * cx.scale, cx.accent);
-    let pad = (size * 0.22).round().max(2.0);
-    let inner = (size - pad * 2.0).max(4.0);
-    let gap = (1.5 * cx.scale).round().max(1.0);
-    let left_w = ((inner - gap) * 0.55).max(2.0);
-    let right_x = x + pad + left_w + gap;
-    let right_w = (x + pad + inner - right_x).max(2.0);
-    fill_rounded_rect(
-        pm,
-        RectF {
-            x: x + pad,
-            y: y + pad,
-            width: left_w,
-            height: inner,
-        },
-        1.2 * cx.scale,
-        cx.pal.text_on_accent,
-    );
-    fill_rounded_rect(
-        pm,
-        RectF {
-            x: right_x,
-            y: y + pad,
-            width: right_w,
-            height: inner,
-        },
-        1.2 * cx.scale,
-        cx.pal.text_on_accent,
-    );
+fn draw_app_icon(pm: &mut PixmapMut<'_>, x: f32, y: f32, size: f32) {
+    if let Some(logo) = crate::logo::render_logo(size.round() as u32) {
+        pm.draw_pixmap(
+            x.round() as i32,
+            y.round() as i32,
+            logo.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
 }
 
 fn draw_settings_card(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, rect: RectF, hovered: bool) {
@@ -955,7 +930,7 @@ fn paint_titlebar(
     let th = cx.px(TITLEBAR_HEIGHT);
     let mid_y = th * 0.5;
     let icon_sz = cx.px(16.0);
-    draw_app_icon(pm, cx, cx.px(16.0), ((th - icon_sz) * 0.5).round(), icon_sz);
+    draw_app_icon(pm, cx.px(16.0), ((th - icon_sz) * 0.5).round(), icon_sz);
     text_mid(
         pm,
         FontFace::Regular,
@@ -2141,7 +2116,11 @@ fn paint_content_dialog(
             resume_shield,
             ..
         } => (
-            strings::unlock_confirm_title(app_name),
+            if *resume_shield {
+                strings::unlock_confirm_title(app_name)
+            } else {
+                strings::unlock_to_list_title(app_name)
+            },
             if *resume_shield {
                 strings::unlock_confirm_body(app_name)
             } else {
@@ -2664,16 +2643,9 @@ fn paint_quick_switcher_inner(
                 );
 
                 let is_active = entry.is_active_primary || entry.is_active_secondary;
-                let unlocked = model.session_unlock_rule(entry).is_some();
-                // Session-unlocked rows carry the "Ẩn nhanh" button instead of the "An toàn"
-                // badge; a live row still shows "Đang chiếu".
-                let badge_txt = if is_active {
-                    Some(strings::SWITCHER_BADGE_LIVE)
-                } else if unlocked {
-                    None
-                } else {
-                    Some(strings::SWITCHER_BADGE_SAFE)
-                };
+                // Every row carries the "Ẩn" button instead of an "An toàn" badge; a live
+                // row still shows "Đang chiếu".
+                let badge_txt = is_active.then_some(strings::SWITCHER_BADGE_LIVE);
                 let text_right = match badge_txt {
                     Some(badge_txt) => {
                         let badge_w = text_width(FontFace::SemiBold, cfs, badge_txt) + cx.px(14.0);
@@ -2722,14 +2694,14 @@ fn paint_quick_switcher_inner(
                 );
             }
 
-            if let Some(relock_r) = find_rect(rects, Target::SwitcherRelock(i)) {
+            if let Some(relock_r) = find_rect(rects, Target::SwitcherQuickHide(i)) {
                 draw_button(
                     pm,
                     &cx,
                     relock_r,
                     strings::SWITCHER_QUICK_HIDE,
                     ButtonKind::Secondary,
-                    Target::SwitcherRelock(i),
+                    Target::SwitcherQuickHide(i),
                 );
             }
 
@@ -2807,7 +2779,7 @@ fn paint_quick_switcher_inner(
                 cx.pal.text2,
             );
 
-            let btn_lbl = if model.privacy_show_blocked_in_switcher {
+            let btn_lbl = if model.show_blocked_in_switcher() {
                 strings::SWITCHER_HIDE_LOCKED
             } else {
                 strings::SWITCHER_SHOW_LOCKED
@@ -2822,7 +2794,7 @@ fn paint_quick_switcher_inner(
             );
         }
 
-        if model.privacy_show_blocked_in_switcher {
+        if model.show_blocked_in_switcher() {
             let rad = RADIUS_CONTROL * scale;
             for (j, entry) in blocked.iter().take(6).enumerate() {
                 if let Some(unlock_r) = find_rect(rects, Target::SwitcherUnlockBlocked(j)) {
@@ -3042,7 +3014,7 @@ mod tests {
             let mut pip_pm = Pixmap::new(pip_w as u32, pip_h as u32).unwrap();
             paint_pip_flyout(
                 &mut pip_pm.as_mut(),
-                "Đang phát tới HDMI và Teams",
+                strings::PIP_OUTPUT_BOTH,
                 Some(pip),
                 &theme,
                 false,
@@ -3051,7 +3023,7 @@ mod tests {
             assert!(pip_pm.pixels().iter().all(|p| p.alpha() == 255));
 
             let mut m_sw = m.clone();
-            m_sw.privacy_show_blocked_in_switcher = true;
+            m_sw.config.privacy.switcher_show_blocked = true;
             m_sw.switcher_search.focused = true;
             m_sw.switcher_search.set_ime_composition("baos".to_string());
             let (sw_w, sw_h, sw_rects) = compute_switcher_layout(&m_sw, 1.0);

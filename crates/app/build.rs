@@ -1,68 +1,12 @@
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
+use tiny_skia::Pixmap;
 
-const KAPPA: f32 = 0.552_284_8;
-
-fn fill_rounded_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, rgba: [u8; 4]) {
-    let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
-    let mut pb = PathBuilder::new();
-    if rad <= 0.01 {
-        if let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) {
-            pb.push_rect(rect);
-        }
-    } else {
-        let k = rad * KAPPA;
-        let x2 = x + w;
-        let y2 = y + h;
-        pb.move_to(x + rad, y);
-        pb.line_to(x2 - rad, y);
-        pb.cubic_to(x2 - rad + k, y, x2, y + rad - k, x2, y + rad);
-        pb.line_to(x2, y2 - rad);
-        pb.cubic_to(x2, y2 - rad + k, x2 - rad + k, y2, x2 - rad, y2);
-        pb.line_to(x + rad, y2);
-        pb.cubic_to(x + rad - k, y2, x, y2 - rad + k, x, y2 - rad);
-        pb.line_to(x, y + rad);
-        pb.cubic_to(x, y + rad - k, x + rad - k, y, x + rad, y);
-        pb.close();
-    }
-    let Some(path) = pb.finish() else {
-        return;
-    };
-    let mut paint = Paint::default();
-    paint.set_color(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
-    paint.anti_alias = true;
-    pm.fill_path(
-        &path,
-        &paint,
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
-}
-
-fn render_split_stage_icon(size: u32) -> Pixmap {
-    let szf = size as f32;
-    let mut pm = Pixmap::new(size, size).expect("allocate icon pixmap");
-    let bg_accent = [0x00, 0x67, 0xC0, 0xFF];
-    let fg_white = [0xFF, 0xFF, 0xFF, 0xFF];
-
-    let rad = (szf * 0.22).max(2.0);
-    fill_rounded_rect(&mut pm, 0.0, 0.0, szf, szf, rad, bg_accent);
-
-    let pad = (szf * 0.22).round().max(2.0);
-    let inner = (szf - pad * 2.0).max(4.0);
-    let gap = (szf * 0.09).round().max(1.0);
-    let left_w = ((inner - gap) * 0.55).max(2.0);
-    let right_x = pad + left_w + gap;
-    let right_w = (pad + inner - right_x).max(2.0);
-    let inner_rad = (szf * 0.075).max(1.0);
-
-    fill_rounded_rect(&mut pm, pad, pad, left_w, inner, inner_rad, fg_white);
-    fill_rounded_rect(&mut pm, right_x, pad, right_w, inner, inner_rad, fg_white);
-    pm
-}
+// The same artwork the running app draws (tray, window icons, title bar).
+#[allow(dead_code)]
+#[path = "../ui-hud/src/logo.rs"]
+mod logo;
 
 fn encode_bmp_ico_entry(pm: &Pixmap) -> Vec<u8> {
     let w = pm.width();
@@ -129,8 +73,14 @@ fn build_ico_bytes(sizes: &[u32]) -> Vec<u8> {
     let entries: Vec<(u32, Vec<u8>)> = sizes
         .iter()
         .map(|&sz| {
-            let pm = render_split_stage_icon(sz);
-            (sz, encode_bmp_ico_entry(&pm))
+            let pm = logo::render_logo(sz).expect("render logo");
+            // Large entries are stored as PNG (smaller file; supported since Vista).
+            let bytes = if sz >= 256 {
+                pm.encode_png().expect("encode logo PNG")
+            } else {
+                encode_bmp_ico_entry(&pm)
+            };
+            (sz, bytes)
         })
         .collect();
 
@@ -164,6 +114,7 @@ fn build_ico_bytes(sizes: &[u32]) -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../ui-hud/src/logo.rs");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -171,11 +122,12 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR missing"));
     let ico_path = out_dir.join("sharestage.ico");
-    let ico_bytes = build_ico_bytes(&[32, 16]);
+    let ico_bytes = build_ico_bytes(&[16, 20, 24, 32, 40, 48, 64, 256]);
     fs::write(&ico_path, ico_bytes).expect("write generated sharestage.ico");
 
     let mut res = winresource::WindowsResource::new();
-    res.set_icon(ico_path.to_str().expect("UTF-8 icon path"));
+    // Resource id 1: the Stage/HDMI windows load their class icon from it.
+    res.set_icon_with_id(ico_path.to_str().expect("UTF-8 icon path"), "1");
     res.set_manifest_file("app.manifest");
     res.set("ProductName", "ShareStage");
     res.set(

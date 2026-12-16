@@ -1,6 +1,7 @@
 pub mod gfx;
 pub mod hotkeys;
 pub mod layout;
+pub mod logo;
 pub mod menu;
 pub mod model;
 pub mod paint;

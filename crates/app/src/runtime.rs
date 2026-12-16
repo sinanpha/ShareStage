@@ -100,6 +100,15 @@ fn gpu_idle_step(
     }
 }
 
+/// `true` when the stage state holds captures or freeze textures on the GPU. Standby and a
+/// curtain with nothing behind it (left after the presented window closed) hold none.
+fn stage_needs_gpu(state: &StageState) -> bool {
+    !matches!(
+        state,
+        StageState::Standby | StageState::Curtain { previous: None }
+    )
+}
+
 #[derive(Debug, Clone)]
 struct DeviceRecoveryBackoff {
     attempt: usize,
@@ -1071,7 +1080,7 @@ impl ShareStageRuntime {
             return;
         };
         let needed = self.recovery.is_some()
-            || !matches!(self.stage.state(), StageState::Standby)
+            || stage_needs_gpu(self.stage.state())
             || gpu.hdmi_sink.is_some()
             || gpu.teams_sink.is_some()
             || self.hud.is_pip_visible();
@@ -3010,6 +3019,26 @@ mod tests {
             gpu_idle_step(false, Some(t0), t0 + GPU_IDLE_RELEASE),
             (None, true)
         );
+    }
+
+    #[test]
+    fn only_states_without_captures_let_the_gpu_go() {
+        assert!(!stage_needs_gpu(&StageState::Standby));
+        assert!(!stage_needs_gpu(&StageState::Curtain { previous: None }));
+        let layout = LiveLayout::Single(SlotState {
+            hwnd: WindowId(7),
+            process_name: "notepad.exe".to_string(),
+            title: "Doc".to_string(),
+            feed: SlotFeed::Live,
+        });
+        assert!(stage_needs_gpu(&StageState::Live(layout.clone())));
+        assert!(stage_needs_gpu(&StageState::Curtain {
+            previous: Some(layout.clone())
+        }));
+        assert!(stage_needs_gpu(&StageState::Frozen {
+            previous: layout,
+            soft_minimize: false
+        }));
     }
 
     #[test]

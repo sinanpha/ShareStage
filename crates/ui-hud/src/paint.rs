@@ -2136,9 +2136,17 @@ fn paint_content_dialog(
 ) {
     let (title, body, primary_label) = match &model.dialog {
         DialogState::None => return,
-        DialogState::UnlockConfirm { app_name, .. } => (
+        DialogState::UnlockConfirm {
+            app_name,
+            resume_shield,
+            ..
+        } => (
             strings::unlock_confirm_title(app_name),
-            strings::unlock_confirm_body(app_name),
+            if *resume_shield {
+                strings::unlock_confirm_body(app_name)
+            } else {
+                strings::unlock_to_list_body(app_name)
+            },
             strings::DIALOG_UNLOCK_PRIMARY,
         ),
         DialogState::CloseTeamsConfirm => (
@@ -2656,26 +2664,44 @@ fn paint_quick_switcher_inner(
                 );
 
                 let is_active = entry.is_active_primary || entry.is_active_secondary;
+                let unlocked = model.session_unlock_rule(entry).is_some();
+                // Session-unlocked rows carry the "Ẩn nhanh" button instead of the "An toàn"
+                // badge; a live row still shows "Đang chiếu".
                 let badge_txt = if is_active {
-                    strings::SWITCHER_BADGE_LIVE
+                    Some(strings::SWITCHER_BADGE_LIVE)
+                } else if unlocked {
+                    None
                 } else {
-                    strings::SWITCHER_BADGE_SAFE
+                    Some(strings::SWITCHER_BADGE_SAFE)
                 };
-                let badge_w = text_width(FontFace::SemiBold, cfs, badge_txt) + cx.px(14.0);
-                let badge_h = cx.px(22.0);
-                let badge_r = RectF {
-                    x: row_r.x + row_r.width - cx.px(8.0) - badge_w,
-                    y: (mid_y - badge_h * 0.5).round(),
-                    width: badge_w,
-                    height: badge_h,
+                let text_right = match badge_txt {
+                    Some(badge_txt) => {
+                        let badge_w = text_width(FontFace::SemiBold, cfs, badge_txt) + cx.px(14.0);
+                        let badge_h = cx.px(22.0);
+                        let badge_r = RectF {
+                            x: row_r.x + row_r.width - cx.px(8.0) - badge_w,
+                            y: (mid_y - badge_h * 0.5).round(),
+                            width: badge_w,
+                            height: badge_h,
+                        };
+                        let (badge_bg, badge_fg) = if is_active {
+                            (cx.accent, cx.pal.text_on_accent)
+                        } else {
+                            (cx.pal.control, cx.pal.text2)
+                        };
+                        fill_rounded_rect(pm, badge_r, rad, badge_bg);
+                        draw_text_centered(
+                            pm,
+                            FontFace::SemiBold,
+                            cfs,
+                            badge_txt,
+                            badge_r,
+                            badge_fg,
+                        );
+                        badge_r.x
+                    }
+                    None => row_r.x + row_r.width,
                 };
-                let (badge_bg, badge_fg) = if is_active {
-                    (cx.accent, cx.pal.text_on_accent)
-                } else {
-                    (cx.pal.control, cx.pal.text2)
-                };
-                fill_rounded_rect(pm, badge_r, rad, badge_bg);
-                draw_text_centered(pm, FontFace::SemiBold, cfs, badge_txt, badge_r, badge_fg);
 
                 let title_x = num_r.x + num_r.width + cx.px(10.0);
                 let title_str = format!("{}  ·  {}", entry.info.title, entry.info.process_name);
@@ -2683,7 +2709,7 @@ fn paint_quick_switcher_inner(
                     FontFace::Regular,
                     bfs,
                     &title_str,
-                    (badge_r.x - cx.px(10.0) - title_x).max(20.0),
+                    (text_right - cx.px(10.0) - title_x).max(20.0),
                 );
                 text_mid(
                     pm,
@@ -2693,6 +2719,17 @@ fn paint_quick_switcher_inner(
                     mid_y,
                     &fitted,
                     cx.pal.text,
+                );
+            }
+
+            if let Some(relock_r) = find_rect(rects, Target::SwitcherRelock(i)) {
+                draw_button(
+                    pm,
+                    &cx,
+                    relock_r,
+                    strings::SWITCHER_QUICK_HIDE,
+                    ButtonKind::Secondary,
+                    Target::SwitcherRelock(i),
                 );
             }
 

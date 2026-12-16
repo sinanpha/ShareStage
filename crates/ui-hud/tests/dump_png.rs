@@ -259,6 +259,19 @@ fn dump_png() {
                     &out,
                 );
             }
+            {
+                // Zalo unlocked into the safe list for the session ("Ẩn nhanh" row).
+                let mut m = populated_model();
+                m.session_unlocks.push((WindowId(103), RuleId::Process(0)));
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("switcher_unlocked-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
         }
     }
 }

@@ -807,7 +807,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         0
     };
 
-    let mut rects = Vec::with_capacity(2 + safe_count * 3 + blocked_visible);
+    let mut rects = Vec::with_capacity(2 + safe_count * 4 + blocked_visible);
     let mut y = 12.0;
 
     // Top search box.
@@ -826,13 +826,28 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         let pin_w = BUTTON_HEIGHT;
         let pin_x = split_x - 8.0 - pin_w;
         let main_w = pin_x - pad - 8.0;
+        let relock_w = BUTTON_MIN_WIDTH;
+        let relock_x = pin_x - 8.0 - relock_w;
         let divider_after = model.pinned_divider_after();
-        for i in 0..safe_count {
+        for (i, entry) in safe.iter().take(safe_count).enumerate() {
+            let unlocked = model.session_unlock_rule(entry).is_some();
+            let row_w = if unlocked {
+                relock_x - pad - 8.0
+            } else {
+                main_w
+            };
             rects.push(LayoutRect {
                 target: Target::SwitcherSelectSafe(i),
-                rect: snap_rect(pad, y, main_w, 40.0, scale),
+                rect: snap_rect(pad, y, row_w, 40.0, scale),
                 focusable: true,
             });
+            if unlocked {
+                rects.push(LayoutRect {
+                    target: Target::SwitcherRelock(i),
+                    rect: snap_rect(relock_x, y + 4.0, relock_w, BUTTON_HEIGHT, scale),
+                    focusable: true,
+                });
+            }
             rects.push(LayoutRect {
                 target: Target::SwitcherTogglePin(i),
                 rect: snap_rect(pin_x, y + 4.0, pin_w, BUTTON_HEIGHT, scale),
@@ -1117,6 +1132,38 @@ mod tests {
             .find(|r| r.target == target)
             .unwrap_or_else(|| panic!("missing rect for {target:?}"))
             .rect
+    }
+
+    #[test]
+    fn session_unlocked_row_gets_quick_hide_between_row_and_pin() {
+        let mut m = UiModel::new_for_test();
+        m.activate_target(Target::SwitcherUnlockBlocked(0));
+        m.activate_target(Target::DialogPrimary);
+        let row = m
+            .filtered_safe_windows()
+            .iter()
+            .position(|e| e.info.id == WindowId(103))
+            .unwrap();
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let (_, _, rects) = compute_switcher_layout(&m, scale);
+            let select = rect_of(&rects, Target::SwitcherSelectSafe(row));
+            let relock = rect_of(&rects, Target::SwitcherRelock(row));
+            let pin = rect_of(&rects, Target::SwitcherTogglePin(row));
+            assert!(select.x + select.width <= relock.x);
+            assert!(relock.x + relock.width <= pin.x);
+            let order: Vec<Target> = rects.iter().map(|r| r.target).collect();
+            let si = order
+                .iter()
+                .position(|t| *t == Target::SwitcherSelectSafe(row))
+                .unwrap();
+            assert_eq!(order[si + 1], Target::SwitcherRelock(row));
+            assert_eq!(order[si + 2], Target::SwitcherTogglePin(row));
+            for other in 0..m.filtered_safe_windows().len() {
+                if other != row {
+                    assert!(!order.contains(&Target::SwitcherRelock(other)));
+                }
+            }
+        }
     }
 
     #[test]

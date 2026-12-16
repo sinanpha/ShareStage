@@ -2664,16 +2664,9 @@ fn paint_quick_switcher_inner(
                 );
 
                 let is_active = entry.is_active_primary || entry.is_active_secondary;
-                let unlocked = model.session_unlock_rule(entry).is_some();
-                // Session-unlocked rows carry the "Ẩn nhanh" button instead of the "An toàn"
-                // badge; a live row still shows "Đang chiếu".
-                let badge_txt = if is_active {
-                    Some(strings::SWITCHER_BADGE_LIVE)
-                } else if unlocked {
-                    None
-                } else {
-                    Some(strings::SWITCHER_BADGE_SAFE)
-                };
+                // Every row carries the "Ẩn nhanh" button instead of an "An toàn" badge; a live
+                // row still shows "Đang chiếu".
+                let badge_txt = is_active.then_some(strings::SWITCHER_BADGE_LIVE);
                 let text_right = match badge_txt {
                     Some(badge_txt) => {
                         let badge_w = text_width(FontFace::SemiBold, cfs, badge_txt) + cx.px(14.0);
@@ -2722,14 +2715,14 @@ fn paint_quick_switcher_inner(
                 );
             }
 
-            if let Some(relock_r) = find_rect(rects, Target::SwitcherRelock(i)) {
+            if let Some(relock_r) = find_rect(rects, Target::SwitcherQuickHide(i)) {
                 draw_button(
                     pm,
                     &cx,
                     relock_r,
                     strings::SWITCHER_QUICK_HIDE,
                     ButtonKind::Secondary,
-                    Target::SwitcherRelock(i),
+                    Target::SwitcherQuickHide(i),
                 );
             }
 

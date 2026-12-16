@@ -87,11 +87,9 @@ pub enum StageEvent {
         hwnd: WindowId,
         rule_id: RuleId,
     },
-    /// Drops every temporary grant on `hwnd`; if it is live on the Stage and now blocked,
-    /// the Stage is shielded at once.
-    RevokeTemporaryUnlock {
-        hwnd: WindowId,
-    },
+    /// The user hid `hwnd` ("Ẩn nhanh"): it leaves the Stage at once as if it had closed
+    /// (an emptied Stage falls to the curtain) and its temporary grants are dropped.
+    HideWindow(WindowId),
     PrivacyRulesUpdated,
 }
 
@@ -213,9 +211,7 @@ impl StageMachine {
                 self.insert_grant(TemporaryGrant { hwnd, rule_id });
                 Vec::new()
             }
-            StageEvent::RevokeTemporaryUnlock { hwnd } => {
-                self.handle_revoke_temporary_unlock(hwnd, engine)
-            }
+            StageEvent::HideWindow(hwnd) => self.handle_window_closed(hwnd, engine),
             StageEvent::PrivacyRulesUpdated => self.handle_privacy_rules_updated(engine),
         }
     }
@@ -927,34 +923,6 @@ impl StageMachine {
         effects
     }
 
-    fn handle_revoke_temporary_unlock(
-        &mut self,
-        hwnd: WindowId,
-        engine: &PrivacyRuleEngine,
-    ) -> Vec<StageEffect> {
-        self.revoke_grants_for(hwnd);
-        let StageState::Live(layout) = &self.state else {
-            return Vec::new();
-        };
-        let Some((slot, _, rule_id, label)) = self.evaluate_layout(layout, engine) else {
-            return Vec::new();
-        };
-        let StageState::Live(layout) = std::mem::replace(&mut self.state, StageState::Standby)
-        else {
-            return Vec::new();
-        };
-        let mut effects = Vec::new();
-        close_all_gates(&layout, &mut effects);
-        effects.push(StageEffect::RenderNow);
-        self.state = StageState::AutoShielded {
-            previous: layout,
-            slot,
-            rule_id,
-            rule_label: label,
-        };
-        effects
-    }
-
     fn handle_privacy_rules_updated(&mut self, engine: &PrivacyRuleEngine) -> Vec<StageEffect> {
         self.grants.clear();
         let prev = std::mem::replace(&mut self.state, StageState::Standby);
@@ -1238,58 +1206,53 @@ mod tests {
     }
 
     #[test]
-    fn revoking_unlock_of_live_window_shields_it_at_once() {
+    fn hiding_the_live_window_takes_it_off_the_stage_at_once() {
         let engine = test_engine();
         let mut machine = StageMachine::new();
-        let rule_id = granted_gmail_live(&mut machine, &engine);
-
-        let effects = machine.handle(
-            StageEvent::RevokeTemporaryUnlock { hwnd: WindowId(10) },
+        machine.handle(
+            StageEvent::SelectPrimary {
+                hwnd: WindowId(1),
+                process_name: "notepad.exe".to_string(),
+                title: "Notes".to_string(),
+            },
             &engine,
         );
+        assert!(matches!(machine.state(), StageState::Live(_)));
 
-        assert!(machine.grants().is_empty());
-        match machine.state() {
-            StageState::AutoShielded {
-                slot,
-                rule_id: shielded_rule,
-                ..
-            } => {
-                assert_eq!(*slot, SlotId::A);
-                assert_eq!(*shielded_rule, rule_id);
-            }
-            other => panic!("expected AutoShielded, got {other:?}"),
-        }
-        assert!(effects.contains(&StageEffect::SetGate {
-            slot: SlotId::A,
-            accepting: false,
-        }));
+        let effects = machine.handle(StageEvent::HideWindow(WindowId(1)), &engine);
+
+        assert_eq!(machine.state(), &StageState::Curtain { previous: None });
+        assert!(effects.contains(&StageEffect::StopCapture { slot: SlotId::A }));
         assert!(effects.contains(&StageEffect::RenderNow));
     }
 
     #[test]
-    fn revoking_unlock_of_window_not_on_stage_only_drops_its_grant() {
+    fn hiding_a_live_unlocked_window_also_drops_its_grant() {
         let engine = test_engine();
         let mut machine = StageMachine::new();
-        machine.handle(
-            StageEvent::GrantTemporaryUnlock {
-                hwnd: WindowId(10),
-                rule_id: RuleId::TitleKeyword(0),
-            },
-            &engine,
-        );
-        machine.handle(
-            StageEvent::GrantTemporaryUnlock {
-                hwnd: WindowId(11),
-                rule_id: RuleId::TitleKeyword(0),
-            },
-            &engine,
-        );
+        granted_gmail_live(&mut machine, &engine);
 
-        let effects = machine.handle(
-            StageEvent::RevokeTemporaryUnlock { hwnd: WindowId(10) },
-            &engine,
-        );
+        machine.handle(StageEvent::HideWindow(WindowId(10)), &engine);
+
+        assert!(machine.grants().is_empty());
+        assert_eq!(machine.state(), &StageState::Curtain { previous: None });
+    }
+
+    #[test]
+    fn hiding_a_window_not_on_stage_only_drops_its_grant() {
+        let engine = test_engine();
+        let mut machine = StageMachine::new();
+        for hwnd in [WindowId(10), WindowId(11)] {
+            machine.handle(
+                StageEvent::GrantTemporaryUnlock {
+                    hwnd,
+                    rule_id: RuleId::TitleKeyword(0),
+                },
+                &engine,
+            );
+        }
+
+        let effects = machine.handle(StageEvent::HideWindow(WindowId(10)), &engine);
 
         assert!(effects.is_empty());
         assert_eq!(machine.state(), &StageState::Standby);

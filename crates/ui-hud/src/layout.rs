@@ -825,29 +825,21 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         let split_x = logical_w - pad - split_w;
         let pin_w = BUTTON_HEIGHT;
         let pin_x = split_x - 8.0 - pin_w;
-        let main_w = pin_x - pad - 8.0;
-        let relock_w = BUTTON_MIN_WIDTH;
-        let relock_x = pin_x - 8.0 - relock_w;
+        let hide_w = BUTTON_MIN_WIDTH;
+        let hide_x = pin_x - 8.0 - hide_w;
+        let row_w = hide_x - pad - 8.0;
         let divider_after = model.pinned_divider_after();
-        for (i, entry) in safe.iter().take(safe_count).enumerate() {
-            let unlocked = model.session_unlock_rule(entry).is_some();
-            let row_w = if unlocked {
-                relock_x - pad - 8.0
-            } else {
-                main_w
-            };
+        for i in 0..safe_count {
             rects.push(LayoutRect {
                 target: Target::SwitcherSelectSafe(i),
                 rect: snap_rect(pad, y, row_w, 40.0, scale),
                 focusable: true,
             });
-            if unlocked {
-                rects.push(LayoutRect {
-                    target: Target::SwitcherRelock(i),
-                    rect: snap_rect(relock_x, y + 4.0, relock_w, BUTTON_HEIGHT, scale),
-                    focusable: true,
-                });
-            }
+            rects.push(LayoutRect {
+                target: Target::SwitcherQuickHide(i),
+                rect: snap_rect(hide_x, y + 4.0, hide_w, BUTTON_HEIGHT, scale),
+                focusable: true,
+            });
             rects.push(LayoutRect {
                 target: Target::SwitcherTogglePin(i),
                 rect: snap_rect(pin_x, y + 4.0, pin_w, BUTTON_HEIGHT, scale),
@@ -1135,33 +1127,27 @@ mod tests {
     }
 
     #[test]
-    fn session_unlocked_row_gets_quick_hide_between_row_and_pin() {
+    fn every_safe_row_gets_quick_hide_between_row_and_pin() {
         let mut m = UiModel::new_for_test();
+        // A session-unlocked row is laid out like any other.
         m.activate_target(Target::SwitcherUnlockBlocked(0));
-        m.activate_target(Target::DialogPrimary);
-        let row = m
-            .filtered_safe_windows()
-            .iter()
-            .position(|e| e.info.id == WindowId(103))
-            .unwrap();
+        let rows = m.filtered_safe_windows().len().min(9);
+        assert!(rows >= 2);
         for scale in [1.0_f32, 1.5, 2.0] {
             let (_, _, rects) = compute_switcher_layout(&m, scale);
-            let select = rect_of(&rects, Target::SwitcherSelectSafe(row));
-            let relock = rect_of(&rects, Target::SwitcherRelock(row));
-            let pin = rect_of(&rects, Target::SwitcherTogglePin(row));
-            assert!(select.x + select.width <= relock.x);
-            assert!(relock.x + relock.width <= pin.x);
             let order: Vec<Target> = rects.iter().map(|r| r.target).collect();
-            let si = order
-                .iter()
-                .position(|t| *t == Target::SwitcherSelectSafe(row))
-                .unwrap();
-            assert_eq!(order[si + 1], Target::SwitcherRelock(row));
-            assert_eq!(order[si + 2], Target::SwitcherTogglePin(row));
-            for other in 0..m.filtered_safe_windows().len() {
-                if other != row {
-                    assert!(!order.contains(&Target::SwitcherRelock(other)));
-                }
+            for row in 0..rows {
+                let select = rect_of(&rects, Target::SwitcherSelectSafe(row));
+                let hide = rect_of(&rects, Target::SwitcherQuickHide(row));
+                let pin = rect_of(&rects, Target::SwitcherTogglePin(row));
+                assert!(select.x + select.width <= hide.x);
+                assert!(hide.x + hide.width <= pin.x);
+                let si = order
+                    .iter()
+                    .position(|t| *t == Target::SwitcherSelectSafe(row))
+                    .unwrap();
+                assert_eq!(order[si + 1], Target::SwitcherQuickHide(row));
+                assert_eq!(order[si + 2], Target::SwitcherTogglePin(row));
             }
         }
     }
@@ -1186,8 +1172,9 @@ mod tests {
                 .iter()
                 .position(|t| *t == Target::SwitcherSelectSafe(0))
                 .unwrap();
-            assert_eq!(order[si + 1], Target::SwitcherTogglePin(0));
-            assert_eq!(order[si + 2], Target::SwitcherSplitSafe(0));
+            assert_eq!(order[si + 1], Target::SwitcherQuickHide(0));
+            assert_eq!(order[si + 2], Target::SwitcherTogglePin(0));
+            assert_eq!(order[si + 3], Target::SwitcherSplitSafe(0));
         }
     }
 

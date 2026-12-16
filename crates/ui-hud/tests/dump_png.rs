@@ -260,9 +260,12 @@ fn dump_png() {
                 );
             }
             {
-                // Zalo unlocked into the safe list for the session ("Ẩn nhanh" row).
+                // Zalo unlocked into the safe list for the session; the first safe window
+                // hidden with "Ẩn nhanh" sits under "Đã khóa riêng tư".
                 let mut m = populated_model();
                 m.session_unlocks.push((WindowId(103), RuleId::Process(0)));
+                let first = m.filtered_safe_windows()[0].info.id;
+                m.session_hidden.push(first);
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
                 paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);

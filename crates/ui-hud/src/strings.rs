@@ -163,7 +163,6 @@ define_strings! {
     SWITCHER_MODE_SINGLE = "1 cửa sổ";
     SWITCHER_MODE_SPLIT = "Chia đôi";
     SWITCHER_BADGE_LIVE = "Đang chiếu";
-    SWITCHER_BADGE_SAFE = "An toàn";
     SWITCHER_ADD_SECOND = "+2";
     SWITCHER_LOCKED_SECTION_TEMPLATE = "Đã khóa riêng tư ({n} cửa sổ ẩn khỏi phím số 1–9)";
     SWITCHER_SHOW_LOCKED = "Xem";

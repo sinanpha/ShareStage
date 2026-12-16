@@ -1147,10 +1147,11 @@ impl ShareStageRuntime {
             StageEvent::SelectPrimary { .. } | StageEvent::SelectSecondary { .. }
         );
 
-        // Detect Slot A closing in Split BEFORE mutating StageMachine so freeze/frame promotion stays exact.
+        // Detect Slot A closing (or being hidden) in Split BEFORE mutating StageMachine so
+        // freeze/frame promotion stays exact.
         let split_promotion = match (&event, self.stage.state()) {
             (
-                StageEvent::WindowClosed(closed_hwnd),
+                StageEvent::WindowClosed(closed_hwnd) | StageEvent::HideWindow(closed_hwnd),
                 StageState::Live(LiveLayout::Split { a, b, .. })
                 | StageState::Curtain {
                     previous: Some(LiveLayout::Split { a, b, .. }),
@@ -1164,7 +1165,7 @@ impl ShareStageRuntime {
                 self.gpu.as_ref().and_then(|g| g.latest_frames[1].clone()),
             )),
             (
-                StageEvent::WindowClosed(closed_hwnd),
+                StageEvent::WindowClosed(closed_hwnd) | StageEvent::HideWindow(closed_hwnd),
                 StageState::Frozen {
                     previous: LiveLayout::Split { a, .. },
                     ..

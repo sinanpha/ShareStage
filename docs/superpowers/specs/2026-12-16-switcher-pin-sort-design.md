@@ -33,7 +33,7 @@ Người dùng chọn **A**.
 Hàm thuần mới thay cho thứ tự hiện tại của `filtered_safe_windows()` (dùng chung cho layout, paint, phím số và `Enter`):
 1. Lọc: `Allowed` + khớp ô tìm kiếm (giữ như cũ).
 2. Nhóm ghim: theo thứ tự trong `pinned_windows`.
-3. Nhóm còn lại: sắp theo `process_name` không phân biệt hoa/thường (bảng chữ cái — để vị trí ổn định, dễ nhớ); cùng ứng dụng thì giữ thứ tự dùng gần nhất (thứ tự liệt kê gốc). *(Quyết định của người triển khai: chữ cái thay vì "ứng dụng dùng gần nhất".)*
+3. Nhóm còn lại: gom theo `process_name` (không phân biệt hoa/thường); các ứng dụng xếp theo cửa sổ dùng gần nhất của ứng dụng đó (thứ tự liệt kê gốc, z-order); cùng ứng dụng thì giữ thứ tự dùng gần nhất. Cửa sổ không có tên tiến trình xuống cuối. *(Sửa 2026-12-16: bản đầu xếp A→Z, nhưng switcher chỉ hiện 9 hàng nên ứng dụng tên cuối bảng chữ cái như WINWORD.EXE bị đẩy ra ngoài và không bao giờ thấy. Người dùng chọn "ứng dụng dùng gần nhất".)*
 4. Chỉ 9 hàng đầu hiển thị và có số `1–9` (giữ như cũ).
 
 ### 4.3 Giao diện (`layout.rs`, `paint.rs`, `strings.rs`)

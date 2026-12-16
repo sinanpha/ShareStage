@@ -417,11 +417,21 @@ impl UiModel {
             .into_iter()
             .filter(|e| !self.is_pinned(e.info.id))
             .collect();
-        // Stable: recency is kept within an app. Entries without a process name go last.
+        // Group by app, apps ordered by their most recently used window (the
+        // enumeration is z-order, most recent first). Stable, so recency is
+        // kept within an app. Entries without a process name go last.
+        let mut app_rank: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for e in &rest {
+            let next = app_rank.len();
+            app_rank
+                .entry(e.info.process_name.to_lowercase())
+                .or_insert(next);
+        }
         rest.sort_by_cached_key(|e| {
             (
                 e.info.process_name.is_empty(),
-                e.info.process_name.to_lowercase(),
+                app_rank[&e.info.process_name.to_lowercase()],
             )
         });
         ordered.extend(rest);
@@ -1952,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_first_in_pin_order_then_sorted_by_app_stable_within_app() {
+    fn pinned_first_then_grouped_by_most_recent_app_stable_within_app() {
         let mut m = UiModel::new_for_test();
         m.set_windows(
             vec![
@@ -1966,11 +1976,13 @@ mod tests {
         );
         m.toggle_pin(WindowId(5));
         m.toggle_pin(WindowId(3));
-        assert_eq!(safe_ids(&m), vec![5, 3, 2, 4, 1]);
+        // Unpinned: WINWORD (most recent app, idx 0) before chrome (idx 1).
+        assert_eq!(safe_ids(&m), vec![5, 3, 1, 2, 4]);
         assert_eq!(m.visible_pinned_count(), 2);
         m.toggle_pin(WindowId(5));
         assert!(!m.is_pinned(WindowId(5)));
-        assert_eq!(safe_ids(&m), vec![3, 2, 4, 1, 5]);
+        // Both Word windows group together at the app's most recent slot.
+        assert_eq!(safe_ids(&m), vec![3, 1, 5, 2, 4]);
     }
 
     #[test]
@@ -2033,7 +2045,8 @@ mod tests {
             .rect;
         m.handle(UiEvent::MouseDown(pin.x + 4.0, pin.y + 4.0), &rects);
         m.handle(UiEvent::MouseUp(pin.x + 4.0, pin.y + 4.0), &rects);
-        assert!(m.is_pinned(WindowId(102)));
+        // Row 0 is Excel (101): its app is the most recently used.
+        assert!(m.is_pinned(WindowId(101)));
         assert!(m.switcher_search.focused, "pin click must not blur search");
         let (_, _, rects) = compute_switcher_layout(&m, 1.0);
         let cmds = m.handle(UiEvent::Char('e'), &rects);
@@ -2062,7 +2075,21 @@ mod tests {
             ],
             |_| true,
         );
-        assert_eq!(safe_ids(&m), vec![3, 2, 1]);
+        // Named apps keep recency order (zed used more recently than alpha); nameless last.
+        assert_eq!(safe_ids(&m), vec![2, 3, 1]);
+    }
+
+    #[test]
+    fn most_recent_app_stays_in_first_nine_even_if_alphabetically_last() {
+        let mut m = UiModel::new_for_test();
+        let mut entries = vec![safe_entry(100, "Phiếu giải trình", "WINWORD.EXE")];
+        entries.extend(
+            (1..=10).map(|i| safe_entry(i, &format!("Win {i}"), &format!("app{i:02}.exe"))),
+        );
+        m.set_windows(entries, |_| true);
+        let ids = safe_ids(&m);
+        assert_eq!(ids[0], 100, "the most recently used app must lead the list");
+        assert_eq!(&ids[1..4], &[1, 2, 3]);
     }
 
     #[test]
@@ -2094,13 +2121,13 @@ mod tests {
     #[test]
     fn keyboard_pin_toggle_moves_focus_with_window() {
         let mut m = UiModel::new_for_test();
-        // Sorted by app: chrome (102) at 0, excel (101) at 1.
-        assert_eq!(safe_ids(&m), vec![102, 101]);
+        // Most recent app first: excel (101) at 0, chrome (102) at 1.
+        assert_eq!(safe_ids(&m), vec![101, 102]);
         m.keyboard_focus = Some(Target::SwitcherTogglePin(1));
         let cmds = m.activate_target(Target::SwitcherTogglePin(1));
         assert!(cmds.is_empty());
-        assert!(m.is_pinned(WindowId(101)));
-        assert_eq!(safe_ids(&m), vec![101, 102]);
+        assert!(m.is_pinned(WindowId(102)));
+        assert_eq!(safe_ids(&m), vec![102, 101]);
         assert_eq!(m.keyboard_focus, Some(Target::SwitcherTogglePin(0)));
     }
 

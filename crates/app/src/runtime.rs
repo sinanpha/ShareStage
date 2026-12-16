@@ -28,9 +28,9 @@ use ui_hud::{
     UiCommand, UiEvent, UiModel, WM_APP_TRAY, WM_APP_TRAY_REQUEUED,
 };
 use win_platform::{
-    apply_exclude_from_capture, enumerate_monitors, get_window_title, is_window_minimized,
-    pick_hdmi_monitor, restore_window, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter,
-    WatchedWindow, WinEventHooks, WinHookEvent,
+    apply_exclude_from_capture, enumerate_monitors, get_window_title, pick_hdmi_monitor,
+    restore_window, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow,
+    WinEventHooks, WinHookEvent,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -1114,7 +1114,10 @@ impl ShareStageRuntime {
                     }
                 }
                 StageEffect::StartCapture { slot, hwnd } => {
-                    if is_select && is_window_minimized(hwnd) {
+                    // A window the user just picked comes to the front (restored if
+                    // minimized) so they can work in it right away. The switcher is
+                    // still foreground here, so Windows allows the activation.
+                    if is_select {
                         restore_window(hwnd);
                     }
                     let cursor_on = self.cursor_enabled_for_current_state();

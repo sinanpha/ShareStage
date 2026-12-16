@@ -9,6 +9,9 @@ pub const PILL_HEIGHT: f32 = 44.0;
 /// The drag grip at the start of the floating bar (logical x and width).
 pub const PILL_GRIP_X: f32 = 4.0;
 pub const PILL_GRIP_W: f32 = 16.0;
+/// The window-name chip on the bar. HDMI and Meet live in the switcher, so the name gets
+/// their room and the bar keeps its width.
+pub const PILL_SOURCE_W: f32 = 304.0;
 /// Width of the text-only navigation column.
 const NAV_WIDTH: f32 = 150.0;
 const NAV_ITEM_HEIGHT: f32 = 40.0;
@@ -221,7 +224,7 @@ pub fn compute_control_center_max_scroll(model: &UiModel, w: f32, h: f32, scale:
             y += CONTENT_MARGIN;
         }
         ControlCenterTab::Display => {
-            y += 3.0 * (CARD_HEIGHT_DESC + SIBLING_GAP)
+            y += 4.0 * (CARD_HEIGHT_DESC + SIBLING_GAP)
                 + (CARD_HEIGHT_DESC + GROUP_GAP)
                 + 84.0
                 + CONTENT_MARGIN;
@@ -603,6 +606,18 @@ pub fn compute_control_center_layout(
             y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
             ctx.push(
+                Target::DisplayCyclePillOpacity,
+                RectF {
+                    x: btn_x,
+                    y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
+                    width: BUTTON_MIN_WIDTH,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + SIBLING_GAP;
+
+            ctx.push(
                 Target::DisplayCycleCurtainStyle,
                 RectF {
                     x: btn_x,
@@ -738,10 +753,10 @@ fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
     // Clickable source-selector chip (opens Quick Switcher on click, drags Pill on drag >= 4px, shows PiP on hover).
     rects.push(LayoutRect {
         target: Target::PillStatusDot,
-        rect: snap_rect(x, btn_y, 184.0, btn_h, scale),
+        rect: snap_rect(x, btn_y, PILL_SOURCE_W, btn_h, scale),
         focusable: true,
     });
-    x += 184.0 + 6.0;
+    x += PILL_SOURCE_W + 6.0;
 
     for (target, w) in [(Target::PillFreeze, 84.0), (Target::PillCurtain, 50.0)] {
         rects.push(LayoutRect {
@@ -771,8 +786,6 @@ fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
     x += 7.0; // Total 11 px divider gap before sink toggles.
 
     for (target, w) in [
-        (Target::PillHdmi, 54.0),
-        (Target::PillTeams, 58.0),
         (Target::PillPin, 32.0),
         (Target::PillSettings, 32.0),
         (Target::PillCollapse, 32.0),
@@ -807,12 +820,29 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     let mut rects = Vec::with_capacity(2 + safe_count * 4 + blocked_visible);
     let mut y = 12.0;
 
-    // Top search box.
+    // Top row: the search box, then the HDMI and Meet output toggles.
+    let teams_w = 64.0;
+    let hdmi_w = 64.0;
+    let teams_x = logical_w - pad - teams_w;
+    let hdmi_x = teams_x - 8.0 - hdmi_w;
     rects.push(LayoutRect {
         target: Target::SwitcherSearchInput,
-        rect: snap_rect(pad, y, logical_w - pad * 2.0, 36.0, scale),
+        rect: snap_rect(pad, y, hdmi_x - 8.0 - pad, 36.0, scale),
         focusable: true,
     });
+    // Pushed after the list, so Tab from the search box still goes to the windows first.
+    let output_toggles = [
+        LayoutRect {
+            target: Target::SwitcherHdmi,
+            rect: snap_rect(hdmi_x, y, hdmi_w, 36.0, scale),
+            focusable: true,
+        },
+        LayoutRect {
+            target: Target::SwitcherTeams,
+            rect: snap_rect(teams_x, y, teams_w, 36.0, scale),
+            focusable: true,
+        },
+    ];
     y += 36.0 + 12.0;
 
     if safe_count == 0 {
@@ -886,6 +916,8 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         280.0
     };
     let logical_h = y.max(min_h);
+
+    rects.extend(output_toggles);
 
     // Footer: the shortcut that opens the switcher, as a button that goes to change it.
     rects.push(LayoutRect {

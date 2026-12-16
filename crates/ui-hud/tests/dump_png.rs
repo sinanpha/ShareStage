@@ -99,9 +99,12 @@ fn dump_png() {
     };
     let out_dir = Path::new(&dir);
     std::fs::create_dir_all(out_dir).expect("create SHARESTAGE_UI_DUMP dir");
-    // `SHARESTAGE_UI_LANG=en` renders the English UI.
-    if std::env::var("SHARESTAGE_UI_LANG").as_deref() == Ok("en") {
-        ui_hud::strings::set_language(ui_hud::strings::Lang::En);
+    // `SHARESTAGE_UI_LANG=en` (or zh, ja, ko) renders the UI in that language.
+    if let Some(lang) = std::env::var("SHARESTAGE_UI_LANG")
+        .ok()
+        .and_then(|code| ui_hud::strings::Lang::from_code(&code))
+    {
+        ui_hud::strings::set_language(lang);
     }
 
     let pip_rgba = synthetic_pip_rgba();

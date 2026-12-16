@@ -950,11 +950,17 @@ fn paint_navigation_view(
         );
     }
     if let Some(r) = lang_r {
-        let other = match strings::language() {
-            strings::Lang::Vi => strings::LANGUAGE_EN.get(),
-            strings::Lang::En => strings::LANGUAGE_VI.get(),
-        };
-        draw_nav_item(pm, cx, r, Target::NavLanguage, other, false);
+        // The current language, with a chevron: a click opens the language list.
+        let current = strings::language().native_name();
+        draw_nav_item(pm, cx, r, Target::NavLanguage, current, false);
+        draw_glyph_centered(
+            pm,
+            cx.fs(10.0),
+            GLYPH_CHEVRON_DOWN,
+            r.x + r.width - cx.px(16.0),
+            r.y + r.height * 0.5,
+            cx.pal.text2,
+        );
     }
     if let Some(settings_r) = settings_r {
         draw_nav_item(
@@ -1760,13 +1766,24 @@ fn paint_tab_display(
     );
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
-    let style_desc = if matches!(
-        model.config.stage.curtain_style.as_str(),
-        "pure_black" | "solid_black"
-    ) {
-        strings::DISPLAY_CURTAIN_BLACK.get()
-    } else {
-        strings::DISPLAY_CURTAIN_SLATE.get()
+    let opacity_label = format!("{}%", model.config.general.pill_opacity);
+    draw_action_card(
+        pm,
+        cx,
+        content_x,
+        content_w,
+        y,
+        strings::DISPLAY_PILL_OPACITY_TITLE.get(),
+        strings::DISPLAY_PILL_OPACITY_DESC.get(),
+        &opacity_label,
+        Target::DisplayCyclePillOpacity,
+    );
+    y += CARD_HEIGHT_DESC + SIBLING_GAP;
+
+    let style_desc = match model.config.stage.curtain_style.as_str() {
+        "pure_black" | "solid_black" => strings::DISPLAY_CURTAIN_BLACK.get(),
+        "slate_text" => strings::DISPLAY_CURTAIN_SLATE.get(),
+        _ => strings::DISPLAY_CURTAIN_GRAY.get(),
     };
     draw_action_card(
         pm,
@@ -1866,7 +1883,7 @@ fn paint_tab_settings(
         y,
         strings::SETTINGS_LANGUAGE_TITLE.get(),
         strings::SETTINGS_LANGUAGE_DESC.get(),
-        crate::model::language_setting_label(&model.config.general.language),
+        strings::language_setting_label(&model.config.general.language),
         Target::SettingsLanguage,
     );
     y += CARD_HEIGHT_DESC + GROUP_GAP;
@@ -2193,45 +2210,19 @@ fn paint_pill_controls(
         );
     }
 
-    if let Some(hdmi_r) = find_rect(rects, Target::PillHdmi) {
+    if let Some(pin_r) = find_rect(rects, Target::PillPin) {
         let div_h = cx.px(20.0);
         fill_rect(
             pm,
             RectF {
-                x: (hdmi_r.x - cx.px(6.0)).round(),
+                x: (pin_r.x - cx.px(6.0)).round(),
                 // Centered on the button row, not the surface: in the expanded window the
                 // row is only the header.
-                y: (hdmi_r.y + (hdmi_r.height - div_h) * 0.5).round(),
+                y: (pin_r.y + (pin_r.height - div_h) * 0.5).round(),
                 width: 1.0,
                 height: div_h,
             },
             cx.pal.divider,
-        );
-        draw_button(
-            pm,
-            cx,
-            hdmi_r,
-            strings::PILL_BTN_HDMI.get(),
-            if model.hdmi_enabled {
-                ButtonKind::Primary
-            } else {
-                ButtonKind::Secondary
-            },
-            Target::PillHdmi,
-        );
-    }
-    if let Some(teams_r) = find_rect(rects, Target::PillTeams) {
-        draw_button(
-            pm,
-            cx,
-            teams_r,
-            strings::PILL_BTN_TEAMS.get(),
-            if model.teams_enabled {
-                ButtonKind::Primary
-            } else {
-                ButtonKind::Secondary
-            },
-            Target::PillTeams,
         );
     }
     if let Some(pin_r) = find_rect(rects, Target::PillPin) {
@@ -2448,6 +2439,28 @@ fn paint_quick_switcher_inner(
 
     let search_r = find_rect(rects, Target::SwitcherSearchInput)
         .unwrap_or_else(|| cx.snap(pad, 12.0, logical_w - pad * 2.0, 36.0));
+    // HDMI and Meet output toggles beside the search box (filled while on).
+    for (target, label, on) in [
+        (
+            Target::SwitcherHdmi,
+            strings::PILL_BTN_HDMI.get(),
+            model.hdmi_enabled,
+        ),
+        (
+            Target::SwitcherTeams,
+            strings::PILL_BTN_TEAMS.get(),
+            model.teams_enabled,
+        ),
+    ] {
+        if let Some(r) = find_rect(rects, target) {
+            let kind = if on {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            };
+            draw_button(pm, &cx, r, label, kind, target);
+        }
+    }
     draw_text_input(
         pm,
         &cx,
@@ -2799,16 +2812,16 @@ mod tests {
         let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
         let (w, h) = (960u32, 640u32);
         let rects = compute_control_center_layout(&m, w as f32, h as f32, 1.0);
-        let hdmi = rects
+        let pin = rects
             .iter()
-            .find(|r| r.target == Target::PillHdmi)
+            .find(|r| r.target == Target::PillPin)
             .unwrap()
             .rect;
         let mut pm = Pixmap::new(w, h).unwrap();
         paint_control_center(&mut pm.as_mut(), &m, &rects, &theme, None, false, 1.0);
 
         // A 1 px divider shows as a pixel that differs from both horizontal neighbours.
-        let x = (hdmi.x - 6.0).round() as u32;
+        let x = (pin.x - 6.0).round() as u32;
         let luma = |px: u32, py: u32| {
             let p = pm.pixel(px, py).unwrap();
             p.red() as i32 + p.green() as i32 + p.blue() as i32

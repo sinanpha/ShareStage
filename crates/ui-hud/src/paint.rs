@@ -12,7 +12,8 @@ use crate::gfx::{
 };
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
-    LayoutRect, NAV_TOP, PILL_GRIP_W, PILL_GRIP_X, PILL_HEIGHT, TITLEBAR_HEIGHT,
+    LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X, PILL_GRIP_W, PILL_GRIP_X,
+    TITLEBAR_HEIGHT,
 };
 use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
 use crate::strings;
@@ -63,6 +64,9 @@ const GLYPH_LOCK: char = '\u{E72E}';
 const GLYPH_CHEVRON_DOWN: char = '\u{E70D}';
 const GLYPH_PIN: char = '\u{E718}';
 const GLYPH_PINNED: char = '\u{E840}';
+const GLYPH_PAUSE: char = '\u{E769}';
+const GLYPH_PLAY: char = '\u{E768}';
+const GLYPH_HIDE: char = '\u{ED1A}';
 
 /// Borrowed straight-RGBA pixel slice for a live `240x135` PiP preview frame.
 #[derive(Debug, Clone, Copy)]
@@ -1061,7 +1065,7 @@ fn paint_titlebar(
     model: &UiModel,
     rects: &[LayoutRect],
 ) {
-    paint_pill_controls(pm, cx, model, rects);
+    paint_pill_controls(pm, cx, model, rects, false);
 }
 
 fn paint_navigation_view(
@@ -2177,33 +2181,41 @@ pub fn paint_floating_pill(
     let cx = PaintCtx::new(theme, model, scale);
     fill_popup_backdrop(pm, &cx, has_acrylic);
 
-    paint_pill_controls(pm, &cx, model, rects);
+    paint_pill_controls(pm, &cx, model, rects, true);
 
     draw_focus_ring(pm, &cx, rects);
 }
 
-/// Paints the floating bar's control row (also the Control Center header).
+/// Paints a control row: the compact floating bar (`compact`) or the Control Center header.
 fn paint_pill_controls(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
     model: &UiModel,
     rects: &[LayoutRect],
+    compact: bool,
 ) {
-    // Drag grip: two columns of three dots.
-    let grip_cx = cx.px(PILL_GRIP_X + PILL_GRIP_W * 0.5);
-    let mid_y = cx.px(PILL_HEIGHT * 0.5);
+    // Drag grip: two columns of three dots, centered on the row.
+    let (grip_x, grip_w, dx, dy) = if compact {
+        (PILL_COMPACT_GRIP_X, PILL_COMPACT_GRIP_W, 2.5, 4.0)
+    } else {
+        (PILL_GRIP_X, PILL_GRIP_W, 3.0, 5.0)
+    };
+    let grip_cx = cx.px(grip_x + grip_w * 0.5);
+    let mid_y = find_rect(rects, Target::PillStatusDot)
+        .map_or(cx.px(TITLEBAR_HEIGHT * 0.5), |r| r.y + r.height * 0.5);
     let r_dot = (1.5 * cx.scale).max(1.0);
     for col in [-1.0f32, 1.0] {
         for row in [-1.0f32, 0.0, 1.0] {
             fill_circle(
                 pm,
-                grip_cx + col * cx.px(3.0),
-                mid_y + row * cx.px(5.0),
+                grip_cx + col * cx.px(dx),
+                mid_y + row * cx.px(dy),
                 r_dot,
                 cx.pal.text2,
             );
         }
     }
+    let label_fs = if compact { FS_CAPTION } else { FS_BODY };
 
     if let Some(dot_r) = find_rect(rects, Target::PillStatusDot) {
         let rad = RADIUS_CONTROL * cx.scale;
@@ -2244,12 +2256,23 @@ fn paint_pill_controls(
             StageState::Frozen {
                 soft_minimize: true,
                 ..
+            } if compact => (
+                strings::PILL_SHORT_SOFT_MINIMIZED.get().to_string(),
+                cx.pal.text,
+            ),
+            StageState::Frozen {
+                soft_minimize: true,
+                ..
             } => (strings::PILL_SOFT_MINIMIZED.get().to_string(), cx.pal.text),
             StageState::Frozen {
                 soft_minimize: false,
                 ..
             } => (strings::PILL_FROZEN.get().to_string(), cx.pal.text),
             StageState::Curtain { .. } => (strings::PILL_CURTAIN.get().to_string(), cx.pal.text),
+            StageState::AutoShielded { .. } if compact => (
+                strings::PILL_SHORT_AUTO_SHIELDED.get().to_string(),
+                cx.pal.text,
+            ),
             StageState::AutoShielded { .. } => {
                 (strings::PILL_AUTO_SHIELDED.get().to_string(), cx.pal.text)
             }
@@ -2257,11 +2280,11 @@ fn paint_pill_controls(
 
         let label_x = dot_cx + r_dot + cx.px(7.0);
         let max_w = (dot_r.x + dot_r.width - cx.px(22.0) - label_x).max(16.0);
-        let fitted = fit_text(FontFace::Regular, cx.fs(FS_BODY), &status_label, max_w);
+        let fitted = fit_text(FontFace::Regular, cx.fs(label_fs), &status_label, max_w);
         text_mid(
             pm,
             FontFace::Regular,
-            cx.fs(FS_BODY),
+            cx.fs(label_fs),
             label_x,
             mid_y,
             &fitted,
@@ -2279,12 +2302,28 @@ fn paint_pill_controls(
     }
 
     if let Some(r) = find_rect(rects, Target::PillFreeze) {
-        let (kind, lbl) = match &model.stage_state {
-            StageState::Frozen { .. } => (ButtonKind::Primary, strings::PILL_BTN_RESUME.get()),
-            StageState::Live(_) => (ButtonKind::Secondary, strings::PILL_BTN_FREEZE.get()),
-            _ => (ButtonKind::Disabled, strings::PILL_BTN_FREEZE.get()),
+        let (kind, lbl, glyph) = match &model.stage_state {
+            StageState::Frozen { .. } => (
+                ButtonKind::Primary,
+                strings::PILL_BTN_RESUME.get(),
+                GLYPH_PLAY,
+            ),
+            StageState::Live(_) => (
+                ButtonKind::Secondary,
+                strings::PILL_BTN_FREEZE.get(),
+                GLYPH_PAUSE,
+            ),
+            _ => (
+                ButtonKind::Disabled,
+                strings::PILL_BTN_FREEZE.get(),
+                GLYPH_PAUSE,
+            ),
         };
-        draw_button(pm, cx, r, lbl, kind, Target::PillFreeze);
+        if compact {
+            draw_glyph_button(pm, cx, r, glyph, kind, Target::PillFreeze);
+        } else {
+            draw_button(pm, cx, r, lbl, kind, Target::PillFreeze);
+        }
     }
     if let Some(r) = find_rect(rects, Target::PillCurtain) {
         let kind = if matches!(model.stage_state, StageState::Curtain { .. }) {
@@ -2292,14 +2331,18 @@ fn paint_pill_controls(
         } else {
             ButtonKind::Secondary
         };
-        draw_button(
-            pm,
-            cx,
-            r,
-            strings::PILL_BTN_CURTAIN.get(),
-            kind,
-            Target::PillCurtain,
-        );
+        if compact {
+            draw_glyph_button(pm, cx, r, GLYPH_HIDE, kind, Target::PillCurtain);
+        } else {
+            draw_button(
+                pm,
+                cx,
+                r,
+                strings::PILL_BTN_CURTAIN.get(),
+                kind,
+                Target::PillCurtain,
+            );
+        }
     }
     if let Some(r) = find_rect(rects, Target::PillResumeShield) {
         draw_button(
@@ -2323,11 +2366,11 @@ fn paint_pill_controls(
     }
 
     if let Some(pin_r) = find_rect(rects, Target::PillPin) {
-        let div_h = cx.px(20.0);
+        let div_h = cx.px(if compact { 16.0 } else { 20.0 });
         fill_rect(
             pm,
             RectF {
-                x: (pin_r.x - cx.px(6.0)).round(),
+                x: (pin_r.x - cx.px(if compact { 4.0 } else { 6.0 })).round(),
                 // Centered on the button row, not the surface: in the expanded window the
                 // row is only the header.
                 y: (pin_r.y + (pin_r.height - div_h) * 0.5).round(),
@@ -2344,27 +2387,62 @@ fn paint_pill_controls(
             pin_r,
             model.config.general.pill_pinned,
             Target::PillPin,
+            compact,
         );
     }
-    draw_pill_icon_button(pm, cx, rects, Target::PillSettings, GLYPH_SETTINGS);
-    draw_pill_icon_button(pm, cx, rects, Target::PillCollapse, GLYPH_MINIMIZE);
-    draw_pill_icon_button(pm, cx, rects, Target::Close, GLYPH_CLOSE);
+    for (target, glyph) in [
+        (Target::PillSettings, GLYPH_SETTINGS),
+        (Target::PillCollapse, GLYPH_MINIMIZE),
+        (Target::Close, GLYPH_CLOSE),
+    ] {
+        draw_pill_icon_button(pm, cx, rects, target, glyph, compact);
+    }
 }
 
-/// Paints a square icon-only button on the Floating Control Pill.
+/// An icon-only Freeze or Cover button on the compact bar, in the labelled button's colors.
+fn draw_glyph_button(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    rect: RectF,
+    glyph: char,
+    kind: ButtonKind,
+    target: Target,
+) {
+    draw_button(pm, cx, rect, "", kind, target);
+    let ink = match kind {
+        ButtonKind::Primary => cx.pal.text_on_accent,
+        ButtonKind::Disabled => cx.pal.text_on_accent_disabled,
+        ButtonKind::Secondary if cx.is_pressed(target) => cx.pal.text2,
+        ButtonKind::Secondary => cx.pal.text,
+    };
+    draw_glyph_centered(
+        pm,
+        cx.fs(13.0),
+        glyph,
+        rect.x + rect.width * 0.5,
+        rect.y + rect.height * 0.5,
+        ink,
+    );
+}
+
+/// Paints a square icon-only button on the Floating Control Pill. `flat` (the compact bar)
+/// drops the resting fill and outline so only the glyph shows until hovered.
 fn draw_pill_icon_button(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
     rects: &[LayoutRect],
     target: Target,
     glyph: char,
+    flat: bool,
 ) {
     let Some(r) = find_rect(rects, target) else {
         return;
     };
     let rad = RADIUS_CONTROL * cx.scale;
     let is_close = target == Target::Close;
-    fill_rounded_rect(pm, r, rad, cx.pal.control);
+    if !flat {
+        fill_rounded_rect(pm, r, rad, cx.pal.control);
+    }
     match (cx.is_pressed(target), cx.is_hovered(target)) {
         (true, _) if is_close => fill_rounded_rect(pm, r, rad, CLOSE_RED_PRESSED),
         (false, true) if is_close => fill_rounded_rect(pm, r, rad, CLOSE_RED),
@@ -2372,7 +2450,9 @@ fn draw_pill_icon_button(
         (false, true) => fill_rounded_rect(pm, r, rad, cx.pal.hover),
         _ => {}
     }
-    stroke_rounded_rect_inset(pm, r, rad, cx.pal.control_stroke);
+    if !flat {
+        stroke_rounded_rect_inset(pm, r, rad, cx.pal.control_stroke);
+    }
     let glyph_col = if is_close && (cx.is_hovered(target) || cx.is_pressed(target)) {
         WHITE
     } else if cx.is_pressed(target) {
@@ -2380,7 +2460,12 @@ fn draw_pill_icon_button(
     } else {
         cx.pal.text
     };
-    let glyph_size = if is_close { 11.0 } else { 14.0 };
+    let glyph_size = match (is_close, flat) {
+        (true, true) => 10.0,
+        (true, false) => 11.0,
+        (false, true) => 13.0,
+        (false, false) => 14.0,
+    };
     draw_glyph_centered(
         pm,
         cx.fs(glyph_size),
@@ -2442,6 +2527,43 @@ pub fn paint_pip_flyout(
     );
 }
 
+// ---------------------------------------------------------------- Bar hover hint
+
+/// Physical `(width, height)` of the hover hint showing `text` at `scale`.
+pub fn tooltip_size(text: &str, scale: f32) -> (f32, f32) {
+    let scale = normalize_scale(scale);
+    let fs = (FS_CAPTION * scale).round().max(1.0);
+    let w = text_width(FontFace::Regular, fs, text) + 20.0 * scale;
+    (w.ceil(), (26.0 * scale).round())
+}
+
+/// Paints the small hover hint under a compact-bar icon button.
+pub fn paint_tooltip(
+    pm: &mut PixmapMut<'_>,
+    text: &str,
+    theme: &Theme,
+    has_acrylic: bool,
+    scale: f32,
+) {
+    let scale = normalize_scale(scale);
+    let cx = PaintCtx::without_interaction(theme, scale);
+    fill_popup_backdrop(pm, &cx, has_acrylic);
+    let r = RectF {
+        x: 0.0,
+        y: 0.0,
+        width: pm.width() as f32,
+        height: pm.height() as f32,
+    };
+    draw_text_centered(
+        pm,
+        FontFace::Regular,
+        cx.fs(FS_CAPTION),
+        text,
+        r,
+        cx.pal.text,
+    );
+}
+
 // ---------------------------------------------------------------- Spotlight Quick Switcher
 
 /// Paints the Spotlight Quick Switcher (search input, safe/blocked window rows, optional `ContentDialog`).
@@ -2494,9 +2616,12 @@ fn draw_pin_toggle(
     rect: RectF,
     pinned: bool,
     target: Target,
+    flat: bool,
 ) {
     let rad = RADIUS_CONTROL * cx.scale;
-    fill_rounded_rect(pm, rect, rad, cx.pal.control);
+    if !flat {
+        fill_rounded_rect(pm, rect, rad, cx.pal.control);
+    }
     if pinned {
         fill_rounded_rect(
             pm,
@@ -2510,12 +2635,16 @@ fn draw_pin_toggle(
     } else if cx.is_hovered(target) {
         fill_rounded_rect(pm, rect, rad, cx.pal.hover);
     }
-    let stroke = if pinned {
-        [cx.accent[0], cx.accent[1], cx.accent[2], 140]
-    } else {
-        cx.pal.control_stroke
-    };
-    stroke_rounded_rect_inset(pm, rect, rad, stroke);
+    if pinned {
+        stroke_rounded_rect_inset(
+            pm,
+            rect,
+            rad,
+            [cx.accent[0], cx.accent[1], cx.accent[2], 140],
+        );
+    } else if !flat {
+        stroke_rounded_rect_inset(pm, rect, rad, cx.pal.control_stroke);
+    }
     let (glyph, ink) = if pinned {
         (GLYPH_PINNED, cx.accent)
     } else if cx.is_pressed(target) {
@@ -2741,6 +2870,7 @@ fn paint_quick_switcher_inner(
                     pin_r,
                     model.is_pinned(entry.info.id),
                     Target::SwitcherTogglePin(i),
+                    false,
                 );
             }
 
@@ -2977,6 +3107,36 @@ mod tests {
         let (notice, color) = switcher_header_hint(&m, &cx);
         assert_eq!(notice, "no second display");
         assert_eq!(color, theme.palette.text);
+    }
+
+    #[test]
+    #[ignore = "manual: prints whether the compact bar's labels and hints fit"]
+    fn compact_bar_labels_fit_in_every_language() {
+        use crate::strings::{set_language, Lang};
+        use crate::text::text_width;
+        // The chip's label room at 1x: chip minus dot, gaps and chevron.
+        let avail = crate::layout::PILL_COMPACT_SOURCE_W - 12.0 - 4.0 - 7.0 - 22.0;
+        for lang in [Lang::Vi, Lang::En, Lang::Zh, Lang::Ja, Lang::Ko] {
+            set_language(lang);
+            for s in [
+                strings::PILL_PICK_WINDOW.get(),
+                strings::PILL_FROZEN.get(),
+                strings::PILL_CURTAIN.get(),
+                strings::PILL_SHORT_SOFT_MINIMIZED.get(),
+                strings::PILL_SHORT_AUTO_SHIELDED.get(),
+            ] {
+                let w = text_width(FontFace::Regular, FS_CAPTION, s);
+                println!("{lang:?} chip fits={} {w:.0}/{avail:.0} {s}", w <= avail);
+            }
+            for s in [
+                strings::ACTION_RESTORE_WINDOW.get(),
+                strings::PILL_BTN_RESUME.get(),
+            ] {
+                let w = text_width(FontFace::Regular, FS_BODY, s);
+                println!("{lang:?} button fits={} {w:.0}/62 {s}", w <= 62.0);
+            }
+        }
+        set_language(Lang::Vi);
     }
 
     #[test]

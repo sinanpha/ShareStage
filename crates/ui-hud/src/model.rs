@@ -376,6 +376,36 @@ impl UiModel {
         !self.busy_keys.is_empty()
     }
 
+    /// The hover hint for the compact bar's icon button under the pointer (with its shortcut
+    /// when it has one), or `None` when the pointer is not on one.
+    pub fn pill_tooltip(&self) -> Option<String> {
+        let keys = &self.config.hotkeys;
+        let (label, hotkey) = match self.hover? {
+            Target::PillFreeze if matches!(self.stage_state, StageState::Frozen { .. }) => {
+                (strings::TIP_RESUME.get(), keys.toggle_freeze.as_str())
+            }
+            Target::PillFreeze => (strings::TIP_FREEZE.get(), keys.toggle_freeze.as_str()),
+            Target::PillCurtain if matches!(self.stage_state, StageState::Curtain { .. }) => {
+                (strings::TIP_UNCOVER.get(), keys.toggle_curtain.as_str())
+            }
+            Target::PillCurtain => (strings::TIP_COVER.get(), keys.toggle_curtain.as_str()),
+            Target::PillPin if self.config.general.pill_pinned => {
+                (strings::MENU_UNPIN_PILL.get(), "")
+            }
+            Target::PillPin => (strings::MENU_PIN_PILL.get(), ""),
+            Target::PillSettings => (strings::PILL_BTN_SETTINGS.get(), ""),
+            Target::PillCollapse => (strings::TIP_MINIMIZE.get(), ""),
+            Target::Close => (strings::TIP_HIDE_TO_TRAY.get(), ""),
+            _ => return None,
+        };
+        let hotkey = hotkey.trim();
+        Some(if hotkey.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label}  ·  {hotkey}")
+        })
+    }
+
     /// Returns `true` when `id` is pinned to the top of the Quick Switcher.
     pub fn is_pinned(&self, id: WindowId) -> bool {
         self.pinned_windows.contains(&id)
@@ -1609,6 +1639,25 @@ fn monitor_name(device: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_icon_hints_name_the_action_and_its_shortcut() {
+        let mut m = UiModel::new_for_test();
+        m.config.hotkeys.toggle_freeze = "Ctrl+Alt+F".into();
+        m.hover = Some(Target::PillFreeze);
+        let tip = m.pill_tooltip().expect("freeze hint");
+        assert!(tip.starts_with(strings::TIP_FREEZE.get()), "{tip}");
+        assert!(tip.ends_with("Ctrl+Alt+F"), "{tip}");
+        m.hover = Some(Target::Close);
+        assert_eq!(
+            m.pill_tooltip().as_deref(),
+            Some(strings::TIP_HIDE_TO_TRAY.get())
+        );
+        m.hover = Some(Target::PillStatusDot);
+        assert_eq!(m.pill_tooltip(), None, "the chip has its preview instead");
+        m.hover = None;
+        assert_eq!(m.pill_tooltip(), None);
+    }
     use crate::layout::{
         compute_control_center_layout, compute_pill_layout, compute_switcher_layout,
     };

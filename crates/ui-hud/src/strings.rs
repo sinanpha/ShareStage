@@ -292,6 +292,8 @@ define_strings! {
     PILL_FROZEN = "Đang đóng băng" | "Frozen" | "已冻结" | "一時停止中" | "고정됨";
     PILL_SOFT_MINIMIZED = "Đang thu nhỏ — giữ khung hình" | "Minimized — holding the frame" | "已最小化 — 保留画面" | "最小化中 — 画面を保持" | "최소화됨 — 화면 유지";
     PILL_CURTAIN = "Đang che màn" | "Screen covered" | "屏幕已遮挡" | "画面を隠しています" | "화면 가림";
+    PILL_SHORT_SOFT_MINIMIZED = "Đang giữ hình" | "Holding frame" | "保留画面" | "画面を保持" | "화면 유지";
+    PILL_SHORT_AUTO_SHIELDED = "Đã tự che" | "Auto-covered" | "已自动遮挡" | "自動で非表示" | "자동 가림";
     PILL_AUTO_SHIELDED = "Đã tự che tab nhạy cảm" | "Sensitive window covered" | "已遮挡敏感窗口" | "機密ウィンドウを隠しました" | "민감한 창 가림";
     PILL_SHIELD_HINT = "Đã tự che vì phát hiện tab nhạy cảm — chuyển tab khác rồi chọn Tiếp tục" | "Covered automatically: a sensitive window was detected — switch away, then choose Resume" | "检测到敏感窗口，已自动遮挡 — 切换到其他窗口后选择“继续”" | "機密ウィンドウを検出したため自動で隠しました — 別のウィンドウに切り替えてから「再開」を選択" | "민감한 창이 감지되어 자동으로 가렸습니다 — 다른 창으로 전환한 뒤 재개를 선택하세요";
     PILL_BTN_SWITCH = "Đổi" | "Switch" | "切换" | "切替" | "전환";
@@ -300,6 +302,12 @@ define_strings! {
     PILL_BTN_CURTAIN = "Che" | "Cover" | "遮挡" | "隠す" | "가림";
     PILL_BTN_HDMI = "HDMI" | "HDMI" | "HDMI" | "HDMI" | "HDMI";
     PILL_BTN_TEAMS = "Meet" | "Meet" | "Meet" | "Meet" | "Meet";
+    TIP_FREEZE = "Đóng băng khung hình" | "Freeze the picture" | "冻结画面" | "画面を一時停止" | "화면 고정";
+    TIP_RESUME = "Tiếp tục chiếu trực tiếp" | "Resume live" | "继续实时演示" | "ライブ表示を再開" | "실시간 표시 재개";
+    TIP_COVER = "Che màn hình đang chiếu" | "Cover the presented screen" | "遮挡演示画面" | "表示中の画面を隠す" | "발표 화면 가리기";
+    TIP_UNCOVER = "Mở màn che" | "Remove the cover" | "取消遮挡" | "カーテンを開ける" | "가림 해제";
+    TIP_MINIMIZE = "Thu nhỏ" | "Minimize" | "最小化" | "最小化" | "최소화";
+    TIP_HIDE_TO_TRAY = "Ẩn xuống khay hệ thống" | "Hide to the system tray" | "隐藏到系统托盘" | "システムトレイに隠す" | "시스템 트레이로 숨기기";
     PILL_BTN_SETTINGS = "Cài đặt" | "Settings" | "设置" | "設定" | "설정";
     PIP_OUTPUT_BOTH = "Đang phát tới HDMI và Meet" | "Presenting to HDMI and Meet" | "正在输出到 HDMI 和 Meet" | "HDMI と Meet に出力中" | "HDMI와 Meet로 출력 중";
     PIP_OUTPUT_HDMI = "Đang phát tới HDMI" | "Presenting to HDMI" | "正在输出到 HDMI" | "HDMI に出力中" | "HDMI로 출력 중";

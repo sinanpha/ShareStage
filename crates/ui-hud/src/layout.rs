@@ -12,6 +12,12 @@ pub const PILL_GRIP_W: f32 = 16.0;
 /// The window-name chip on the bar. HDMI and Meet live in the switcher, so the name gets
 /// their room and the bar keeps its width.
 pub const PILL_SOURCE_W: f32 = 304.0;
+/// The compact floating bar shown on screen while presenting: icon-only Freeze and Cover,
+/// small pin / settings / minimize / close. The expanded window keeps the full row.
+pub const PILL_COMPACT_HEIGHT: f32 = 36.0;
+pub const PILL_COMPACT_GRIP_X: f32 = 4.0;
+pub const PILL_COMPACT_GRIP_W: f32 = 12.0;
+pub const PILL_COMPACT_SOURCE_W: f32 = 150.0;
 /// The pick-list button of a settings card whose top is at `y`.
 pub fn choice_rect(content_x: f32, content_w: f32, y: f32) -> RectF {
     RectF {
@@ -284,7 +290,7 @@ pub fn compute_control_center_layout(
     let mut out = Vec::with_capacity(32);
 
     // 1. Header: exactly the floating bar's control row.
-    out.extend(pill_row(model, scale).1);
+    out.extend(pill_row(model, scale, false).1);
 
     // 2. Text-only navigation column.
     let nav_w = nav_logical_width(model, logical_w);
@@ -716,78 +722,125 @@ pub fn compute_control_center_layout(
 /// Computes `(width_px, height_px, rects)` for the compact Floating Control Pill at DPI `scale`.
 pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
     let scale = normalize_scale(scale);
-    let (row_end, rects) = pill_row(model, scale);
+    let (row_end, rects) = pill_row(model, scale, true);
     let logical_w = row_end + 2.0;
     (
         (logical_w * scale).round(),
-        (PILL_HEIGHT * scale).round(),
+        (PILL_COMPACT_HEIGHT * scale).round(),
         rects,
     )
 }
 
-/// Logical width of the expanded window: always exactly the floating bar's width, so the
-/// settings open straight down below the bar.
+/// Logical width of the expanded window: the full control row (labelled Freeze and Cover,
+/// the long window name), wider than the compact bar it opens from.
 pub fn control_center_logical_width(model: &UiModel) -> f32 {
-    pill_row(model, 1.0).0 + 2.0
+    pill_row(model, 1.0, false).0 + 2.0
 }
 
-/// The floating bar's control row (shared by the bar and the Control Center header):
-/// returns the logical x where a next button would start, and the rects.
-fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
-    let btn_y = 6.0;
-    let btn_h = BUTTON_HEIGHT;
+/// One control row: `compact` for the floating bar (icon-only Freeze and Cover, small window
+/// buttons), full for the Control Center header. Returns the logical x where a next button
+/// would start, and the rects.
+fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>) {
+    struct Row {
+        btn_y: f32,
+        btn_h: f32,
+        grip_end: f32,
+        source_w: f32,
+        freeze_w: f32,
+        curtain_w: f32,
+        extra_w: f32,
+        gap: f32,
+        divider_gap: f32,
+        icon_y: f32,
+        icon: f32,
+        icon_gap: f32,
+    }
+    let r = if compact {
+        Row {
+            btn_y: 4.0,
+            btn_h: 28.0,
+            grip_end: PILL_COMPACT_GRIP_X + PILL_COMPACT_GRIP_W + 2.0,
+            source_w: PILL_COMPACT_SOURCE_W,
+            freeze_w: 28.0,
+            curtain_w: 28.0,
+            extra_w: 74.0,
+            gap: 3.0,
+            divider_gap: 6.0,
+            icon_y: 5.0,
+            icon: 26.0,
+            icon_gap: 2.0,
+        }
+    } else {
+        Row {
+            btn_y: 6.0,
+            btn_h: BUTTON_HEIGHT,
+            grip_end: PILL_GRIP_X + PILL_GRIP_W + 2.0,
+            source_w: PILL_SOURCE_W,
+            freeze_w: 84.0,
+            curtain_w: 50.0,
+            extra_w: 74.0,
+            gap: 4.0,
+            divider_gap: 7.0,
+            icon_y: 6.0,
+            icon: 32.0,
+            icon_gap: 4.0,
+        }
+    };
 
     let mut rects = Vec::with_capacity(9);
     // The drag grip comes first: no button there, so pressing it moves the window.
-    let mut x = PILL_GRIP_X + PILL_GRIP_W + 2.0;
+    let mut x = r.grip_end;
 
     // Clickable source-selector chip (opens Quick Switcher on click, drags Pill on drag >= 4px, shows PiP on hover).
     rects.push(LayoutRect {
         target: Target::PillStatusDot,
-        rect: snap_rect(x, btn_y, PILL_SOURCE_W, btn_h, scale),
+        rect: snap_rect(x, r.btn_y, r.source_w, r.btn_h, scale),
         focusable: true,
     });
-    x += PILL_SOURCE_W + 6.0;
-
-    for (target, w) in [(Target::PillFreeze, 84.0), (Target::PillCurtain, 50.0)] {
-        rects.push(LayoutRect {
-            target,
-            rect: snap_rect(x, btn_y, w, btn_h, scale),
-            focusable: true,
-        });
-        x += w + 4.0;
-    }
-
-    if matches!(model.stage_state, StageState::AutoShielded { .. }) {
-        rects.push(LayoutRect {
-            target: Target::PillResumeShield,
-            rect: snap_rect(x, btn_y, 74.0, btn_h, scale),
-            focusable: true,
-        });
-        x += 74.0 + 4.0;
-    } else if is_soft_minimized(&model.stage_state) {
-        rects.push(LayoutRect {
-            target: Target::PillRestoreMinimized,
-            rect: snap_rect(x, btn_y, 74.0, btn_h, scale),
-            focusable: true,
-        });
-        x += 74.0 + 4.0;
-    }
-
-    x += 7.0; // Total 11 px divider gap before sink toggles.
+    x += r.source_w + r.gap + 2.0;
 
     for (target, w) in [
-        (Target::PillPin, 32.0),
-        (Target::PillSettings, 32.0),
-        (Target::PillCollapse, 32.0),
-        (Target::Close, 32.0),
+        (Target::PillFreeze, r.freeze_w),
+        (Target::PillCurtain, r.curtain_w),
     ] {
         rects.push(LayoutRect {
             target,
-            rect: snap_rect(x, btn_y, w, btn_h, scale),
+            rect: snap_rect(x, r.btn_y, w, r.btn_h, scale),
+            focusable: true,
+        });
+        x += w + r.gap;
+    }
+
+    let extra = if matches!(model.stage_state, StageState::AutoShielded { .. }) {
+        Some(Target::PillResumeShield)
+    } else if is_soft_minimized(&model.stage_state) {
+        Some(Target::PillRestoreMinimized)
+    } else {
+        None
+    };
+    if let Some(target) = extra {
+        rects.push(LayoutRect {
+            target,
+            rect: snap_rect(x, r.btn_y, r.extra_w, r.btn_h, scale),
+            focusable: true,
+        });
+        x += r.extra_w + r.gap;
+    }
+
+    x += r.divider_gap; // Room for the divider before the window buttons.
+
+    for target in [
+        Target::PillPin,
+        Target::PillSettings,
+        Target::PillCollapse,
+        Target::Close,
+    ] {
+        rects.push(LayoutRect {
+            target,
+            rect: snap_rect(x, r.icon_y, r.icon, r.icon, scale),
             focusable: target != Target::Close,
         });
-        x += w + 4.0;
+        x += r.icon + r.icon_gap;
     }
 
     (x, rects)
@@ -1140,14 +1193,31 @@ mod tests {
     }
 
     #[test]
-    fn expanded_window_header_is_exactly_the_bar() {
+    fn compact_bar_has_the_header_buttons_in_less_room() {
         let m = UiModel::new_for_test();
         let scale = 1.25;
-        let (bar_w, _, bar) = compute_pill_layout(&m, scale);
-        assert!((control_center_logical_width(&m) * scale - bar_w).abs() < 1.0);
-        let rects = compute_control_center_layout(&m, bar_w, 640.0 * scale, scale);
+        let (bar_w, bar_h, bar) = compute_pill_layout(&m, scale);
+        let cc_w = control_center_logical_width(&m) * scale;
+        let rects = compute_control_center_layout(&m, cc_w, 640.0 * scale, scale);
+        // Same controls, same order, in the compact bar and the expanded header.
+        let order = |rs: &[LayoutRect]| {
+            let mut v: Vec<_> = rs
+                .iter()
+                .filter(|r| r.rect.y < TITLEBAR_HEIGHT * scale)
+                .map(|r| (r.rect.x, r.target))
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&bar), order(&rects));
+        assert!(bar_w < cc_w * 0.7, "the bar is compact: {bar_w} vs {cc_w}");
+        assert!(bar_h < TITLEBAR_HEIGHT * scale);
         for r in &bar {
-            assert_eq!(rect_of(&rects, r.target), r.rect, "{:?}", r.target);
+            assert!(
+                r.rect.y >= 0.0 && r.rect.y + r.rect.height <= bar_h,
+                "{:?}",
+                r.target
+            );
         }
         // "—" then "✕" end both forms; no title-bar buttons are left.
         let collapse = rect_of(&bar, Target::PillCollapse);
@@ -1157,7 +1227,8 @@ mod tests {
         assert!(!rects
             .iter()
             .any(|r| matches!(r.target, Target::Minimize | Target::Maximize)));
-        // The grip at the start is empty space: it drags the window.
+        // The grip at the start is empty space in both forms: it drags the window.
+        assert_eq!(hit_test(&bar, 8.0 * scale, bar_h / 2.0), None);
         assert_eq!(hit_test(&rects, 8.0 * scale, 22.0 * scale), None);
     }
 

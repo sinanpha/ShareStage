@@ -8,9 +8,9 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateRectRgn, EndPaint, GetMonitorInfoW, InvalidateRect,
-    MonitorFromWindow, ScreenToClient, SetWindowRgn, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    PAINTSTRUCT,
+    BeginPaint, ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, EndPaint, GetMonitorInfoW,
+    InvalidateRect, MonitorFromWindow, ScreenToClient, SetWindowRgn, HDC, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, RGN_DIFF,
 };
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
@@ -57,7 +57,8 @@ use crate::menu::{
 };
 use crate::model::{ControlCenterTab, DialogState, Target, UiCommand, UiEvent, UiModel};
 use crate::paint::{
-    paint_control_center, paint_floating_pill, paint_pip_flyout, paint_quick_switcher, PipFrameRef,
+    paint_control_center, paint_floating_pill, paint_pip_flyout, paint_quick_switcher,
+    paint_tooltip, tooltip_size, PipFrameRef,
 };
 use crate::strings;
 use crate::theme::Theme;
@@ -329,6 +330,11 @@ impl HudShared {
             SurfaceKind::FloatingPill => {
                 paint_floating_pill(&mut pm, model, &rects, theme, has_backdrop, scale);
             }
+            SurfaceKind::PipFlyout if !model.pip_hovered => {
+                if let Some(tip) = model.pill_tooltip() {
+                    paint_tooltip(&mut pm, &tip, theme, has_backdrop, scale);
+                }
+            }
             SurfaceKind::PipFlyout => {
                 let status = match (model.hdmi_enabled, model.teams_enabled) {
                     (true, true) => strings::PIP_OUTPUT_BOTH.get(),
@@ -408,6 +414,7 @@ impl HudShared {
 
     fn dispatch_ui_event(&mut self, kind: SurfaceKind, ev: UiEvent, post: &mut PostActions) {
         let prev_pip = self.model.pip_hovered;
+        let prev_hover = self.model.hover;
         let rects = self.layout_rects_for_hwnd(kind);
         let cmds = self.model.handle(ev, &rects);
         post.apply_commands(&cmds);
@@ -427,7 +434,8 @@ impl HudShared {
             SurfaceKind::FloatingPill => {
                 post.invalidate_pill = true;
                 post.sync_pill_size = true;
-                if self.model.pip_hovered != prev_pip {
+                // The flyout also carries the icon buttons' hover hints.
+                if self.model.pip_hovered != prev_pip || self.model.hover != prev_hover {
                     post.sync_pip_flyout = true;
                     post.invalidate_pip = true;
                 }
@@ -1502,8 +1510,8 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
 }
 
 /// While the bar-opacity slider is dragged in the expanded window, shows the value on the
-/// bar only: the window's header (which is the bar's control row) is cut out of the window
-/// and the real bar, at the dragged opacity, is laid exactly over it. Undone on release.
+/// bar only: the real (compact) bar, at the dragged opacity, is laid over the start of the
+/// window's header and exactly that spot is cut out of the window. Undone on release.
 fn sync_opacity_preview(storage: &Rc<HudStorage>) {
     let (cc, pill, dragging, active, cc_scale) = {
         let s = unsafe { &*storage.inner.get() };
@@ -1526,24 +1534,35 @@ fn sync_opacity_preview(storage: &Rc<HudStorage>) {
     unsafe {
         if want {
             let mut win = RECT::default();
+            let mut bar = RECT::default();
             let mut origin = POINT { x: 0, y: 0 };
-            if GetWindowRect(cc, &mut win).is_err() || !ClientToScreen(cc, &mut origin).as_bool() {
+            if GetWindowRect(cc, &mut win).is_err()
+                || GetWindowRect(pill, &mut bar).is_err()
+                || !ClientToScreen(cc, &mut origin).as_bool()
+            {
                 return;
             }
+            let (bar_w, bar_h) = (bar.right - bar.left, bar.bottom - bar.top);
             let header_h = (TITLEBAR_HEIGHT * cc_scale).round() as i32;
-            // Keep everything below the header; the region is in window coordinates.
-            let rgn = CreateRectRgn(
-                0,
-                origin.y - win.top + header_h,
-                win.right - win.left,
-                win.bottom - win.top,
+            // The bar sits at the header's start, centered on its height.
+            let bar_x = origin.x;
+            let bar_y = origin.y + ((header_h - bar_h) / 2).max(0);
+            // Keep the whole window but the bar's spot; the region is in window coordinates.
+            let rgn = CreateRectRgn(0, 0, win.right - win.left, win.bottom - win.top);
+            let hole = CreateRectRgn(
+                bar_x - win.left,
+                bar_y - win.top,
+                bar_x - win.left + bar_w,
+                bar_y - win.top + bar_h,
             );
+            let _ = CombineRgn(Some(rgn), Some(rgn), Some(hole), RGN_DIFF);
+            let _ = DeleteObject(hole.into());
             let _ = SetWindowRgn(cc, Some(rgn), true);
             let _ = SetWindowPos(
                 pill,
                 Some(HWND_TOP),
-                origin.x,
-                origin.y,
+                bar_x,
+                bar_y,
                 0,
                 0,
                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -1628,14 +1647,16 @@ fn sync_switcher_size(storage: &Rc<HudStorage>) {
 }
 
 fn sync_pip_flyout(storage: &Rc<HudStorage>) {
-    let (pill_hwnd, pip_hwnd, switcher_hwnd, pip_hovered, scale) = {
+    let (pill_hwnd, pip_hwnd, switcher_hwnd, pip_hovered, scale, tip) = {
         let s = unsafe { &*storage.inner.get() };
+        let tip = s.model.pill_tooltip().zip(s.model.hover);
         (
             s.pill.hwnd,
             s.pip.hwnd,
             s.switcher.hwnd,
             s.model.pip_hovered,
             s.pill.scale,
+            tip,
         )
     };
     if pip_hwnd.is_invalid() {
@@ -1646,7 +1667,8 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
     // opens the switcher; the flyout would then cover the search box.
     let switcher_open =
         !switcher_hwnd.is_invalid() && unsafe { IsWindowVisible(switcher_hwnd).as_bool() };
-    if !pip_hovered || !pill_visible || switcher_open {
+    let tip = if pip_hovered { None } else { tip };
+    if (!pip_hovered && tip.is_none()) || !pill_visible || switcher_open {
         if unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
             unsafe {
                 let _ = ShowWindow(pip_hwnd, SW_HIDE);
@@ -1660,19 +1682,43 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
         return;
     }
     let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
-    let (wf, hf, _) = compute_pip_layout(scale);
-    let pip_w = wf.round() as i32;
-    let pip_h = hf.round() as i32;
     let gap = (6.0 * scale).round() as i32;
-
-    let raw_y = if pill_rc.bottom + gap + pip_h <= work.3 {
-        pill_rc.bottom + gap
-    } else if pill_rc.top - gap - pip_h >= work.1 {
-        pill_rc.top - gap - pip_h
-    } else {
-        pill_rc.bottom + gap
+    let below_or_above = |h: i32| {
+        if pill_rc.bottom + gap + h <= work.3 {
+            pill_rc.bottom + gap
+        } else if pill_rc.top - gap - h >= work.1 {
+            pill_rc.top - gap - h
+        } else {
+            pill_rc.bottom + gap
+        }
     };
-    let (x, y) = clamp_rect_origin(pill_rc.left, raw_y, pip_w, pip_h, work);
+
+    // A hover hint: small, centered under the button it names.
+    let (w, h, x, y) = if let Some((text, target)) = tip {
+        let (tw, th) = tooltip_size(&text, scale);
+        let (tw, th) = (tw as i32, th as i32);
+        let btn_cx = {
+            let s = unsafe { &*storage.inner.get() };
+            compute_pill_layout(&s.model, scale)
+                .2
+                .iter()
+                .find(|r| r.target == target)
+                .map_or(0, |r| (r.rect.x + r.rect.width / 2.0).round() as i32)
+        };
+        let (x, y) = clamp_rect_origin(
+            pill_rc.left + btn_cx - tw / 2,
+            below_or_above(th),
+            tw,
+            th,
+            work,
+        );
+        (tw, th, x, y)
+    } else {
+        let (wf, hf, _) = compute_pip_layout(scale);
+        let (pw, ph) = (wf.round() as i32, hf.round() as i32);
+        let (x, y) = clamp_rect_origin(pill_rc.left, below_or_above(ph), pw, ph, work);
+        (pw, ph, x, y)
+    };
 
     storage.with_mut(|s| {
         s.pip.scale = scale;
@@ -1683,8 +1729,8 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
             Some(HWND_TOPMOST),
             x,
             y,
-            pip_w,
-            pip_h,
+            w,
+            h,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
         let _ = InvalidateRect(Some(pip_hwnd), None, false);
@@ -2391,8 +2437,10 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             drag.active = true;
                             s.pill_drag = Some(drag);
                             s.model.pressed = None;
-                            if s.model.pip_hovered {
+                            // Dragging: no preview and no hover hint follow the bar.
+                            if s.model.pip_hovered || s.model.hover.is_some() {
                                 s.model.pip_hovered = false;
+                                s.model.hover = None;
                                 post.sync_pip_flyout = true;
                             }
                             post.set_capture = Some(hwnd);
@@ -3142,6 +3190,58 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
+    fn hovering_a_bar_icon_shows_its_hint_under_it() {
+        let mut model = UiModel::new_for_test();
+        model.config.hotkeys.toggle_curtain = "Ctrl+Alt+B".into();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        hud.show_pill();
+        let (pill, pip, cover) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            let cover = s
+                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
+                .into_iter()
+                .find(|r| r.target == Target::PillCurtain)
+                .expect("cover button")
+                .rect;
+            (s.pill.hwnd, s.pip.hwnd, cover)
+        };
+        let lp = |x: f32, y: f32| {
+            LPARAM((((y as i32) & 0xFFFF) << 16) as isize | ((x as i32) & 0xFFFF) as isize)
+        };
+        unsafe {
+            SendMessageW(
+                pill,
+                WM_MOUSEMOVE,
+                None,
+                Some(lp(
+                    cover.x + cover.width / 2.0,
+                    cover.y + cover.height / 2.0,
+                )),
+            );
+        }
+        let tip = hud.model().pill_tooltip().expect("a hint");
+        assert!(tip.contains("Ctrl+Alt+B"), "{tip}");
+        assert!(unsafe { IsWindowVisible(pip).as_bool() }, "the hint shows");
+        let (mut bar, mut hint) = (RECT::default(), RECT::default());
+        unsafe {
+            let _ = GetWindowRect(pill, &mut bar);
+            let _ = GetWindowRect(pip, &mut hint);
+        }
+        let hint_cx = (hint.left + hint.right) / 2;
+        let btn_cx = bar.left + (cover.x + cover.width / 2.0) as i32;
+        assert!((hint_cx - btn_cx).abs() <= 2, "centered under the button");
+        assert!(hint.bottom - hint.top < 60, "a small hint, not the preview");
+
+        // Off the icons (on the grip), the hint goes away.
+        unsafe {
+            SendMessageW(pill, WM_MOUSEMOVE, None, Some(lp(6.0, cover.y + 4.0)));
+        }
+        assert!(!unsafe { IsWindowVisible(pip).as_bool() }, "the hint hides");
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
     fn clicking_the_bar_gear_opens_the_settings_window() {
         let model = UiModel::new_for_test();
         let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
@@ -3260,6 +3360,9 @@ mod tests {
     #[cfg(feature = "win-integration")]
     #[test]
     fn dragging_the_opacity_slider_previews_it_on_the_bar_only() {
+        fn hud_cc_scale(hud: &HudWindowSet) -> f32 {
+            unsafe { (*hud.storage.inner.get()).cc.scale }
+        }
         use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, ERROR};
         let model = UiModel::new_for_test();
         let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
@@ -3307,7 +3410,16 @@ mod tests {
             let _ = GetWindowRect(pill_hwnd, &mut bar);
             let mut origin = POINT { x: 0, y: 0 };
             let _ = ClientToScreen(cc_hwnd, &mut origin);
-            assert_eq!((bar.left, bar.top), (origin.x, origin.y), "over the header");
+            let header_h = (TITLEBAR_HEIGHT * hud_cc_scale(&hud)).round() as i32;
+            assert_eq!(bar.left, origin.x, "at the header's start");
+            assert!(
+                bar.top >= origin.y && bar.bottom <= origin.y + header_h,
+                "within the header: bar {}..{}, header {}..{}",
+                bar.top,
+                bar.bottom,
+                origin.y,
+                origin.y + header_h
+            );
         }
         assert_eq!(
             alpha(pill_hwnd),

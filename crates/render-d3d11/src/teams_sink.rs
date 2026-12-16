@@ -9,6 +9,10 @@ use std::mem::size_of;
 use std::sync::OnceLock;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ValidateRect, HMONITOR, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
@@ -103,6 +107,7 @@ impl TeamsStageSink {
         })?;
 
         let mut guard = WindowCreateGuard(Some(hwnd));
+        style_title_bar_mica(hwnd);
         // Shown without taking the foreground and tucked behind the user's windows: Meet and
         // Teams still list and capture it, but it does not cover what the user works in.
         unsafe {
@@ -255,6 +260,28 @@ impl Drop for TeamsStageSink {
         // Release D3D11 RTV & DXGI SwapChain before destroying the backing HWND.
         self.target.release();
         destroy_sink_window(self.hwnd);
+    }
+}
+
+/// Gives the title bar the dark Windows 11 Mica look instead of the plain white caption
+/// (the picture below it is unchanged). Older Windows ignores the attributes.
+fn style_title_bar_mica(hwnd: HWND) {
+    let dark: i32 = 1;
+    let backdrop = DWMSBT_MAINWINDOW;
+    // SAFETY: `hwnd` is a live window owned by this sink; the values match each attribute.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast::<c_void>(),
+            size_of_val(&dark) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const backdrop).cast::<c_void>(),
+            size_of_val(&backdrop) as u32,
+        );
     }
 }
 
@@ -705,6 +732,40 @@ mod tests {
     }
 
     const TEST_TITLE: &str = "ShareStage test";
+
+    #[test]
+    fn the_title_bar_is_dark_mica() {
+        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWM_SYSTEMBACKDROP_TYPE};
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0, TEST_TITLE)
+            .expect("TeamsStageSink::create should succeed");
+        let hwnd = HWND(sink.hwnd() as *mut c_void);
+        let mut dark: i32 = 0;
+        let mut backdrop = DWM_SYSTEMBACKDROP_TYPE(0);
+        unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&raw mut dark).cast::<c_void>(),
+                size_of_val(&dark) as u32,
+            )
+            .expect("dark mode attribute");
+            // Windows builds without system backdrops refuse the query; nothing to check there.
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw mut backdrop).cast::<c_void>(),
+                size_of_val(&backdrop) as u32,
+            )
+            .is_ok()
+            {
+                assert_eq!(backdrop, DWMSBT_MAINWINDOW);
+            }
+        }
+        assert_eq!(dark, 1);
+        drop(sink);
+        crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
+    }
 
     #[test]
     fn retitling_the_meet_window_changes_its_title() {

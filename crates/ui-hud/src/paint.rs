@@ -2556,7 +2556,11 @@ fn paint_quick_switcher_inner(
         row_top + 16.0 * scale,
         cx.pal.text,
     );
-    let desc = strings::SWITCHER_OUTPUTS_DESC.get();
+    // A hint about an output that could not turn on replaces the description, in brighter text.
+    let (desc, desc_color) = match model.output_notice.as_deref() {
+        Some(notice) => (notice, cx.pal.text),
+        None => (strings::SWITCHER_OUTPUTS_DESC.get(), cx.pal.text3),
+    };
     let desc_fit = fit_text(FontFace::Regular, cx.fs(11.5), desc, text_w);
     draw_text_baseline(
         pm,
@@ -2565,7 +2569,7 @@ fn paint_quick_switcher_inner(
         &desc_fit,
         text_x,
         row_top + 34.0 * scale,
-        cx.pal.text3,
+        desc_color,
     );
 
     // HDMI and Meet output toggles (filled while on).

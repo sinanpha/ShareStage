@@ -1429,7 +1429,16 @@ impl ShareStageRuntime {
         {
             self.attach_hdmi_to_monitor(&mon);
         } else {
-            self.hud.model_mut().hdmi_enabled = false;
+            // Nothing to show HDMI on: say so instead of silently leaving the button off.
+            tracing::info!(
+                monitor_count = self.monitors.len(),
+                "hdmi_no_second_display"
+            );
+            let notice = strings::NOTICE_NO_SECOND_DISPLAY.get().to_string();
+            let model = self.hud.model_mut();
+            model.hdmi_enabled = false;
+            model.output_notice = Some(notice.clone());
+            model.status_banner = Some(notice);
         }
         self.hud.invalidate_all();
     }
@@ -1458,7 +1467,12 @@ impl ShareStageRuntime {
         register_sink_hwnd(&self.sink_hwnds, sink.hwnd());
         gpu.hdmi_sink = Some(sink);
         gpu.hdmi_monitor = Some(monitor.clone());
-        self.hud.model_mut().hdmi_enabled = true;
+        let model = self.hud.model_mut();
+        model.hdmi_enabled = true;
+        model.output_notice = None;
+        if model.status_banner.as_deref() == Some(strings::NOTICE_NO_SECOND_DISPLAY.get()) {
+            model.status_banner = None;
+        }
         if !self.try_present_active_sinks(true) {
             return Err(RenderError::DeviceRemoved);
         }

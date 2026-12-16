@@ -100,6 +100,10 @@ pub struct UiModel {
     pub pill_opacity_drag: Option<u8>,
     pub busy_keys: HashSet<String>,
     pub status_banner: Option<String>,
+    /// One-off hint about an output the user just tried to turn on (for example HDMI with no
+    /// second display). Shown in the Quick Switcher header instead of the outputs description;
+    /// cleared when the switcher hides or the output turns on.
+    pub output_notice: Option<String>,
     pub hover: Option<Target>,
     pub pressed: Option<Target>,
     pub keyboard_focus: Option<Target>,
@@ -285,6 +289,7 @@ impl UiModel {
             pill_opacity_drag: None,
             busy_keys: HashSet::new(),
             status_banner: None,
+            output_notice: None,
             hover: None,
             pressed: None,
             keyboard_focus: None,

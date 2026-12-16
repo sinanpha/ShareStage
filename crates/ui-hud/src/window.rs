@@ -2319,7 +2319,12 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     SurfaceKind::ControlCenter | SurfaceKind::QuickSwitcher
                 ) =>
         {
-            storage.with_mut(|s| s.slot_mut(kind).dib = None);
+            storage.with_mut(|s| {
+                s.slot_mut(kind).dib = None;
+                if kind == SurfaceKind::QuickSwitcher {
+                    s.model.output_notice = None;
+                }
+            });
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_ACTIVATE => {
@@ -3018,6 +3023,33 @@ mod tests {
             let _ = UpdateWindow(sw);
         }
         assert!(has_dib(&hud, SurfaceKind::QuickSwitcher));
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn a_no_second_display_hint_shows_in_the_switcher_until_it_closes() {
+        use windows::Win32::Graphics::Gdi::UpdateWindow;
+
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let sw = unsafe { (*hud.storage.inner.get()).switcher.hwnd };
+        let notice =
+            |hud: &HudWindowSet| unsafe { (*hud.storage.inner.get()).model.output_notice.clone() };
+
+        hud.open_switcher();
+        hud.model_mut().output_notice = Some(strings::NOTICE_NO_SECOND_DISPLAY.get().to_string());
+        hud.invalidate_all();
+        unsafe {
+            let _ = UpdateWindow(sw);
+        }
+        assert!(
+            notice(&hud).is_some(),
+            "the hint stays while the switcher is open"
+        );
+
+        hud.close_switcher();
+        assert_eq!(notice(&hud), None, "closing the switcher clears the hint");
     }
 
     #[cfg(feature = "win-integration")]

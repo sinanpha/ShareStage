@@ -361,6 +361,7 @@ define_strings! {
     SETTINGS_OPEN_BUTTON = "Mở" | "Open" | "打开" | "開く" | "열기";
     NOTICE_CONFIG_INVALID = "config.toml bị lỗi, đang dùng mặc định. Bản cũ được giữ cạnh file (config.unreadable-…)" | "config.toml has an error, using defaults. The old file is kept beside it (config.unreadable-…)" | "config.toml 有错误，正在使用默认设置。旧文件已保留在旁边 (config.unreadable-…)" | "config.toml にエラーがあるため既定値を使用中。元のファイルは隣に保存済み (config.unreadable-…)" | "config.toml 오류로 기본값 사용 중. 이전 파일은 옆에 보관됨 (config.unreadable-…)";
     NOTICE_REGEX_SKIPPED = "Một số regex riêng tư bị bỏ qua do lỗi cú pháp" | "Some privacy regexes were skipped because of syntax errors" | "部分隐私正则因语法错误被跳过" | "一部のプライバシー正規表現は構文エラーのため無視されました" | "일부 개인정보 정규식이 구문 오류로 건너뛰어졌습니다";
+    NOTICE_NO_SECOND_DISPLAY = "Chưa thấy màn hình phụ. Cắm HDMI hoặc máy chiếu rồi bấm lại" | "No second display found. Plug in HDMI or a projector, then try again" | "未找到副屏。请接上 HDMI 或投影仪后重试" | "サブディスプレイがありません。HDMI かプロジェクターを接続して再度お試しください" | "보조 디스플레이가 없습니다. HDMI나 프로젝터를 연결한 뒤 다시 누르세요";
     NOTICE_HOTKEY_INVALID = "Phím tắt không hợp lệ" | "Invalid shortcut" | "快捷键无效" | "無効なショートカット" | "잘못된 단축키";
 }
 

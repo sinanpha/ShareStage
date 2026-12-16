@@ -22,9 +22,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsIconic, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, HWND_BOTTOM,
     HWND_TOP, MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE,
-    WM_CLOSE, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNOACTIVATE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND, WS_OVERLAPPEDWINDOW,
 };
 
 const TEAMS_CLASS_NAME: &str = "ShareStageTeamsStageSink";
@@ -47,7 +47,8 @@ pub struct TeamsStageSink {
 }
 
 impl TeamsStageSink {
-    /// Creates the Teams/Meet-compatible stage window (`WS_OVERLAPPEDWINDOW | WS_VISIBLE`, no `WS_EX_TOOLWINDOW`),
+    /// Creates the Teams/Meet-compatible stage window (`WS_OVERLAPPEDWINDOW`, no `WS_EX_TOOLWINDOW`),
+    /// shown without activation and tucked behind the user's windows,
     /// clamping the requested client size cleanly within the primary monitor work area.
     pub fn create(
         ctx: &D3d11Context,
@@ -86,7 +87,7 @@ impl TeamsStageSink {
                 WINDOW_EX_STYLE(0),
                 PCWSTR(class_wide.as_ptr()),
                 PCWSTR(title_wide.as_ptr()),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                WS_OVERLAPPEDWINDOW,
                 win_x,
                 win_y,
                 win_w as i32,
@@ -102,6 +103,12 @@ impl TeamsStageSink {
         })?;
 
         let mut guard = WindowCreateGuard(Some(hwnd));
+        // Shown without taking the foreground and tucked behind the user's windows: Meet and
+        // Teams still list and capture it, but it does not cover what the user works in.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        tuck_behind_hwnd(hwnd);
 
         let mut actual_rc = RECT::default();
         let (swap_w, swap_h) = if unsafe { GetClientRect(hwnd, &mut actual_rc) }.is_ok() {
@@ -680,6 +687,36 @@ mod tests {
             (rc.left, rc.top, rc.right, rc.bottom),
             (work.left, work.top, work.right, work.bottom),
         );
+    }
+
+    #[test]
+    fn new_teams_sink_opens_tucked_behind_other_windows() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindow, GetWindowLongW, IsWindowVisible, GW_HWNDNEXT,
+            WS_CAPTION,
+        };
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0)
+            .expect("TeamsStageSink::create should succeed");
+        let hwnd = HWND(sink.hwnd() as *mut c_void);
+        unsafe {
+            // Still visible and not minimized: Meet keeps receiving frames.
+            assert!(IsWindowVisible(hwnd).as_bool());
+            assert!(!IsIconic(hwnd).as_bool());
+            assert_ne!(GetForegroundWindow(), hwnd, "must not take the foreground");
+            // No other visible captioned window sits below it.
+            let mut below = GetWindow(hwnd, GW_HWNDNEXT).unwrap_or_default();
+            while !below.is_invalid() {
+                let style = GetWindowLongW(below, GWL_STYLE) as u32;
+                assert!(
+                    !(IsWindowVisible(below).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0),
+                    "a visible app window {below:?} is below the new Meet window"
+                );
+                below = GetWindow(below, GW_HWNDNEXT).unwrap_or_default();
+            }
+        }
+        drop(sink);
+        crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
     }
 
     #[test]

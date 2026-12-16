@@ -1203,6 +1203,10 @@ impl ShareStageRuntime {
                     // still foreground here, so Windows allows the activation.
                     if is_select {
                         restore_window(hwnd);
+                        // The Meet window goes back behind it (still captured by Meet).
+                        if let Some(teams) = self.gpu.as_ref().and_then(|g| g.teams_sink.as_ref()) {
+                            teams.tuck_behind();
+                        }
                     }
                     let cursor_on = self.cursor_enabled_for_current_state();
                     self.ensure_gpu();

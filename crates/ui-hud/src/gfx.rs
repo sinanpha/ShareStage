@@ -131,6 +131,20 @@ impl DibSurface {
         PixmapMut::from_bytes(self.bytes_mut(), w, h)
     }
 
+    /// The memory DC the DIB is selected into.
+    pub fn hdc(&self) -> HDC {
+        self.memdc
+    }
+
+    /// Swaps R and B channels in-place (RGBA -> BGRA) and flushes GDI, ready for
+    /// `UpdateLayeredWindow` (premultiplied BGRA).
+    pub fn finish_bgra(&mut self) {
+        swap_rgba_bgra_inplace(self.bytes_mut());
+        unsafe {
+            let _ = GdiFlush();
+        }
+    }
+
     /// Swaps R and B channels in-place (RGBA -> BGRA) and `BitBlt`s onto `hdc`.
     pub fn blit_to_hdc(&mut self, hdc: HDC) {
         swap_rgba_bgra_inplace(self.bytes_mut());

@@ -9,22 +9,24 @@ use std::mem::size_of;
 use std::sync::OnceLock;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ValidateRect, HMONITOR, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor,
-    GetThreadDpiAwarenessContext, DPI_AWARENESS_PER_MONITOR_AWARE, MDT_EFFECTIVE_DPI,
-};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, IsIconic, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA,
-    HWND_BOTTOM, HWND_TOP, MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNOACTIVATE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsIconic,
+    IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT,
+    HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_BOTTOM, HWND_TOP,
+    MINMAXINFO, NCCALCSIZE_PARAMS, SC_MINIMIZE, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_RESTORE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_PAINT, WM_SYSCOMMAND, WS_OVERLAPPEDWINDOW,
 };
 
 const TEAMS_CLASS_NAME: &str = "ShareStageTeamsStageSink";
@@ -32,6 +34,8 @@ const MIN_STAGE_WIDTH: i32 = 320;
 const MIN_STAGE_HEIGHT: i32 = 180;
 const MAX_STAGE_TRACK_WIDTH: i32 = 4096;
 const MAX_STAGE_TRACK_HEIGHT: i32 = 2304;
+/// Width of the grab zone along each edge for resizing, in DIPs.
+const RESIZE_EDGE_DIP: i32 = 8;
 static TEAMS_CLASS_ONCE: OnceLock<Result<(), String>> = OnceLock::new();
 
 struct TeamsWndState {
@@ -40,6 +44,10 @@ struct TeamsWndState {
 }
 
 /// Persistent `WS_OVERLAPPEDWINDOW` 16:9 stage window compatible with Microsoft Teams and Google Meet.
+///
+/// It keeps the overlapped style (so Meet and Teams list it by its title) but has no title bar:
+/// the whole window is picture, draggable anywhere and resizable from its edges. The app draws
+/// its border and buttons in a separate, uncaptured popup (`ui_hud::attach_stage_frame`).
 pub struct TeamsStageSink {
     hwnd: HWND,
     target: SwapChainTarget,
@@ -60,10 +68,10 @@ impl TeamsStageSink {
         let class_wide = to_wide_nul(TEAMS_CLASS_NAME);
         register_sink_class(&TEAMS_CLASS_ONCE, &class_wide, Some(teams_wnd_proc))?;
 
-        let (work_rect, primary_mon) = primary_work_area();
+        let (work_rect, _) = primary_work_area();
         let work_w = (work_rect.right - work_rect.left).max(1) as u32;
         let work_h = (work_rect.bottom - work_rect.top).max(1) as u32;
-        let (chrome_w, chrome_h) = estimate_overlapped_chrome(primary_mon);
+        let (chrome_w, chrome_h) = (0, 0);
 
         let (client_w, client_h) = fit_client(req_w, req_h, work_w, work_h, chrome_w, chrome_h);
 
@@ -103,6 +111,16 @@ impl TeamsStageSink {
         })?;
 
         let mut guard = WindowCreateGuard(Some(hwnd));
+        // Square corners: the picture fills the window edge to edge.
+        unsafe {
+            let pref = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const pref).cast::<c_void>(),
+                size_of_val(&pref) as u32,
+            );
+        }
         // Shown without taking the foreground and tucked behind the user's windows: Meet and
         // Teams still list and capture it, but it does not cover what the user works in.
         unsafe {
@@ -177,10 +195,10 @@ impl TeamsStageSink {
         if unsafe { IsZoomed(self.hwnd) }.as_bool() {
             return self.resize_if_needed(ctx);
         }
-        let (work_rect, mon) = window_work_area(self.hwnd);
+        let (work_rect, _) = window_work_area(self.hwnd);
         let work_w = (work_rect.right - work_rect.left).max(1) as u32;
         let work_h = (work_rect.bottom - work_rect.top).max(1) as u32;
-        let (chrome_w, chrome_h) = estimate_overlapped_chrome(mon);
+        let (chrome_w, chrome_h) = (0, 0);
 
         let (client_w, client_h) = fit_client(req_w, req_h, work_w, work_h, chrome_w, chrome_h);
         let win_w = client_w.saturating_add(chrome_w);
@@ -336,36 +354,26 @@ fn fit_client(
     clamp_stage_client_size(w, h, work_w, work_h, chrome_w, chrome_h)
 }
 
-fn estimate_overlapped_chrome(primary_mon: HMONITOR) -> (u32, u32) {
-    let mut rc = RECT::default();
-    // SAFETY: Reading thread DPI awareness context is always safe.
-    let awareness = unsafe { GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) };
-    let ok = if awareness == DPI_AWARENESS_PER_MONITOR_AWARE && !primary_mon.is_invalid() {
-        let mut dpi_x = 96u32;
-        let mut dpi_y = 96u32;
-        let dpi =
-            if unsafe { GetDpiForMonitor(primary_mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }
-                .is_ok()
-                && dpi_x > 0
-            {
-                dpi_x
-            } else {
-                96
-            };
-        unsafe {
-            AdjustWindowRectExForDpi(&mut rc, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0), dpi)
-        }
-    } else {
-        unsafe { AdjustWindowRectEx(&mut rc, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0)) }
-    };
-
-    if ok.is_ok() {
-        (
-            (rc.right - rc.left).max(0) as u32,
-            (rc.bottom - rc.top).max(0) as u32,
-        )
-    } else {
-        (16, 39)
+/// Hit-test code for screen point `(x, y)` on a title-bar-less stage with window rect `rc`:
+/// edges and corners resize (unless maximized), everything else drags like a title bar.
+fn stage_hit_test(rc: RECT, x: i32, y: i32, edge: i32, maximized: bool) -> u32 {
+    if maximized {
+        return HTCAPTION;
+    }
+    let left = x < rc.left + edge;
+    let right = x >= rc.right - edge;
+    let top = y < rc.top + edge;
+    let bottom = y >= rc.bottom - edge;
+    match (left, right, top, bottom) {
+        (true, _, true, _) => HTTOPLEFT,
+        (_, true, true, _) => HTTOPRIGHT,
+        (true, _, _, true) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        (true, _, _, _) => HTLEFT,
+        (_, true, _, _) => HTRIGHT,
+        (_, _, true, _) => HTTOP,
+        (_, _, _, true) => HTBOTTOM,
+        _ => HTCAPTION,
     }
 }
 
@@ -404,6 +412,31 @@ unsafe extern "system" fn teams_wnd_proc(
                 drop(Box::from_raw(ptr));
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_NCCALCSIZE => {
+            // No title bar or frame: the client area is the whole window. A maximized window
+            // hangs its invisible frame off the screen edges, so trim that back in.
+            if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() {
+                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                let fx = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad;
+                let fy = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + pad;
+                let rc = &mut params.rgrc[0];
+                rc.left += fx;
+                rc.right -= fx;
+                rc.top += fy;
+                rc.bottom -= fy;
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rc);
+            let edge = RESIZE_EDGE_DIP * GetDpiForWindow(hwnd).max(96) as i32 / 96;
+            LRESULT(stage_hit_test(rc, x, y, edge, IsZoomed(hwnd).as_bool()) as isize)
         }
         WM_GETMINMAXINFO => {
             let res = DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -649,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn teams_sink_honors_exact_1080p_when_it_fits_with_accessible_titlebar() {
+    fn teams_sink_honors_exact_1080p_when_it_fits_its_work_area() {
         let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
         let sink = TeamsStageSink::create(&ctx, 1920, 1080, 0, 0, TEST_TITLE)
             .expect("TeamsStageSink::create(1920, 1080) should succeed");
@@ -673,8 +706,8 @@ mod tests {
             (work_rc.right - work_rc.left) as u32,
             (work_rc.bottom - work_rc.top) as u32,
         );
-        let (chrome_w, chrome_h) = estimate_overlapped_chrome(primary_work_area().1);
-        if 1920 + chrome_w <= work_w && 1080 + chrome_h <= work_h {
+        // No title bar: the client area is the whole window.
+        if 1920 <= work_w && 1080 <= work_h {
             assert_eq!(sink.swapchain_size(), (1920, 1080));
         } else {
             assert_inside(win_rc, work_rc, "1080p on a small work area");
@@ -705,6 +738,37 @@ mod tests {
     }
 
     const TEST_TITLE: &str = "ShareStage test";
+
+    #[test]
+    fn stage_has_no_title_bar_and_drags_anywhere_but_resizes_from_its_edges() {
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0, TEST_TITLE)
+            .expect("TeamsStageSink::create should succeed");
+        let hwnd = HWND(sink.hwnd() as *mut c_void);
+        let win = window_rect(hwnd);
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut client) }.expect("GetClientRect");
+        assert_eq!(
+            (client.right, client.bottom),
+            (win.right - win.left, win.bottom - win.top),
+            "the picture fills the whole window"
+        );
+        assert_eq!(sink.swapchain_size(), (1280, 720));
+        drop(sink);
+        crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
+
+        let rc = RECT {
+            left: 100,
+            top: 100,
+            right: 900,
+            bottom: 550,
+        };
+        assert_eq!(stage_hit_test(rc, 500, 300, 8, false), HTCAPTION);
+        assert_eq!(stage_hit_test(rc, 102, 300, 8, false), HTLEFT);
+        assert_eq!(stage_hit_test(rc, 899, 549, 8, false), HTBOTTOMRIGHT);
+        assert_eq!(stage_hit_test(rc, 500, 101, 8, false), HTTOP);
+        assert_eq!(stage_hit_test(rc, 102, 101, 8, true), HTCAPTION);
+    }
 
     #[test]
     fn retitling_the_meet_window_changes_its_title() {

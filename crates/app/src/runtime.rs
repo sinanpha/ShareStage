@@ -342,6 +342,8 @@ impl GpuPipeline {
 /// Top-level ShareStage application runtime wiring capture, D3D11 compositor, sinks, privacy, and HUD.
 pub struct ShareStageRuntime {
     config_path: PathBuf,
+    /// Accent borders around the real windows being shared: `(source hwnd, border hwnd)`.
+    share_borders: Vec<(u64, isize)>,
     log_dir: PathBuf,
     config: AppConfig,
     last_disk_config: AppConfig,
@@ -450,6 +452,7 @@ impl ShareStageRuntime {
 
         let mut runtime = Self {
             config_path,
+            share_borders: Vec::new(),
             log_dir,
             config,
             last_disk_config,
@@ -984,6 +987,7 @@ impl ShareStageRuntime {
         if self.quit_requested {
             return;
         }
+        self.sync_share_borders();
 
         if self.recovery.is_some() {
             self.tick_device_recovery(now);
@@ -1653,6 +1657,9 @@ impl ShareStageRuntime {
             strings::TEAMS_STAGE_WINDOW_TITLE.get(),
         )?;
         register_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+        if let Err(err) = ui_hud::attach_stage_frame(sink.hwnd(), Theme::from_system().accent) {
+            tracing::warn!(error = %err, "stage_frame_attach_failed");
+        }
         gpu.teams_sink = Some(sink);
         if parse_fixed_teams_resolution(&self.config.general.teams_stage_resolution).is_none() {
             self.last_teams_native_size = Some((req_w, req_h));
@@ -1669,6 +1676,59 @@ impl ShareStageRuntime {
             return Err(RenderError::DeviceRemoved);
         }
         Ok(())
+    }
+
+    /// The real windows being shared right now: those in the stage's layout while an output
+    /// (Meet/Teams or HDMI) is on.
+    fn shared_source_windows(&self) -> Vec<u64> {
+        let sharing = self
+            .gpu
+            .as_ref()
+            .is_some_and(|g| g.teams_sink.is_some() || g.hdmi_sink.is_some());
+        if !sharing {
+            return Vec::new();
+        }
+        let layout = match self.stage.state() {
+            StageState::Live(layout)
+            | StageState::Frozen {
+                previous: layout, ..
+            }
+            | StageState::AutoShielded {
+                previous: layout, ..
+            }
+            | StageState::Curtain {
+                previous: Some(layout),
+            } => layout,
+            _ => return Vec::new(),
+        };
+        let mut out = match layout {
+            LiveLayout::Single(slot) => vec![slot.hwnd.0],
+            LiveLayout::Split { a, b, .. } => vec![a.hwnd.0, b.hwnd.0],
+        };
+        out.retain(|h| *h != 0);
+        out.dedup();
+        out
+    }
+
+    /// Keeps one accent border around each real window being shared, like meeting apps do.
+    fn sync_share_borders(&mut self) {
+        let wanted = self.shared_source_windows();
+        self.share_borders.retain(|(source, border)| {
+            let keep = wanted.contains(source) && ui_hud::stage_frame::frame_alive(*border);
+            if !keep {
+                ui_hud::detach_stage_frame(*border);
+            }
+            keep
+        });
+        for source in wanted {
+            if self.share_borders.iter().any(|(s, _)| *s == source) {
+                continue;
+            }
+            match ui_hud::attach_share_border(source as isize, Theme::from_system().accent) {
+                Ok(border) => self.share_borders.push((source, border)),
+                Err(err) => tracing::debug!(error = %err, "share_border_attach_failed"),
+            }
+        }
     }
 
     fn close_teams_sink(&mut self) {

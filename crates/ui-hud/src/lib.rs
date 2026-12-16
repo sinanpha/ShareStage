@@ -5,6 +5,7 @@ pub mod logo;
 pub mod menu;
 pub mod model;
 pub mod paint;
+pub mod stage_frame;
 pub mod strings;
 pub mod text;
 pub mod text_input;
@@ -30,6 +31,7 @@ pub use model::{
 pub use paint::{
     paint_control_center, paint_floating_pill, paint_pip_flyout, paint_quick_switcher, PipFrameRef,
 };
+pub use stage_frame::{attach_share_border, attach_stage_frame, detach_stage_frame};
 pub use text::{
     draw_glyph_centered, draw_text, draw_text_baseline, draw_text_centered, fit_text,
     release_text_scratch, shutdown_text_engine, text_width, wrap_text, FontFace,

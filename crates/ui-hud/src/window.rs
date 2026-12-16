@@ -31,14 +31,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL, MA_NOACTIVATE, MINMAXINFO,
     NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
+    SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
     WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED,
     WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
     WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
     WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR,
-    WM_SYSKEYDOWN, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
+    WM_SYSKEYDOWN, WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
@@ -130,6 +131,8 @@ struct HudShared {
     pill_drag: Option<PillDrag>,
     app_icons: Vec<HICON>,
     suppress_syschar: bool,
+    /// Wanted `WDA_EXCLUDEFROMCAPTURE` state; hidden windows pick it up when next shown.
+    capture_excluded: bool,
 }
 
 struct HudStorage {
@@ -453,6 +456,7 @@ impl HudWindowSet {
                 pill_drag: None,
                 app_icons: Vec::new(),
                 suppress_syschar: false,
+                capture_excluded: false,
             }),
             in_mut: Cell::new(false),
         });
@@ -492,10 +496,12 @@ impl HudWindowSet {
             };
             created_hwnds.push(cc_hwnd);
             attach_tag(cc_hwnd, Rc::clone(&storage), SurfaceKind::ControlCenter);
-            let exclude_from_capture = {
-                let s = unsafe { &*storage.inner.get() };
-                s.model.config.privacy.hide_hud_from_capture
-            };
+            let exclude_from_capture = storage
+                .with_mut(|s| {
+                    s.capture_excluded = s.model.config.privacy.hide_hud_from_capture;
+                    s.capture_excluded
+                })
+                .unwrap_or(false);
             win_platform::set_exclude_from_capture(cc_hwnd.0 as isize, exclude_from_capture)?;
             let cc_scale = dpi_scale_for_hwnd(cc_hwnd);
             let cc_has_mica = style_mica_alt_window(cc_hwnd, theme.is_dark);
@@ -841,22 +847,26 @@ impl HudWindowSet {
     }
 
     /// Updates `SetWindowDisplayAffinity` (`WDA_EXCLUDEFROMCAPTURE` vs `WDA_NONE`) across
-    /// all live HUD windows immediately without restarting the app.
+    /// the HUD windows without restarting the app.
+    ///
+    /// Exclusion applies to every window at once. Lifting it applies at once only to visible
+    /// windows; a hidden one is switched to `WDA_NONE` just before it is next shown
+    /// (`WM_WINDOWPOSCHANGING`), because `WDA_NONE` on a hidden window with a DWM backdrop
+    /// leaves a stale ghost of it on screen.
     pub fn set_exclude_from_capture(&mut self, exclude: bool) {
-        let hwnds = {
-            let s = unsafe { &*self.storage.inner.get() };
-            [s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd]
-        };
+        let hwnds = self
+            .storage
+            .with_mut(|s| {
+                s.capture_excluded = exclude;
+                [s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd]
+            })
+            .unwrap_or_default();
         for hwnd in hwnds {
-            if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
-                if let Err(err) = win_platform::set_exclude_from_capture(hwnd.0 as isize, exclude) {
-                    tracing::warn!(
-                        hwnd = hwnd.0 as usize,
-                        exclude,
-                        error = ?err,
-                        "failed to update HUD display affinity"
-                    );
-                }
+            if !hwnd.is_invalid()
+                && unsafe { IsWindow(Some(hwnd)).as_bool() }
+                && (exclude || unsafe { IsWindowVisible(hwnd).as_bool() })
+            {
+                apply_capture_affinity(hwnd, exclude);
             }
         }
     }
@@ -1107,6 +1117,17 @@ fn is_window_occluded(hwnd: HWND) -> bool {
         cur = unsafe { GetWindow(prev, GW_HWNDPREV) };
     }
     false
+}
+
+fn apply_capture_affinity(hwnd: HWND, exclude: bool) {
+    if let Err(err) = win_platform::set_exclude_from_capture(hwnd.0 as isize, exclude) {
+        tracing::warn!(
+            hwnd = hwnd.0 as usize,
+            exclude,
+            error = ?err,
+            "failed to update HUD display affinity"
+        );
+    }
 }
 
 fn open_switcher_window(storage: &Rc<HudStorage>) {
@@ -1726,6 +1747,15 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // message id that this arm never re-posts, so a nested modal loop cannot bounce it.
             let _ = PostMessageW(Some(hwnd), crate::tray::WM_APP_TRAY_REQUEUED, wp, lp);
             LRESULT(0)
+        }
+        WM_WINDOWPOSCHANGING => {
+            // Apply a deferred WDA_NONE right before a hidden HUD window is shown.
+            let pos = &*(lp.0 as *const WINDOWPOS);
+            if pos.flags.contains(SWP_SHOWWINDOW) && !IsWindowVisible(hwnd).as_bool() {
+                let exclude = (*storage.inner.get()).capture_excluded;
+                apply_capture_affinity(hwnd, exclude);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -2567,26 +2597,48 @@ mod tests {
         hud.toggle_or_raise_pill();
         assert!(!hud.is_pill_visible());
 
-        // Toggling set_exclude_from_capture(false) switches live HUD windows to WDA_NONE,
-        // and set_exclude_from_capture(true) restores WDA_EXCLUDEFROMCAPTURE immediately.
-        hud.set_exclude_from_capture(false);
-        for &hwnd in &hwnds {
+        // set_exclude_from_capture(false) switches visible HUD windows to WDA_NONE at once but
+        // defers hidden ones until they are next shown: re-applying WDA_NONE to a hidden window
+        // that carries a DWM backdrop makes DWM paint a stale "ghost" of it on screen.
+        // set_exclude_from_capture(true) applies WDA_EXCLUDEFROMCAPTURE immediately everywhere.
+        let affinity_of = |hwnd: HWND| -> u32 {
             let mut affinity: u32 = 99;
             unsafe {
                 GetWindowDisplayAffinity(hwnd, &mut affinity).expect("GetWindowDisplayAffinity");
             }
-            assert_eq!(
-                affinity, 0,
-                "expected WDA_NONE when hide_hud_from_capture is false"
-            );
-        }
+            affinity
+        };
         hud.set_exclude_from_capture(true);
         for &hwnd in &hwnds {
-            let mut affinity: u32 = 0;
-            unsafe {
-                GetWindowDisplayAffinity(hwnd, &mut affinity).expect("GetWindowDisplayAffinity");
+            assert_eq!(affinity_of(hwnd), WDA_EXCLUDEFROMCAPTURE.0);
+        }
+        hud.set_exclude_from_capture(false);
+        for &hwnd in &hwnds {
+            if unsafe { IsWindowVisible(hwnd).as_bool() } {
+                assert_eq!(
+                    affinity_of(hwnd),
+                    0,
+                    "visible HUD window must switch to WDA_NONE"
+                );
+            } else {
+                assert_eq!(
+                    affinity_of(hwnd),
+                    WDA_EXCLUDEFROMCAPTURE.0,
+                    "hidden HUD window must keep its affinity until shown"
+                );
             }
-            assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+        }
+        assert!(!unsafe { IsWindowVisible(cc_hwnd).as_bool() });
+        hud.show_control_center();
+        assert_eq!(
+            affinity_of(cc_hwnd),
+            0,
+            "deferred WDA_NONE must be applied when the window is shown"
+        );
+        hud.hide_control_center();
+        hud.set_exclude_from_capture(true);
+        for &hwnd in &hwnds {
+            assert_eq!(affinity_of(hwnd), WDA_EXCLUDEFROMCAPTURE.0);
         }
 
         // Dropping HudWindowSet must cleanly destroy every HWND with zero leaks.

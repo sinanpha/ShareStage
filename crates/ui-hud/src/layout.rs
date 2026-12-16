@@ -67,6 +67,10 @@ pub fn nav_logical_width(_model: &UiModel, _logical_w: f32) -> f32 {
 
 /// Width of the switcher footer's shortcut button.
 pub const SWITCHER_SHORTCUT_W: f32 = 190.0;
+/// Height of the Quick Switcher's top row (output status, explanation, HDMI/Meet toggles).
+pub const SWITCHER_OUTPUT_ROW_H: f32 = 40.0;
+/// Width of each HDMI/Meet toggle in the Quick Switcher.
+pub const SWITCHER_OUTPUT_W: f32 = 72.0;
 
 /// Logical y of the first navigation item (level with the page title).
 pub const NAV_TOP: f32 = TITLEBAR_HEIGHT + 16.0;
@@ -820,29 +824,33 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     let mut rects = Vec::with_capacity(2 + safe_count * 4 + blocked_visible);
     let mut y = 12.0;
 
-    // Top row: the search box, then the HDMI and Meet output toggles.
-    let teams_w = 64.0;
-    let hdmi_w = 64.0;
+    // Top row: what is being presented to (status and a short explanation on the left), with
+    // the HDMI and Meet output toggles on the right.
+    let teams_w = SWITCHER_OUTPUT_W;
+    let hdmi_w = SWITCHER_OUTPUT_W;
     let teams_x = logical_w - pad - teams_w;
     let hdmi_x = teams_x - 8.0 - hdmi_w;
-    rects.push(LayoutRect {
-        target: Target::SwitcherSearchInput,
-        rect: snap_rect(pad, y, hdmi_x - 8.0 - pad, 36.0, scale),
-        focusable: true,
-    });
     // Pushed after the list, so Tab from the search box still goes to the windows first.
     let output_toggles = [
         LayoutRect {
             target: Target::SwitcherHdmi,
-            rect: snap_rect(hdmi_x, y, hdmi_w, 36.0, scale),
+            rect: snap_rect(hdmi_x, y + 4.0, hdmi_w, 32.0, scale),
             focusable: true,
         },
         LayoutRect {
             target: Target::SwitcherTeams,
-            rect: snap_rect(teams_x, y, teams_w, 36.0, scale),
+            rect: snap_rect(teams_x, y + 4.0, teams_w, 32.0, scale),
             focusable: true,
         },
     ];
+    y += SWITCHER_OUTPUT_ROW_H + 10.0;
+
+    // Then the search box across the full width.
+    rects.push(LayoutRect {
+        target: Target::SwitcherSearchInput,
+        rect: snap_rect(pad, y, logical_w - pad * 2.0, 36.0, scale),
+        focusable: true,
+    });
     y += 36.0 + 12.0;
 
     if safe_count == 0 {

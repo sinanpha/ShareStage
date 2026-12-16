@@ -2439,7 +2439,42 @@ fn paint_quick_switcher_inner(
 
     let search_r = find_rect(rects, Target::SwitcherSearchInput)
         .unwrap_or_else(|| cx.snap(pad, 12.0, logical_w - pad * 2.0, 36.0));
-    // HDMI and Meet output toggles beside the search box (filled while on).
+
+    // Top row: where the presentation goes now, and what HDMI and Meet mean.
+    let text_right =
+        find_rect(rects, Target::SwitcherHdmi).map_or(pm_w - pad * scale, |r| r.x - 12.0 * scale);
+    let text_x = pad * scale;
+    let text_w = (text_right - text_x).max(0.0);
+    let status = match (model.hdmi_enabled, model.teams_enabled) {
+        (true, true) => strings::PIP_OUTPUT_BOTH.get(),
+        (true, false) => strings::PIP_OUTPUT_HDMI.get(),
+        (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
+        (false, false) => strings::PIP_OUTPUT_NONE.get(),
+    };
+    let row_top = 12.0 * scale;
+    let status_fit = fit_text(FontFace::SemiBold, cx.fs(13.0), status, text_w);
+    draw_text_baseline(
+        pm,
+        FontFace::SemiBold,
+        cx.fs(13.0),
+        &status_fit,
+        text_x,
+        row_top + 16.0 * scale,
+        cx.pal.text,
+    );
+    let desc = strings::SWITCHER_OUTPUTS_DESC.get();
+    let desc_fit = fit_text(FontFace::Regular, cx.fs(11.5), desc, text_w);
+    draw_text_baseline(
+        pm,
+        FontFace::Regular,
+        cx.fs(11.5),
+        &desc_fit,
+        text_x,
+        row_top + 34.0 * scale,
+        cx.pal.text3,
+    );
+
+    // HDMI and Meet output toggles (filled while on).
     for (target, label, on) in [
         (
             Target::SwitcherHdmi,

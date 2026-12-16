@@ -82,6 +82,27 @@ pub enum RuntimeError {
 /// How long Standby keeps an unused GPU pipeline before releasing it.
 const GPU_IDLE_RELEASE: Duration = Duration::from_secs(30);
 
+/// Adds ShareStage's tray icon on `owner`; `None` (logged) when the shell refuses it.
+fn create_tray(owner: HWND) -> Option<TrayController> {
+    match TrayController::create(owner, strings::TRAY_TOOLTIP, Default::default()) {
+        Ok(tray) => Some(tray),
+        Err(err) => {
+            tracing::warn!(error = %err, "tray_icon_create_failed");
+            None
+        }
+    }
+}
+
+/// How long to wait before trying again to add the tray icon after Windows refused it
+/// (e.g. the shell was still starting or had just restarted).
+const TRAY_RETRY_EVERY: Duration = Duration::from_secs(2);
+
+/// Whether a missing tray icon should be (re)tried now: at once if never tried, then every
+/// [`TRAY_RETRY_EVERY`].
+fn tray_retry_due(last_attempt: Option<Instant>, now: Instant) -> bool {
+    last_attempt.is_none_or(|at| now.saturating_duration_since(at) >= TRAY_RETRY_EVERY)
+}
+
 /// Advances the GPU idle clock. Returns the new idle start and whether the pipeline
 /// should be released now. `needed` resets the clock.
 fn gpu_idle_step(
@@ -333,6 +354,8 @@ pub struct ShareStageRuntime {
     // Drop-order invariant: tray, hooks, worker, GPU/sinks, and hotkeys MUST tear down
     // while `hud` (`cc_hwnd`) and `controller` (`controller.hwnd`) are still alive.
     tray: Option<TrayController>,
+    /// When adding the tray icon last failed; `None` once it is up. Retried from the timer.
+    tray_last_attempt: Option<Instant>,
     hook_filter: TrackedHwndFilter,
     win_hooks: Option<WinEventHooks>,
     win_hook_rx: Receiver<WinHookEvent>,
@@ -403,17 +426,8 @@ impl ShareStageRuntime {
         let hud = HudWindowSet::create(model, theme)
             .map_err(|e| RuntimeError::UiInit(format!("HudWindowSet::create: {e}")))?;
 
-        let tray = match TrayController::create(
-            hud.main_hwnd(),
-            strings::TRAY_TOOLTIP,
-            Default::default(),
-        ) {
-            Ok(tray) => Some(tray),
-            Err(err) => {
-                tracing::warn!(error = %err, "tray_icon_create_failed");
-                None
-            }
-        };
+        let tray = create_tray(hud.main_hwnd());
+        let tray_last_attempt = tray.is_none().then(Instant::now);
 
         let (hook_tx, win_hook_rx) = crossbeam_channel::bounded::<WinHookEvent>(128);
         let hook_filter = TrackedHwndFilter::new();
@@ -446,6 +460,7 @@ impl ShareStageRuntime {
             watchdog: TitleWatchdog::new(),
             cursor_guard: SmartCursorGuard::new(),
             tray,
+            tray_last_attempt,
             hook_filter,
             win_hooks,
             win_hook_rx,
@@ -546,8 +561,12 @@ impl ShareStageRuntime {
                         continue;
                     }
                     WM_APP_TASKBAR_CREATED => {
-                        if let Some(tray) = &self.tray {
-                            tray.re_add();
+                        // The shell (re)started: put the icon back, or retry soon.
+                        let restored = self.tray.as_ref().is_some_and(|t| t.re_add());
+                        if !restored {
+                            self.tray = None;
+                            self.tray_last_attempt = None;
+                            self.ensure_tray(Instant::now());
                         }
                         continue;
                     }
@@ -943,6 +962,7 @@ impl ShareStageRuntime {
 
     fn handle_timer_tick(&mut self) {
         let now = Instant::now();
+        self.ensure_tray(now);
 
         if self.drain_worker_results() {
             self.hud.invalidate_all();
@@ -2382,6 +2402,23 @@ impl ShareStageRuntime {
         self.controller.set_timer_interval(interval);
     }
 
+    /// Adds the tray icon if it is missing and a retry is due.
+    fn ensure_tray(&mut self, now: Instant) {
+        if self.tray.is_some() || !tray_retry_due(self.tray_last_attempt, now) {
+            return;
+        }
+        self.tray = create_tray(self.hud.main_hwnd());
+        if self.tray.is_some() {
+            tracing::info!("tray_icon_added_on_retry");
+            self.tray_last_attempt = None;
+            // The tooltip shows the current status, not the startup one.
+            self.last_tray_status = "";
+            self.sync_tray_tooltip();
+        } else {
+            self.tray_last_attempt = Some(now);
+        }
+    }
+
     fn sync_tray_tooltip(&mut self) {
         let status = match self.stage.state() {
             StageState::Standby => strings::PRESENT_STATUS_STANDBY,
@@ -3005,6 +3042,19 @@ fn same_hdmi_geometry(a: &MonitorInfo, b: &MonitorInfo) -> bool {
 
 fn to_wide_nul(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tray_retry_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_tray_icon_is_retried_at_once_then_every_two_seconds() {
+        let t0 = Instant::now();
+        assert!(tray_retry_due(None, t0));
+        assert!(!tray_retry_due(Some(t0), t0 + Duration::from_millis(1999)));
+        assert!(tray_retry_due(Some(t0), t0 + TRAY_RETRY_EVERY));
+    }
 }
 
 #[cfg(test)]

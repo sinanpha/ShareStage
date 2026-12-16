@@ -178,17 +178,17 @@ impl TrayController {
         }
     }
 
-    /// Re-registers the tray icon after Explorer restarts (`TaskbarCreated`).
-    pub fn re_add(&self) {
+    /// Re-registers the tray icon after Explorer restarts (`TaskbarCreated`). Returns whether
+    /// the shell accepted it.
+    pub fn re_add(&self) -> bool {
         let mut nid = make_nid(self.owner_hwnd);
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_APP_TRAY;
         nid.hIcon = self.icon;
         copy_utf16_z(&mut nid.szTip, &self.tooltip.borrow());
         unsafe {
-            if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
-                let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-            }
+            Shell_NotifyIconW(NIM_ADD, &nid).as_bool()
+                || Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool()
         }
     }
 }

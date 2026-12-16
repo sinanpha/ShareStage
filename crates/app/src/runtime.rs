@@ -2098,7 +2098,7 @@ impl ShareStageRuntime {
                 is_active_secondary: secondary_hwnd == Some(id),
             });
         }
-        self.hud.model_mut().windows = picker_entries;
+        self.hud.model_mut().set_windows(picker_entries);
     }
 
     fn sync_ui_stage_state(&mut self) {

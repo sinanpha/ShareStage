@@ -85,6 +85,7 @@ pub struct UiModel {
     pub teams_enabled: bool,
     pub monitors: Vec<MonitorInfo>,
     pub windows: Vec<PickerWindowEntry>,
+    pub pinned_windows: Vec<WindowId>,
     pub hotkey_conflicts: Vec<(String, String)>,
     pub switcher_search: TextInputState,
     pub privacy_add_input: TextInputState,
@@ -214,6 +215,7 @@ pub enum Target {
     SwitcherSearchInput,
     SwitcherSelectSafe(usize),
     SwitcherSplitSafe(usize),
+    SwitcherTogglePin(usize),
     SwitcherToggleBlocked,
     SwitcherUnlockBlocked(usize),
     DialogPrimary,
@@ -244,6 +246,7 @@ impl UiModel {
             teams_enabled: false,
             monitors: Vec::new(),
             windows: Vec::new(),
+            pinned_windows: Vec::new(),
             hotkey_conflicts: Vec::new(),
             switcher_search: TextInputState::default(),
             privacy_add_input: TextInputState::default(),
@@ -345,16 +348,60 @@ impl UiModel {
         !self.busy_keys.is_empty()
     }
 
-    /// Returns all safe (`Allowed`) windows matching `switcher_search`.
+    /// Returns `true` when `id` is pinned to the top of the Quick Switcher.
+    pub fn is_pinned(&self, id: WindowId) -> bool {
+        self.pinned_windows.contains(&id)
+    }
+
+    /// Pins `id` (appended after existing pins) or unpins it when already pinned.
+    pub fn toggle_pin(&mut self, id: WindowId) {
+        if let Some(pos) = self.pinned_windows.iter().position(|&p| p == id) {
+            self.pinned_windows.remove(pos);
+        } else {
+            self.pinned_windows.push(id);
+        }
+    }
+
+    /// Replaces the window list and drops pins for windows that no longer exist.
+    pub fn set_windows(&mut self, entries: Vec<PickerWindowEntry>) {
+        self.pinned_windows
+            .retain(|pin| entries.iter().any(|e| e.info.id == *pin));
+        self.windows = entries;
+    }
+
+    /// Number of pinned entries within the (at most 9) visible safe rows.
+    pub fn visible_pinned_count(&self) -> usize {
+        self.filtered_safe_windows()
+            .iter()
+            .take(9)
+            .filter(|e| self.is_pinned(e.info.id))
+            .count()
+    }
+
+    /// Returns safe (`Allowed`) windows matching `switcher_search`: pinned windows first in
+    /// pin order, then the rest grouped by app name (stable, so recency holds within an app).
     pub fn filtered_safe_windows(&self) -> Vec<&PickerWindowEntry> {
         let query = self.switcher_search.value.trim().to_lowercase();
-        self.windows
+        let matching: Vec<&PickerWindowEntry> = self
+            .windows
             .iter()
             .filter(|entry| {
                 matches!(entry.decision, PrivacyDecision::Allowed)
                     && matches_query(&entry.info, &query)
             })
-            .collect()
+            .collect();
+        let mut ordered: Vec<&PickerWindowEntry> = self
+            .pinned_windows
+            .iter()
+            .filter_map(|pin| matching.iter().copied().find(|e| e.info.id == *pin))
+            .collect();
+        let mut rest: Vec<&PickerWindowEntry> = matching
+            .into_iter()
+            .filter(|e| !self.is_pinned(e.info.id))
+            .collect();
+        rest.sort_by_key(|e| e.info.process_name.to_lowercase());
+        ordered.extend(rest);
+        ordered
     }
 
     /// Returns all privacy-blocked windows matching `switcher_search`.
@@ -1059,6 +1106,21 @@ impl UiModel {
                 let mut cmds = vec![UiCommand::Stage(stage_event)];
                 self.close_switcher(&mut cmds);
                 cmds
+            }
+            Target::SwitcherTogglePin(idx) => {
+                let Some(id) = self.filtered_safe_windows().get(idx).map(|e| e.info.id) else {
+                    return Vec::new();
+                };
+                self.toggle_pin(id);
+                if self.keyboard_focus == Some(Target::SwitcherTogglePin(idx)) {
+                    let new_idx = self
+                        .filtered_safe_windows()
+                        .iter()
+                        .position(|e| e.info.id == id)
+                        .filter(|&i| i < 9);
+                    self.keyboard_focus = new_idx.map(Target::SwitcherTogglePin);
+                }
+                Vec::new()
             }
             Target::SwitcherToggleBlocked => {
                 self.privacy_show_blocked_in_switcher = !self.privacy_show_blocked_in_switcher;
@@ -1829,5 +1891,138 @@ mod tests {
                 other => panic!("expected SaveConfig with {expected}, got {other:?}"),
             }
         }
+    }
+
+    fn safe_entry(id: u64, title: &str, process: &str) -> PickerWindowEntry {
+        PickerWindowEntry {
+            info: WindowInfo {
+                id: WindowId(id),
+                title: title.to_string(),
+                process_name: process.to_string(),
+                class_name: "TestClass".to_string(),
+                width: 800,
+                height: 600,
+                is_minimized: false,
+            },
+            decision: PrivacyDecision::Allowed,
+            is_active_primary: false,
+            is_active_secondary: false,
+        }
+    }
+
+    fn safe_ids(m: &UiModel) -> Vec<u64> {
+        m.filtered_safe_windows()
+            .iter()
+            .map(|e| e.info.id.0)
+            .collect()
+    }
+
+    fn select_primary_id(cmds: &[UiCommand]) -> Option<u64> {
+        cmds.iter().find_map(|c| match c {
+            UiCommand::Stage(StageEvent::SelectPrimary { hwnd, .. }) => Some(hwnd.0),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn pinned_first_in_pin_order_then_sorted_by_app_stable_within_app() {
+        let mut m = UiModel::new_for_test();
+        m.set_windows(vec![
+            safe_entry(1, "Doc A", "WINWORD.EXE"),
+            safe_entry(2, "Tab 1", "chrome.exe"),
+            safe_entry(3, "Book", "EXCEL.EXE"),
+            safe_entry(4, "Tab 2", "chrome.exe"),
+            safe_entry(5, "Doc B", "winword.exe"),
+        ]);
+        m.toggle_pin(WindowId(5));
+        m.toggle_pin(WindowId(3));
+        assert_eq!(safe_ids(&m), vec![5, 3, 2, 4, 1]);
+        assert_eq!(m.visible_pinned_count(), 2);
+        m.toggle_pin(WindowId(5));
+        assert!(!m.is_pinned(WindowId(5)));
+        assert_eq!(safe_ids(&m), vec![3, 2, 4, 1, 5]);
+    }
+
+    #[test]
+    fn set_windows_prunes_closed_pins_but_keeps_blocked_ones() {
+        let mut m = UiModel::new_for_test();
+        m.toggle_pin(WindowId(101));
+        m.toggle_pin(WindowId(103));
+        let kept: Vec<PickerWindowEntry> = m
+            .windows
+            .iter()
+            .filter(|e| e.info.id != WindowId(101))
+            .cloned()
+            .collect();
+        m.set_windows(kept);
+        assert!(!m.is_pinned(WindowId(101)));
+        assert!(m.is_pinned(WindowId(103)));
+    }
+
+    #[test]
+    fn search_filters_pinned_and_keeps_numbering_contiguous() {
+        let mut m = UiModel::new_for_test();
+        m.toggle_pin(WindowId(101)); // Excel, does not match "slides"
+        m.switcher_search.value = "slides".to_string();
+        assert_eq!(safe_ids(&m), vec![102]);
+        let cmds = m.activate_target(Target::SwitcherSelectSafe(0));
+        assert_eq!(select_primary_id(&cmds), Some(102));
+    }
+
+    #[test]
+    fn blocked_pinned_window_hidden_but_pin_retained() {
+        let mut m = UiModel::new_for_test();
+        m.toggle_pin(WindowId(102));
+        assert_eq!(safe_ids(&m), vec![102, 101]);
+        let allowed = m.windows[1].decision.clone();
+        m.windows[1].decision = PrivacyDecision::Blocked {
+            rule_id: RuleId::Process(0),
+            label: "chrome.exe".to_string(),
+        };
+        assert_eq!(safe_ids(&m), vec![101]);
+        assert!(m.is_pinned(WindowId(102)));
+        m.windows[1].decision = allowed;
+        assert_eq!(safe_ids(&m), vec![102, 101]);
+    }
+
+    #[test]
+    fn keyboard_pin_toggle_moves_focus_with_window() {
+        let mut m = UiModel::new_for_test();
+        // Sorted by app: chrome (102) at 0, excel (101) at 1.
+        assert_eq!(safe_ids(&m), vec![102, 101]);
+        m.keyboard_focus = Some(Target::SwitcherTogglePin(1));
+        let cmds = m.activate_target(Target::SwitcherTogglePin(1));
+        assert!(cmds.is_empty());
+        assert!(m.is_pinned(WindowId(101)));
+        assert_eq!(safe_ids(&m), vec![101, 102]);
+        assert_eq!(m.keyboard_focus, Some(Target::SwitcherTogglePin(0)));
+    }
+
+    #[test]
+    fn more_than_nine_pins_digits_map_to_first_nine_pins() {
+        let mut m = UiModel::new_for_test();
+        m.set_windows(
+            (1..=11u64)
+                .map(|i| safe_entry(i, &format!("Win {i}"), "app.exe"))
+                .collect(),
+        );
+        for id in (1..=11u64).rev() {
+            m.toggle_pin(WindowId(id));
+        }
+        assert_eq!(m.visible_pinned_count(), 9);
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        let press = |m: &mut UiModel, vk: u16| {
+            m.handle(
+                UiEvent::KeyDown {
+                    vk,
+                    shift: false,
+                    ctrl: false,
+                    is_repeat: false,
+                },
+                &rects,
+            )
+        };
+        assert_eq!(select_primary_id(&press(&mut m, 0x31)), Some(11));
+        assert_eq!(select_primary_id(&press(&mut m, 0x39)), Some(3));
     }
 }

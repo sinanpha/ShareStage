@@ -1477,17 +1477,25 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
         return;
     }
     apply_window_opacity(hwnd, opacity);
+    // The bar grows with its state (a minimized source adds a Restore button): keep the grown
+    // bar inside its monitor's work area, or its last buttons end up off the screen edge.
+    let mut cur_rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut cur_rc) }.is_err() {
+        return;
+    }
+    let (work, _) = monitor_work_and_scale_for_hwnd(hwnd);
     let (cur_w, cur_h) = client_size_i32(hwnd);
-    if cur_w != target_w || cur_h != target_h {
+    let (nx, ny) = clamp_rect_origin(cur_rc.left, cur_rc.top, target_w, target_h, work);
+    if cur_w != target_w || cur_h != target_h || nx != cur_rc.left || ny != cur_rc.top {
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
                 None,
-                0,
-                0,
+                nx,
+                ny,
                 target_w,
                 target_h,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
     }
@@ -3027,6 +3035,44 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
+    fn a_bar_that_grows_at_the_screen_edge_stays_on_screen() {
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let pill = unsafe { (*hud.storage.inner.get()).pill.hwnd };
+        let (work, _) = monitor_work_and_scale_for_hwnd(pill);
+        let mut rc = RECT::default();
+        unsafe { GetWindowRect(pill, &mut rc) }.expect("GetWindowRect");
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        // As if the bar was flush with the right edge and then grew: half of it hangs off.
+        unsafe {
+            SetWindowPos(
+                pill,
+                None,
+                work.2 - w / 2,
+                work.1 + 20,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .expect("SetWindowPos");
+        }
+
+        sync_pill_size(&hud.storage);
+
+        unsafe { GetWindowRect(pill, &mut rc) }.expect("GetWindowRect");
+        assert!(
+            rc.right <= work.2,
+            "bar right {} past work right {}",
+            rc.right,
+            work.2
+        );
+        assert!(rc.left >= work.0);
+        assert_eq!(rc.top, work.1 + 20, "only the overflowing direction moves");
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
     fn a_no_second_display_hint_shows_in_the_switcher_until_it_closes() {
         use windows::Win32::Graphics::Gdi::UpdateWindow;
 
@@ -3092,6 +3138,123 @@ mod tests {
             matches!(c, crate::model::UiCommand::SaveConfig(cfg) if cfg.stage.curtain_style == "pure_black")
         });
         assert!(saved, "the pick is saved");
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn clicking_the_bar_gear_opens_the_settings_window() {
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        hud.show_pill();
+        let (pill, cc, gear) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            let gear = s
+                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
+                .into_iter()
+                .find(|r| r.target == Target::PillSettings)
+                .expect("gear")
+                .rect;
+            (s.pill.hwnd, s.cc.hwnd, gear)
+        };
+        let lp = LPARAM(
+            (((gear.y + gear.height / 2.0) as i32 & 0xFFFF) << 16) as isize
+                | ((gear.x + gear.width / 2.0) as i32 & 0xFFFF) as isize,
+        );
+        unsafe {
+            SendMessageW(pill, WM_LBUTTONDOWN, None, Some(lp));
+            SendMessageW(pill, WM_LBUTTONUP, None, Some(lp));
+        }
+        let cmds = hud.drain_commands();
+        assert!(
+            cmds.contains(&UiCommand::ToggleExpanded),
+            "the gear asks to expand: {cmds:?}"
+        );
+        assert!(cc_on_screen(cc), "the settings window is shown");
+        assert!(
+            !unsafe { IsWindowVisible(pill).as_bool() },
+            "the bar gives way"
+        );
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    #[ignore = "manual: moves the real mouse and clicks"]
+    fn a_real_click_on_the_bar_gear_leaves_the_settings_window_open() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+            MOUSEINPUT,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, SetCursorPos, TranslateMessage, MSG, PM_REMOVE,
+        };
+        let pump = |ms: u64| {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < end {
+                let mut msg = MSG::default();
+                unsafe {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let mut model = UiModel::new_for_test();
+        // As in the live app: pinned and see-through.
+        model.config.general.pill_pinned = true;
+        model.config.general.pill_opacity = 85;
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        hud.show_pill();
+        hud.set_pill_pinned(true);
+        pump(300);
+        let (pill, cc, gear) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            let gear = s
+                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
+                .into_iter()
+                .find(|r| r.target == Target::PillSettings)
+                .expect("gear")
+                .rect;
+            (s.pill.hwnd, s.cc.hwnd, gear)
+        };
+        let mut rc = RECT::default();
+        unsafe { GetWindowRect(pill, &mut rc) }.expect("GetWindowRect");
+        let x = rc.left + (gear.x + gear.width / 2.0) as i32;
+        let y = rc.top + (gear.y + gear.height / 2.0) as i32;
+        let click = |flags| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        unsafe {
+            SetCursorPos(x, y).expect("SetCursorPos");
+        }
+        pump(150);
+        // A hand-speed click: the button stays down for a moment.
+        unsafe {
+            SendInput(
+                &[click(MOUSEEVENTF_LEFTDOWN)],
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+        pump(80);
+        unsafe {
+            SendInput(
+                &[click(MOUSEEVENTF_LEFTUP)],
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+        pump(600);
+        let cmds = hud.drain_commands();
+        eprintln!("commands after one real click: {cmds:?}");
+        assert!(cc_on_screen(cc), "the settings window stays open: {cmds:?}");
     }
 
     #[cfg(feature = "win-integration")]

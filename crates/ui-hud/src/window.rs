@@ -781,9 +781,7 @@ impl HudWindowSet {
     pub fn is_pip_visible(&self) -> bool {
         let s = unsafe { &*self.storage.inner.get() };
         let pip_open = !s.pip.hwnd.is_invalid() && unsafe { IsWindowVisible(s.pip.hwnd).as_bool() };
-        let cc_present = !s.cc.hwnd.is_invalid()
-            && unsafe { IsWindowVisible(s.cc.hwnd).as_bool() }
-            && s.model.tab == ControlCenterTab::Present;
+        let cc_present = s.model.tab == ControlCenterTab::Present && cc_on_screen(s.cc.hwnd);
         pip_open || cc_present
     }
 
@@ -805,7 +803,7 @@ impl HudWindowSet {
             if !pip_hwnd.is_invalid() && IsWindowVisible(pip_hwnd).as_bool() {
                 let _ = InvalidateRect(Some(pip_hwnd), None, false);
             }
-            if tab_is_present && !cc_hwnd.is_invalid() && IsWindowVisible(cc_hwnd).as_bool() {
+            if tab_is_present && cc_on_screen(cc_hwnd) {
                 let _ = InvalidateRect(Some(cc_hwnd), None, false);
             }
         }
@@ -996,6 +994,12 @@ fn client_size_i32(hwnd: HWND) -> (i32, i32) {
 fn client_size_f32(hwnd: HWND) -> (f32, f32) {
     let (w, h) = client_size_i32(hwnd);
     (w as f32, h as f32)
+}
+
+/// `true` when the Control Center can be seen. A minimized window still counts as visible
+/// to `IsWindowVisible`, which kept the PiP preview rendering and repainting it every tick.
+fn cc_on_screen(hwnd: HWND) -> bool {
+    !hwnd.is_invalid() && unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
 }
 
 fn show_cc_window(hwnd: HWND) {
@@ -2430,6 +2434,47 @@ mod tests {
         // Bare modifiers and unmodified non-function keys must be ignored.
         assert!(format_recorded_chord_with_alt(VK_MENU.0, false, true, false).is_none());
         assert!(format_recorded_chord_with_alt(b'A' as u16, false, false, false).is_none());
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn minimized_control_center_gets_no_pip_preview_or_repaints() {
+        use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
+        use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SW_RESTORE};
+
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let cc = hud.main_hwnd();
+        hud.model_mut().tab = ControlCenterTab::Present;
+        hud.show_control_center();
+        assert!(
+            hud.is_pip_visible(),
+            "Present tab on screen shows the preview"
+        );
+
+        unsafe {
+            let _ = ShowWindow(cc, SW_MINIMIZE);
+        }
+        assert!(
+            !hud.is_pip_visible(),
+            "a minimized Control Center needs no PiP preview"
+        );
+        let needs_paint = |hud: &mut HudWindowSet| unsafe {
+            let _ = ValidateRect(Some(cc), None);
+            hud.set_pip_frame(Some(vec![0u8; 240 * 135 * 4]));
+            GetUpdateRect(cc, None, false).as_bool()
+        };
+        assert!(
+            !needs_paint(&mut hud),
+            "a new PiP frame must not repaint a minimized Control Center"
+        );
+
+        unsafe {
+            let _ = ShowWindow(cc, SW_RESTORE);
+        }
+        assert!(hud.is_pip_visible());
+        assert!(needs_paint(&mut hud));
     }
 
     #[cfg(feature = "win-integration")]

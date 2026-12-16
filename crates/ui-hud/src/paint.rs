@@ -2215,7 +2215,9 @@ fn paint_pill_controls(
             pm,
             RectF {
                 x: (hdmi_r.x - cx.px(6.0)).round(),
-                y: ((pm.height() as f32 - div_h) * 0.5).round(),
+                // Centered on the button row, not the surface: in the expanded window the
+                // row is only the header.
+                y: (hdmi_r.y + (hdmi_r.height - div_h) * 0.5).round(),
                 width: 1.0,
                 height: div_h,
             },
@@ -2786,6 +2788,49 @@ mod tests {
             }
         }
         rgba
+    }
+
+    #[test]
+    fn bar_divider_stays_in_the_header_of_the_expanded_window() {
+        let m = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let (w, h) = (960u32, 640u32);
+        let rects = compute_control_center_layout(&m, w as f32, h as f32, 1.0);
+        let hdmi = rects
+            .iter()
+            .find(|r| r.target == Target::PillHdmi)
+            .unwrap()
+            .rect;
+        let mut pm = Pixmap::new(w, h).unwrap();
+        paint_control_center(&mut pm.as_mut(), &m, &rects, &theme, None, false, 1.0);
+
+        // A 1 px divider shows as a pixel that differs from both horizontal neighbours.
+        let x = (hdmi.x - 6.0).round() as u32;
+        let luma = |px: u32, py: u32| {
+            let p = pm.pixel(px, py).unwrap();
+            p.red() as i32 + p.green() as i32 + p.blue() as i32
+        };
+        let is_line = |y: u32| {
+            let c = luma(x, y);
+            (c - luma(x - 2, y)).abs() > 12 && (c - luma(x + 2, y)).abs() > 12
+        };
+        // The divider is an unbroken run of such pixels (text glyphs only make short ones).
+        let longest_run = |ys: std::ops::Range<u32>| {
+            let (mut best, mut cur) = (0, 0);
+            for y in ys {
+                cur = if is_line(y) { cur + 1 } else { 0 };
+                best = best.max(cur);
+            }
+            best
+        };
+        assert!(
+            longest_run(0..TITLEBAR_HEIGHT as u32) >= 12,
+            "divider drawn in the header"
+        );
+        assert!(
+            longest_run(TITLEBAR_HEIGHT as u32..h) < 12,
+            "no divider below the header"
+        );
     }
 
     #[test]

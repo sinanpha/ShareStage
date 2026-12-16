@@ -30,22 +30,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDPREV, HICON, HTCAPTION, HTCLIENT,
     HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL, MA_NOACTIVATE, MINMAXINFO,
     NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED,
-    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE,
-    WM_SYSCHAR, WM_SYSKEYDOWN, WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP,
+    WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN,
+    WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
 use crate::layout::{
     compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
-    compute_pip_layout, compute_switcher_layout, hit_test, LayoutRect,
+    compute_pip_layout, compute_switcher_layout, hit_test, LayoutRect, TITLEBAR_HEIGHT,
 };
 use crate::menu::{
     app_hinstance, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
@@ -72,9 +71,9 @@ const WM_APP_MENU_ACTION: u32 = WM_APP + 11;
 
 const CC_INITIAL_LOGICAL_W: f32 = 960.0;
 const CC_INITIAL_LOGICAL_H: f32 = 640.0;
-const CC_MIN_LOGICAL_W: f32 = 480.0;
+/// Wide enough for the header (the floating bar's row plus Close).
+const CC_MIN_LOGICAL_W: f32 = 760.0;
 const CC_MIN_LOGICAL_H: f32 = 400.0;
-const TITLEBAR_HEIGHT: f32 = 32.0;
 const PILL_DRAG_THRESHOLD_PX: i32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +128,9 @@ struct HudShared {
     switcher: WindowSlot,
     pill_logical_pos: [i32; 2],
     pill_drag: Option<PillDrag>,
+    /// The window is in its expanded form (the bar plus settings); remembered while it is
+    /// hidden in the tray so the tray icon brings back the same form.
+    expanded: bool,
     app_icons: Vec<HICON>,
     suppress_syschar: bool,
     /// Wanted `WDA_EXCLUDEFROMCAPTURE` state; hidden windows pick it up when next shown.
@@ -158,6 +160,8 @@ struct PostActions {
     open_switcher: bool,
     close_switcher: bool,
     toggle_pill: bool,
+    toggle_expanded: bool,
+    hide_to_tray: bool,
     sync_pill_size: bool,
     sync_pip_flyout: bool,
     sync_switcher_size: bool,
@@ -178,6 +182,8 @@ impl PostActions {
                 UiCommand::OpenSwitcher => self.open_switcher = true,
                 UiCommand::CloseSwitcher => self.close_switcher = true,
                 UiCommand::OpenControlCenter => self.open_control_center = true,
+                UiCommand::ToggleExpanded => self.toggle_expanded = true,
+                UiCommand::HidePill => self.hide_to_tray = true,
                 _ => {}
             }
         }
@@ -397,6 +403,8 @@ impl HudShared {
 
         match kind {
             SurfaceKind::ControlCenter => {
+                // The header's status chip is the bar's; only the bar shows the PiP flyout.
+                self.model.pip_hovered = prev_pip;
                 let (cw, ch) = client_size_f32(self.cc.hwnd);
                 let max_scroll =
                     compute_control_center_max_scroll(&self.model, cw, ch, self.cc.scale);
@@ -454,6 +462,7 @@ impl HudWindowSet {
                 switcher: WindowSlot::new(scale),
                 pill_logical_pos,
                 pill_drag: None,
+                expanded: false,
                 app_icons: Vec::new(),
                 suppress_syschar: false,
                 capture_excluded: false,
@@ -476,11 +485,12 @@ impl HudWindowSet {
 
             let cc_class_w = to_wide_nul(CONTROL_CENTER_CLASS);
             let cc_title_w = to_wide_nul(strings::APP_NAME.get());
-            let cc_style =
-                WS_OVERLAPPED | WS_CAPTION | WS_MINIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZEBOX;
+            // No minimize/maximize: the window lives in the tray (WS_EX_TOOLWINDOW keeps it
+            // off the taskbar), and "—"/"✕" hide it there.
+            let cc_style = WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME;
             let cc_hwnd = unsafe {
                 CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
+                    WS_EX_TOOLWINDOW,
                     PCWSTR(cc_class_w.as_ptr()),
                     PCWSTR(cc_title_w.as_ptr()),
                     cc_style,
@@ -692,10 +702,29 @@ impl HudWindowSet {
         unsafe { &(*self.storage.inner.get()).model }
     }
 
-    /// Shows (or restores and focuses) the Control Center window.
+    /// Expands into the full window (the bar plus settings), in place of the bar.
     pub fn show_control_center(&mut self) {
-        let hwnd = self.main_hwnd();
-        show_cc_window(hwnd);
+        expand_to_cc(&self.storage);
+    }
+
+    /// Collapses the full window back into the floating bar, where the window was.
+    pub fn collapse_to_pill(&mut self) {
+        collapse_to_pill(&self.storage);
+    }
+
+    /// `true` while the window is in its expanded form (shown or hidden in the tray).
+    pub fn is_expanded(&self) -> bool {
+        unsafe { (*self.storage.inner.get()).expanded }
+    }
+
+    /// `true` when the bar or the expanded window is on screen.
+    pub fn is_shown(&self) -> bool {
+        main_shown(&self.storage)
+    }
+
+    /// Hides the bar and the expanded window to the tray, remembering which form was shown.
+    pub fn hide_to_tray(&mut self) {
+        hide_main(&self.storage);
     }
 
     /// Hides the Control Center window without exiting the app.
@@ -726,22 +755,27 @@ impl HudWindowSet {
 
     /// Updates whether the Floating Control Pill stays always-on-top (`HWND_TOPMOST` vs `HWND_NOTOPMOST`).
     pub fn set_pill_pinned(&mut self, pinned: bool) {
-        let pill_hwnd = unsafe { (*self.storage.inner.get()).pill.hwnd };
-        if pill_hwnd.is_invalid() {
-            return;
-        }
+        let (pill_hwnd, cc_hwnd) = unsafe {
+            let s = &*self.storage.inner.get();
+            (s.pill.hwnd, s.cc.hwnd)
+        };
         let z = if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        unsafe {
-            let _ = SetWindowPos(
-                pill_hwnd,
-                Some(z),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-            let _ = InvalidateRect(Some(pill_hwnd), None, false);
+        for hwnd in [pill_hwnd, cc_hwnd] {
+            if hwnd.is_invalid() {
+                continue;
+            }
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(z),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
         }
     }
 
@@ -755,10 +789,16 @@ impl HudWindowSet {
         if pill_hwnd.is_invalid() {
             return;
         }
-        if !self.is_pill_visible() || (!pill_pinned && is_window_occluded(pill_hwnd)) {
-            self.show_pill();
+        let _ = pill_hwnd;
+        let shown_hwnd = main_shown_hwnd(&self.storage);
+        let raise = match shown_hwnd {
+            None => true,
+            Some(h) => !pill_pinned && is_window_occluded(h),
+        };
+        if raise {
+            show_main(&self.storage);
         } else {
-            self.hide_pill();
+            hide_main(&self.storage);
         }
     }
 
@@ -1056,6 +1096,138 @@ fn show_pill_window(storage: &Rc<HudStorage>) {
         );
         let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
         let _ = InvalidateRect(Some(pill_hwnd), None, false);
+    }
+}
+
+/// The z-order for the bar and the expanded window: on top of everything when pinned.
+fn main_z(storage: &Rc<HudStorage>) -> HWND {
+    if unsafe { (*storage.inner.get()).model.config.general.pill_pinned } {
+        HWND_TOPMOST
+    } else {
+        HWND_TOP
+    }
+}
+
+/// Expands the bar into the full window at the bar's place (kept inside the work area).
+fn expand_to_cc(storage: &Rc<HudStorage>) {
+    let (cc, pill) = unsafe {
+        let s = &*storage.inner.get();
+        (s.cc.hwnd, s.pill.hwnd)
+    };
+    if cc.is_invalid() {
+        return;
+    }
+    let bar_shown = !pill.is_invalid() && unsafe { IsWindowVisible(pill).as_bool() };
+    let mut pos: Option<(i32, i32)> = None;
+    if bar_shown && !cc_on_screen(cc) {
+        let mut bar_rc = RECT::default();
+        let mut cc_rc = RECT::default();
+        unsafe {
+            if IsIconic(cc).as_bool() {
+                let _ = ShowWindow(cc, SW_RESTORE);
+                let _ = ShowWindow(cc, SW_HIDE);
+            }
+            if GetWindowRect(pill, &mut bar_rc).is_ok() && GetWindowRect(cc, &mut cc_rc).is_ok() {
+                let (work, _) = monitor_work_and_scale_for_hwnd(pill);
+                pos = Some(clamp_rect_origin(
+                    bar_rc.left,
+                    bar_rc.top,
+                    cc_rc.right - cc_rc.left,
+                    cc_rc.bottom - cc_rc.top,
+                    work,
+                ));
+            }
+        }
+    }
+    let z = main_z(storage);
+    unsafe {
+        let (x, y) = pos.unwrap_or((0, 0));
+        let flags = if pos.is_some() {
+            SWP_NOSIZE | SWP_NOACTIVATE
+        } else {
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+        };
+        let _ = SetWindowPos(cc, Some(z), x, y, 0, 0, flags);
+    }
+    storage.with_mut(|s| s.expanded = true);
+    hide_pill_window(storage);
+    show_cc_window(cc);
+}
+
+/// Collapses the full window into the bar, placing the bar where the window's header was.
+fn collapse_to_pill(storage: &Rc<HudStorage>) {
+    let (cc, scale) = unsafe {
+        let s = &*storage.inner.get();
+        (s.cc.hwnd, s.pill.scale)
+    };
+    let mut cc_rc = RECT::default();
+    if !cc.is_invalid() && unsafe { GetWindowRect(cc, &mut cc_rc) }.is_ok() {
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        storage.with_mut(|s| {
+            s.pill_logical_pos = [
+                (cc_rc.left as f32 / scale).round() as i32,
+                (cc_rc.top as f32 / scale).round() as i32,
+            ];
+        });
+    }
+    storage.with_mut(|s| s.expanded = false);
+    if !cc.is_invalid() {
+        unsafe {
+            let _ = ShowWindow(cc, SW_HIDE);
+        }
+    }
+    show_pill_window(storage);
+}
+
+/// The bar or the expanded window, whichever is on screen.
+fn main_shown_hwnd(storage: &Rc<HudStorage>) -> Option<HWND> {
+    let (cc, pill) = unsafe {
+        let s = &*storage.inner.get();
+        (s.cc.hwnd, s.pill.hwnd)
+    };
+    if cc_on_screen(cc) {
+        Some(cc)
+    } else if !pill.is_invalid() && unsafe { IsWindowVisible(pill).as_bool() } {
+        Some(pill)
+    } else {
+        None
+    }
+}
+
+fn main_shown(storage: &Rc<HudStorage>) -> bool {
+    main_shown_hwnd(storage).is_some()
+}
+
+/// Hides the bar and the expanded window to the tray (the expanded form is remembered).
+fn hide_main(storage: &Rc<HudStorage>) {
+    hide_pill_window(storage);
+    let cc = unsafe { (*storage.inner.get()).cc.hwnd };
+    if !cc.is_invalid() && unsafe { IsWindowVisible(cc).as_bool() } {
+        unsafe {
+            let _ = ShowWindow(cc, SW_HIDE);
+        }
+    }
+}
+
+/// Brings back from the tray whichever form was last shown.
+fn show_main(storage: &Rc<HudStorage>) {
+    if unsafe { (*storage.inner.get()).expanded } {
+        let cc = unsafe { (*storage.inner.get()).cc.hwnd };
+        let z = main_z(storage);
+        unsafe {
+            let _ = SetWindowPos(
+                cc,
+                Some(z),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        show_cc_window(cc);
+    } else {
+        show_pill_window(storage);
     }
 }
 
@@ -1454,12 +1626,7 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
         }
     }
     if post.minimize_control_center {
-        let cc = unsafe { (*storage.inner.get()).cc.hwnd };
-        if !cc.is_invalid() {
-            unsafe {
-                let _ = ShowWindow(cc, SW_MINIMIZE);
-            }
-        }
+        hide_main(storage);
     }
     if post.toggle_maximize_cc {
         let cc = unsafe { (*storage.inner.get()).cc.hwnd };
@@ -1475,8 +1642,18 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
         }
     }
     if post.open_control_center {
+        expand_to_cc(storage);
+    }
+    if post.toggle_expanded {
         let cc = unsafe { (*storage.inner.get()).cc.hwnd };
-        show_cc_window(cc);
+        if cc_on_screen(cc) {
+            collapse_to_pill(storage);
+        } else {
+            expand_to_cc(storage);
+        }
+    }
+    if post.hide_to_tray {
+        hide_main(storage);
     }
     if post.open_switcher {
         open_switcher_window(storage);
@@ -1485,12 +1662,10 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
         close_switcher_window(storage);
     }
     if post.toggle_pill {
-        let pill_hwnd = unsafe { (*storage.inner.get()).pill.hwnd };
-        let visible = !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() };
-        if visible {
-            hide_pill_window(storage);
+        if main_shown(storage) {
+            hide_main(storage);
         } else {
-            show_pill_window(storage);
+            show_main(storage);
         }
     }
     if post.sync_pill_size {
@@ -1724,11 +1899,9 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     if (pt.y as f32) >= title_h {
                         return false;
                     }
+                    // Empty header space (and the logo) drags the window.
                     let rects = s.layout_rects_for_hwnd(SurfaceKind::ControlCenter);
-                    !matches!(
-                        hit_test(&rects, pt.x as f32, pt.y as f32),
-                        Some(Target::Minimize | Target::Maximize | Target::Close)
-                    )
+                    hit_test(&rects, pt.x as f32, pt.y as f32).is_none()
                 })
                 .unwrap_or(false);
             LRESULT(if is_caption { HTCAPTION } else { HTCLIENT } as isize)
@@ -2310,9 +2483,9 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn pill_survives_control_center_minimize_and_sent_tray_click_is_requeued() {
+    fn bar_and_settings_are_one_window_that_hides_to_the_tray() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindow, PeekMessageW, GW_OWNER, MSG, PM_REMOVE, SW_MINIMIZE, SW_RESTORE,
+            GetWindow, PeekMessageW, GW_OWNER, MSG, PM_REMOVE,
         };
 
         let model = UiModel::new_for_test();
@@ -2323,6 +2496,12 @@ mod tests {
             let s = unsafe { &*hud.storage.inner.get() };
             (s.pill.hwnd, s.switcher.hwnd)
         };
+        let rect = |h: HWND| {
+            let mut rc = RECT::default();
+            unsafe { GetWindowRect(h, &mut rc).expect("GetWindowRect") };
+            rc
+        };
+        let visible = |h: HWND| unsafe { IsWindowVisible(h).as_bool() };
 
         // Floating HUD popups must not be owned by the Control Center: Windows hides owned
         // popups while their owner is minimized and re-shows them on restore, bypassing UiModel.
@@ -2333,25 +2512,59 @@ mod tests {
                 "HUD popup must not be owned by Control Center"
             );
         }
+        // The expanded window lives in the tray, not on the taskbar.
+        let ex = unsafe { GetWindowLongW(cc_hwnd, GWL_EXSTYLE) } as u32;
+        assert_ne!(ex & WS_EX_TOOLWINDOW.0, 0, "no taskbar button");
 
+        // The gear expands the bar in place: the window opens where the bar was.
         hud.show_pill();
+        let bar = rect(pill_hwnd);
+        let cc_size = {
+            let rc = rect(cc_hwnd);
+            (rc.right - rc.left, rc.bottom - rc.top)
+        };
         hud.show_control_center();
-        assert!(hud.is_pill_visible());
-        unsafe {
-            let _ = ShowWindow(cc_hwnd, SW_MINIMIZE);
-        }
+        assert!(hud.is_expanded());
         assert!(
-            hud.is_pill_visible(),
-            "minimizing Control Center must not hide the Floating Pill"
+            visible(cc_hwnd) && !visible(pill_hwnd),
+            "one window at a time"
         );
-        hud.hide_pill();
+        let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
+        let want = clamp_rect_origin(bar.left, bar.top, cc_size.0, cc_size.1, work);
+        let got = rect(cc_hwnd);
+        assert_eq!((got.left, got.top), want, "expanded where the bar was");
+
+        // "✕"/"—" hide to the tray; the tray icon brings back the expanded form.
+        hud.hide_to_tray();
+        assert!(!hud.is_shown());
+        hud.toggle_or_raise_pill();
+        assert!(visible(cc_hwnd) && !visible(pill_hwnd));
+        hud.toggle_or_raise_pill();
+        assert!(!hud.is_shown(), "a second tray click hides it again");
+        hud.toggle_or_raise_pill();
+
+        // Collapsing puts the bar where the window is.
         unsafe {
-            let _ = ShowWindow(cc_hwnd, SW_RESTORE);
+            let _ = SetWindowPos(
+                cc_hwnd,
+                None,
+                work.0 + 40,
+                work.1 + 30,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
-        assert!(
-            !hud.is_pill_visible(),
-            "restoring Control Center must not re-show a pill the user hid"
-        );
+        hud.collapse_to_pill();
+        assert!(!hud.is_expanded());
+        assert!(visible(pill_hwnd) && !visible(cc_hwnd));
+        let bar = rect(pill_hwnd);
+        assert_eq!((bar.left, bar.top), (work.0 + 40, work.1 + 30));
+
+        // From the tray, the collapsed form comes back as the bar.
+        hud.hide_to_tray();
+        hud.toggle_or_raise_pill();
+        assert!(visible(pill_hwnd) && !visible(cc_hwnd));
 
         // Explorer delivers tray callbacks as *sent* messages that never reach GetMessageW;
         // the Control Center wndproc must re-queue them so the runtime pump can route them.
@@ -2686,7 +2899,7 @@ mod tests {
             );
         }
         let scale = dpi_scale_for_hwnd(cc_hwnd);
-        assert!(mmi.ptMinTrackSize.x >= (480.0 * scale).round() as i32);
+        assert!(mmi.ptMinTrackSize.x >= (760.0 * scale).round() as i32);
         assert!(mmi.ptMinTrackSize.y >= (400.0 * scale).round() as i32);
 
         // Verify WM_NCHITTEST returns HTCAPTION in titlebar drag region and HTCLIENT on Close button.
@@ -2694,16 +2907,18 @@ mod tests {
         unsafe {
             GetWindowRect(cc_hwnd, &mut cc_rc).expect("GetWindowRect");
         }
-        let drag_lparam = LPARAM(
-            (((cc_rc.top + 10) & 0xFFFF) << 16) as isize | ((cc_rc.left + 80) & 0xFFFF) as isize,
-        );
+        let header_y = cc_rc.top + (22.0 * scale).round() as i32;
+        let drag_lparam =
+            LPARAM(((header_y & 0xFFFF) << 16) as isize | ((cc_rc.right - 40) & 0xFFFF) as isize);
         let drag_hit = unsafe { SendMessageW(cc_hwnd, WM_NCHITTEST, None, Some(drag_lparam)) };
-        assert_eq!(drag_hit.0, HTCAPTION as isize);
-        let close_lparam = LPARAM(
-            (((cc_rc.top + 10) & 0xFFFF) << 16) as isize | ((cc_rc.right - 10) & 0xFFFF) as isize,
+        assert_eq!(drag_hit.0, HTCAPTION as isize, "empty header space drags");
+        let chip_x = cc_rc.left + (100.0 * scale).round() as i32;
+        let chip_lparam = LPARAM(((header_y & 0xFFFF) << 16) as isize | (chip_x & 0xFFFF) as isize);
+        let chip_hit = unsafe { SendMessageW(cc_hwnd, WM_NCHITTEST, None, Some(chip_lparam)) };
+        assert_eq!(
+            chip_hit.0, HTCLIENT as isize,
+            "header buttons are clickable"
         );
-        let close_hit = unsafe { SendMessageW(cc_hwnd, WM_NCHITTEST, None, Some(close_lparam)) };
-        assert_eq!(close_hit.0, HTCLIENT as isize);
 
         // Verify Alt-chord recording via WM_SYSKEYDOWN emits UiCommand::RebindHotkey.
         let _ = hud.drain_commands();
@@ -2737,6 +2952,8 @@ mod tests {
 
         // Pin/unpin toggles WS_EX_TOPMOST on Floating Pill, and hide_pill/toggle_or_raise_pill toggle visibility.
         let pill_hwnd = hwnds.iter().copied().find(|&h| h != cc_hwnd).unwrap();
+        // The window was expanded above; collapse it so the tray brings back the bar.
+        hud.collapse_to_pill();
         assert!(hud.is_pill_visible());
         hud.set_pill_pinned(false);
         let ex_unpinned = unsafe { GetWindowLongW(pill_hwnd, GWL_EXSTYLE) as u32 };

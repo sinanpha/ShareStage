@@ -2,8 +2,13 @@ use core_domain::{RectF, SlotFeed, SplitRatio, StageState};
 
 use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
 
-const TITLEBAR_HEIGHT: f32 = 32.0;
-const CAPTION_BTN_WIDTH: f32 = 46.0;
+/// Height of the Control Center header, which is the floating bar's control row.
+pub const TITLEBAR_HEIGHT: f32 = PILL_HEIGHT;
+/// Logical height of the floating bar.
+pub const PILL_HEIGHT: f32 = 44.0;
+/// Logical x and size of the app logo at the start of the floating bar.
+pub const PILL_LOGO_X: f32 = 12.0;
+pub const PILL_LOGO_SIZE: f32 = 20.0;
 const NAV_EXPANDED_WIDTH: f32 = 280.0;
 const NAV_COLLAPSED_WIDTH: f32 = 48.0;
 const NAV_COLLAPSE_BREAKPOINT: f32 = 860.0;
@@ -258,23 +263,12 @@ pub fn compute_control_center_layout(
 
     let mut out = Vec::with_capacity(32);
 
-    // 1. Custom 32 px Titlebar caption buttons (NOT in Tab order).
-    let min_x = (logical_w - CAPTION_BTN_WIDTH * 3.0).max(0.0);
-    let max_x = (logical_w - CAPTION_BTN_WIDTH * 2.0).max(min_x);
-    let close_x = (logical_w - CAPTION_BTN_WIDTH).max(max_x);
-    out.push(LayoutRect {
-        target: Target::Minimize,
-        rect: snap_rect(min_x, 0.0, max_x - min_x, TITLEBAR_HEIGHT, scale),
-        focusable: false,
-    });
-    out.push(LayoutRect {
-        target: Target::Maximize,
-        rect: snap_rect(max_x, 0.0, close_x - max_x, TITLEBAR_HEIGHT, scale),
-        focusable: false,
-    });
+    // 1. Header: the floating bar's control row, then a Close button (hides to the tray).
+    let (row_end, row) = pill_row(model, scale);
+    out.extend(row);
     out.push(LayoutRect {
         target: Target::Close,
-        rect: snap_rect(close_x, 0.0, logical_w - close_x, TITLEBAR_HEIGHT, scale),
+        rect: snap_rect(row_end, 6.0, 32.0, BUTTON_HEIGHT, scale),
         focusable: false,
     });
 
@@ -718,12 +712,24 @@ pub fn compute_control_center_layout(
 /// Computes `(width_px, height_px, rects)` for the compact Floating Control Pill at DPI `scale`.
 pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
     let scale = normalize_scale(scale);
-    let logical_h = 44.0;
+    let (row_end, rects) = pill_row(model, scale);
+    let logical_w = row_end + 2.0;
+    (
+        (logical_w * scale).round(),
+        (PILL_HEIGHT * scale).round(),
+        rects,
+    )
+}
+
+/// The floating bar's control row (shared by the bar and the Control Center header):
+/// returns the logical x where a next button would start, and the rects.
+fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
     let btn_y = 6.0;
     let btn_h = BUTTON_HEIGHT;
 
     let mut rects = Vec::with_capacity(9);
-    let mut x = 6.0;
+    // The app logo sits first (drawn, not a button: it drags the window).
+    let mut x = PILL_LOGO_X + PILL_LOGO_SIZE + 8.0;
 
     // Clickable source-selector chip (opens Quick Switcher on click, drags Pill on drag >= 4px, shows PiP on hover).
     rects.push(LayoutRect {
@@ -775,12 +781,7 @@ pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<Layout
         x += w + 4.0;
     }
 
-    let logical_w = x + 2.0;
-    (
-        (logical_w * scale).round(),
-        (logical_h * scale).round(),
-        rects,
-    )
+    (x, rects)
 }
 
 /// Computes `(width_px, height_px, rects)` for the Spotlight Quick Switcher at DPI `scale`.
@@ -1084,30 +1085,30 @@ mod tests {
     }
 
     #[test]
-    fn hit_test_resolves_adjacent_titlebar_edges_unambiguously() {
+    fn control_center_header_is_the_bar_row_plus_close() {
         let m = UiModel::new_for_test();
-        let rects = compute_control_center_layout(&m, 960.0 * 1.25, 640.0 * 1.25, 1.25);
-        let min_r = rects
+        let scale = 1.25;
+        let rects = compute_control_center_layout(&m, 960.0 * scale, 640.0 * scale, scale);
+        let (_, _, bar) = compute_pill_layout(&m, scale);
+        for r in &bar {
+            assert_eq!(rect_of(&rects, r.target), r.rect, "{:?}", r.target);
+        }
+        let collapse = rect_of(&rects, Target::PillCollapse);
+        let close = rect_of(&rects, Target::Close);
+        assert!(close.x > collapse.x + collapse.width - 0.5);
+        assert!(close.y + close.height <= TITLEBAR_HEIGHT * scale + 0.5);
+        assert!(!rects
             .iter()
-            .find(|r| r.target == Target::Minimize)
-            .unwrap()
-            .rect;
-        let max_r = rects
-            .iter()
-            .find(|r| r.target == Target::Maximize)
-            .unwrap()
-            .rect;
-        let close_r = rects
-            .iter()
-            .find(|r| r.target == Target::Close)
-            .unwrap()
-            .rect;
-
-        assert_eq!(hit_test(&rects, min_r.x, 4.0), Some(Target::Minimize));
-        assert_eq!(hit_test(&rects, max_r.x, 4.0), Some(Target::Maximize));
-        assert_eq!(hit_test(&rects, close_r.x, 4.0), Some(Target::Close));
-        assert_eq!(hit_test(&rects, -1.0, -1.0), None);
-        assert_eq!(hit_test(&rects, 960.0 * 1.25, 4.0), None);
+            .any(|r| matches!(r.target, Target::Minimize | Target::Maximize)));
+        assert_eq!(
+            hit_test(&rects, close.x + 1.0, close.y + 1.0),
+            Some(Target::Close)
+        );
+        assert_eq!(
+            hit_test(&rects, 900.0 * scale, 4.0),
+            None,
+            "empty header drags"
+        );
     }
 
     fn rect_of(rects: &[LayoutRect], target: Target) -> RectF {

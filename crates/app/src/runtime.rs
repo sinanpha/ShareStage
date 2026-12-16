@@ -655,7 +655,14 @@ impl ShareStageRuntime {
                 }
                 UiCommand::HidePill => {
                     self.persist_pill_position_if_changed();
-                    self.hud.hide_pill();
+                    self.hud.hide_to_tray();
+                }
+                UiCommand::ToggleExpanded => {
+                    if self.hud.is_expanded() {
+                        self.reconcile_real_state(true);
+                    } else {
+                        self.persist_pill_position_if_changed();
+                    }
                 }
                 UiCommand::TuckTeams => {
                     if let Some(gpu) = &self.gpu {
@@ -2070,8 +2077,12 @@ impl ShareStageRuntime {
             let model_curtain_changed =
                 model.config.stage.curtain_message != next_cfg.stage.curtain_message;
             model.config = next_cfg;
-            if model_curtain_changed && !model.curtain_msg_input.focused {
-                let msg = model.config.stage.curtain_message.clone();
+            if language_changed {
+                strings::set_language(strings::resolve_language(&model.config.general.language));
+            }
+            // The default message is shown in the UI language, so it changes with it too.
+            if (model_curtain_changed || language_changed) && !model.curtain_msg_input.focused {
+                let msg = strings::curtain_message(&model.config.stage.curtain_message).to_string();
                 model.curtain_msg_input.cursor = msg.len();
                 model.curtain_msg_input.value = msg;
                 model.curtain_msg_input.selection = None;
@@ -2476,7 +2487,7 @@ impl ShareStageRuntime {
         let is_curtain = matches!(state, StageState::Curtain { .. });
         let has_secondary_monitor = self.monitors.iter().any(|m| !m.is_primary);
         let hdmi_enabled = self.hud.model().hdmi_enabled;
-        let pill_visible = self.hud.is_pill_visible();
+        let pill_visible = self.hud.is_shown();
         let pill_pinned = self.config.general.pill_pinned;
 
         vec![

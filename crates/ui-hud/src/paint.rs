@@ -12,7 +12,7 @@ use crate::gfx::{
 };
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
-    LayoutRect,
+    LayoutRect, PILL_HEIGHT, PILL_LOGO_SIZE, PILL_LOGO_X, TITLEBAR_HEIGHT,
 };
 use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
 use crate::strings;
@@ -23,8 +23,6 @@ use crate::text::{
 use crate::text_input::TextInputState;
 use crate::theme::{Palette, Rgba, Theme};
 
-const TITLEBAR_HEIGHT: f32 = 32.0;
-const CAPTION_BTN_WIDTH: f32 = 46.0;
 const NAV_ITEM_HEIGHT: f32 = 40.0;
 const NAV_MARGIN: f32 = 4.0;
 const CONTENT_MARGIN: f32 = 24.0;
@@ -56,8 +54,6 @@ const STATUS_LIVE: Rgba = [76, 194, 120, 255];
 const STATUS_FROZEN: Rgba = [252, 185, 0, 255];
 
 const GLYPH_MINIMIZE: char = '\u{E921}';
-const GLYPH_MAXIMIZE: char = '\u{E922}';
-const GLYPH_RESTORE: char = '\u{E923}';
 const GLYPH_CLOSE: char = '\u{E8BB}';
 const GLYPH_HAMBURGER: char = '\u{E700}';
 const GLYPH_PRESENT: char = '\u{E7F4}';
@@ -918,7 +914,7 @@ fn paint_control_center_inner(
     if !has_mica {
         fill_rect(pm, title_strip, cx.pal.fallback_bg);
     }
-    paint_titlebar(pm, &cx, model, rects, logical_w);
+    paint_titlebar(pm, &cx, model, rects);
     paint_navigation_view(pm, &cx, model, rects, nav_w);
 }
 
@@ -927,78 +923,9 @@ fn paint_titlebar(
     cx: &PaintCtx<'_>,
     model: &UiModel,
     rects: &[LayoutRect],
-    logical_w: f32,
 ) {
-    let th = cx.px(TITLEBAR_HEIGHT);
-    let mid_y = th * 0.5;
-    let icon_sz = cx.px(16.0);
-    draw_app_icon(pm, cx.px(16.0), ((th - icon_sz) * 0.5).round(), icon_sz);
-    text_mid(
-        pm,
-        FontFace::Regular,
-        cx.fs(FS_CAPTION),
-        cx.px(44.0),
-        mid_y,
-        strings::APP_NAME.get(),
-        cx.pal.text,
-    );
-
-    let min_x = (logical_w - CAPTION_BTN_WIDTH * 3.0).max(0.0);
-    let max_x = (logical_w - CAPTION_BTN_WIDTH * 2.0).max(min_x);
-    let close_x = (logical_w - CAPTION_BTN_WIDTH).max(max_x);
-    let fallback_buttons = [
-        (
-            Target::Minimize,
-            cx.snap(min_x, 0.0, max_x - min_x, TITLEBAR_HEIGHT),
-        ),
-        (
-            Target::Maximize,
-            cx.snap(max_x, 0.0, close_x - max_x, TITLEBAR_HEIGHT),
-        ),
-        (
-            Target::Close,
-            cx.snap(close_x, 0.0, logical_w - close_x, TITLEBAR_HEIGHT),
-        ),
-    ];
-
-    for (target, fallback_rect) in fallback_buttons {
-        let r = find_rect(rects, target).unwrap_or(fallback_rect);
-        let hovered = cx.is_hovered(target);
-        let pressed = cx.is_pressed(target);
-        let is_close = target == Target::Close;
-        let bg = match (is_close, hovered, pressed) {
-            (_, false, _) => None,
-            (true, true, false) => Some(CLOSE_RED),
-            (true, true, true) => Some(CLOSE_RED_PRESSED),
-            (false, true, false) => Some(cx.pal.hover),
-            (false, true, true) => Some(cx.pal.pressed),
-        };
-        if let Some(col) = bg {
-            fill_rect(pm, r, col);
-        }
-        let glyph_col = if is_close && hovered {
-            WHITE
-        } else if pressed {
-            cx.pal.text2
-        } else {
-            cx.pal.text
-        };
-        let glyph = match target {
-            Target::Minimize => GLYPH_MINIMIZE,
-            Target::Maximize if model.maximized => GLYPH_RESTORE,
-            Target::Maximize => GLYPH_MAXIMIZE,
-            Target::Close => GLYPH_CLOSE,
-            _ => continue,
-        };
-        draw_glyph_centered(
-            pm,
-            cx.fs(10.0),
-            glyph,
-            r.x + r.width * 0.5,
-            r.y + r.height * 0.5,
-            glyph_col,
-        );
-    }
+    paint_pill_controls(pm, cx, model, rects);
+    draw_pill_icon_button(pm, cx, rects, Target::Close, GLYPH_CLOSE);
 }
 
 fn paint_navigation_view(
@@ -2224,6 +2151,26 @@ pub fn paint_floating_pill(
     let cx = PaintCtx::new(theme, model, scale);
     fill_popup_backdrop(pm, &cx, has_acrylic);
 
+    paint_pill_controls(pm, &cx, model, rects);
+
+    draw_focus_ring(pm, &cx, rects);
+}
+
+/// Paints the floating bar's control row (also the Control Center header).
+fn paint_pill_controls(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    model: &UiModel,
+    rects: &[LayoutRect],
+) {
+    let logo_sz = cx.px(PILL_LOGO_SIZE);
+    draw_app_icon(
+        pm,
+        cx.px(PILL_LOGO_X),
+        ((cx.px(PILL_HEIGHT) - logo_sz) * 0.5).round(),
+        logo_sz,
+    );
+
     if let Some(dot_r) = find_rect(rects, Target::PillStatusDot) {
         let rad = RADIUS_CONTROL * cx.scale;
         fill_rounded_rect(pm, dot_r, rad, cx.pal.control);
@@ -2303,7 +2250,7 @@ pub fn paint_floating_pill(
             StageState::Live(_) => (ButtonKind::Secondary, strings::PILL_BTN_FREEZE.get()),
             _ => (ButtonKind::Disabled, strings::PILL_BTN_FREEZE.get()),
         };
-        draw_button(pm, &cx, r, lbl, kind, Target::PillFreeze);
+        draw_button(pm, cx, r, lbl, kind, Target::PillFreeze);
     }
     if let Some(r) = find_rect(rects, Target::PillCurtain) {
         let kind = if matches!(model.stage_state, StageState::Curtain { .. }) {
@@ -2313,7 +2260,7 @@ pub fn paint_floating_pill(
         };
         draw_button(
             pm,
-            &cx,
+            cx,
             r,
             strings::PILL_BTN_CURTAIN.get(),
             kind,
@@ -2323,7 +2270,7 @@ pub fn paint_floating_pill(
     if let Some(r) = find_rect(rects, Target::PillResumeShield) {
         draw_button(
             pm,
-            &cx,
+            cx,
             r,
             strings::PILL_BTN_RESUME.get(),
             ButtonKind::Primary,
@@ -2333,7 +2280,7 @@ pub fn paint_floating_pill(
     if let Some(r) = find_rect(rects, Target::PillRestoreMinimized) {
         draw_button(
             pm,
-            &cx,
+            cx,
             r,
             strings::ACTION_RESTORE_WINDOW.get(),
             ButtonKind::Secondary,
@@ -2355,7 +2302,7 @@ pub fn paint_floating_pill(
         );
         draw_button(
             pm,
-            &cx,
+            cx,
             hdmi_r,
             strings::PILL_BTN_HDMI.get(),
             if model.hdmi_enabled {
@@ -2369,7 +2316,7 @@ pub fn paint_floating_pill(
     if let Some(teams_r) = find_rect(rects, Target::PillTeams) {
         draw_button(
             pm,
-            &cx,
+            cx,
             teams_r,
             strings::PILL_BTN_TEAMS.get(),
             if model.teams_enabled {
@@ -2383,16 +2330,14 @@ pub fn paint_floating_pill(
     if let Some(pin_r) = find_rect(rects, Target::PillPin) {
         draw_pin_toggle(
             pm,
-            &cx,
+            cx,
             pin_r,
             model.config.general.pill_pinned,
             Target::PillPin,
         );
     }
-    draw_pill_icon_button(pm, &cx, rects, Target::PillSettings, GLYPH_SETTINGS);
-    draw_pill_icon_button(pm, &cx, rects, Target::PillCollapse, GLYPH_MINIMIZE);
-
-    draw_focus_ring(pm, &cx, rects);
+    draw_pill_icon_button(pm, cx, rects, Target::PillSettings, GLYPH_SETTINGS);
+    draw_pill_icon_button(pm, cx, rects, Target::PillCollapse, GLYPH_MINIMIZE);
 }
 
 /// Paints a square icon-only button on the Floating Control Pill.
@@ -2407,24 +2352,31 @@ fn draw_pill_icon_button(
         return;
     };
     let rad = RADIUS_CONTROL * cx.scale;
+    let is_close = target == Target::Close;
     fill_rounded_rect(pm, r, rad, cx.pal.control);
-    if cx.is_pressed(target) {
-        fill_rounded_rect(pm, r, rad, cx.pal.pressed);
-    } else if cx.is_hovered(target) {
-        fill_rounded_rect(pm, r, rad, cx.pal.hover);
+    match (cx.is_pressed(target), cx.is_hovered(target)) {
+        (true, _) if is_close => fill_rounded_rect(pm, r, rad, CLOSE_RED_PRESSED),
+        (false, true) if is_close => fill_rounded_rect(pm, r, rad, CLOSE_RED),
+        (true, _) => fill_rounded_rect(pm, r, rad, cx.pal.pressed),
+        (false, true) => fill_rounded_rect(pm, r, rad, cx.pal.hover),
+        _ => {}
     }
     stroke_rounded_rect_inset(pm, r, rad, cx.pal.control_stroke);
+    let glyph_col = if is_close && (cx.is_hovered(target) || cx.is_pressed(target)) {
+        WHITE
+    } else if cx.is_pressed(target) {
+        cx.pal.text2
+    } else {
+        cx.pal.text
+    };
+    let glyph_size = if is_close { 11.0 } else { 14.0 };
     draw_glyph_centered(
         pm,
-        cx.fs(14.0),
+        cx.fs(glyph_size),
         glyph,
         r.x + r.width * 0.5,
         r.y + r.height * 0.5,
-        if cx.is_pressed(target) {
-            cx.pal.text2
-        } else {
-            cx.pal.text
-        },
+        glyph_col,
     );
 }
 
@@ -3074,8 +3026,8 @@ mod tests {
                 (bg_px.red(), bg_px.green(), bg_px.blue(), bg_px.alpha()),
                 (196, 43, 28, 255)
             );
-            let cx_px = (960 - 23) as u32;
-            let cy_px = 16u32;
+            let cx_px = (close_rect.x + close_rect.width * 0.5) as u32;
+            let cy_px = (close_rect.y + close_rect.height * 0.5) as u32;
             assert!(((cx_px - 6)..=(cx_px + 6)).any(|gx| {
                 ((cy_px - 6)..=(cy_px + 6)).any(|gy| {
                     let p = close_pm.pixel(gx, gy).unwrap();

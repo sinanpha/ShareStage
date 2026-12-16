@@ -315,6 +315,20 @@ pub fn curtain_message(message: &str) -> &str {
     }
 }
 
+/// The curtain message to store for what the user typed: a default message in either
+/// language is stored as the (Vietnamese) default, so it keeps following the UI language.
+pub fn curtain_message_to_store(typed: &str) -> String {
+    let typed = typed.trim();
+    if typed.is_empty()
+        || typed == DISPLAY_CURTAIN_DEFAULT_MSG.vi
+        || typed == DISPLAY_CURTAIN_DEFAULT_MSG.en
+    {
+        DISPLAY_CURTAIN_DEFAULT_MSG.vi.to_string()
+    } else {
+        typed.to_string()
+    }
+}
+
 /// Formats the application version string.
 pub fn version(v: &str) -> String {
     VERSION_TEMPLATE.replace("{v}", v)
@@ -405,6 +419,22 @@ mod tests {
         assert_eq!(PILL_BTN_TEAMS.in_lang(Lang::En), "Meet");
         assert_eq!(NAV_SETTINGS.in_lang(Lang::Vi), "Cài đặt");
         assert_eq!(NAV_SETTINGS.in_lang(Lang::En), "Settings");
+    }
+
+    #[test]
+    fn a_default_curtain_message_in_either_language_is_stored_as_the_default() {
+        for typed in [
+            "",
+            "  ",
+            DISPLAY_CURTAIN_DEFAULT_MSG.vi,
+            DISPLAY_CURTAIN_DEFAULT_MSG.en,
+        ] {
+            assert_eq!(
+                curtain_message_to_store(typed),
+                DISPLAY_CURTAIN_DEFAULT_MSG.vi
+            );
+        }
+        assert_eq!(curtain_message_to_store(" Tạm nghỉ "), "Tạm nghỉ");
     }
 
     #[test]

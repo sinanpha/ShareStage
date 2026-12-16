@@ -606,11 +606,16 @@ impl ShareStageRuntime {
     fn execute_ui_commands(&mut self, cmds: Vec<UiCommand>) {
         for cmd in cmds {
             match cmd {
+                // "✕": to the tray, the app keeps running.
                 UiCommand::CloseWindow => {
-                    self.hud.hide_control_center();
+                    self.persist_pill_position_if_changed();
+                    self.hud.hide_to_tray();
+                }
+                // "—": to the taskbar (the window layer minimizes it).
+                UiCommand::MinimizeWindow => {
                     self.persist_pill_position_if_changed();
                 }
-                UiCommand::MinimizeWindow | UiCommand::MaximizeOrRestore => {}
+                UiCommand::MaximizeOrRestore => {}
                 UiCommand::OpenSwitcher => {
                     self.hud.open_switcher();
                     self.request_window_list_refresh();
@@ -653,9 +658,12 @@ impl ShareStageRuntime {
                 UiCommand::ToggleTeams => {
                     self.toggle_teams();
                 }
-                UiCommand::HidePill => {
-                    self.persist_pill_position_if_changed();
-                    self.hud.hide_pill();
+                UiCommand::ToggleExpanded => {
+                    if self.hud.is_expanded() {
+                        self.reconcile_real_state(true);
+                    } else {
+                        self.persist_pill_position_if_changed();
+                    }
                 }
                 UiCommand::TuckTeams => {
                     if let Some(gpu) = &self.gpu {
@@ -2070,8 +2078,12 @@ impl ShareStageRuntime {
             let model_curtain_changed =
                 model.config.stage.curtain_message != next_cfg.stage.curtain_message;
             model.config = next_cfg;
-            if model_curtain_changed && !model.curtain_msg_input.focused {
-                let msg = model.config.stage.curtain_message.clone();
+            if language_changed {
+                strings::set_language(strings::resolve_language(&model.config.general.language));
+            }
+            // The default message is shown in the UI language, so it changes with it too.
+            if (model_curtain_changed || language_changed) && !model.curtain_msg_input.focused {
+                let msg = strings::curtain_message(&model.config.stage.curtain_message).to_string();
                 model.curtain_msg_input.cursor = msg.len();
                 model.curtain_msg_input.value = msg;
                 model.curtain_msg_input.selection = None;
@@ -2476,30 +2488,8 @@ impl ShareStageRuntime {
         let is_curtain = matches!(state, StageState::Curtain { .. });
         let has_secondary_monitor = self.monitors.iter().any(|m| !m.is_primary);
         let hdmi_enabled = self.hud.model().hdmi_enabled;
-        let pill_visible = self.hud.is_pill_visible();
-        let pill_pinned = self.config.general.pill_pinned;
 
         vec![
-            MenuItem {
-                id: MenuAction::TogglePill,
-                icon: '\u{E8A1}',
-                label: if pill_visible {
-                    strings::MENU_HIDE_PILL.get()
-                } else {
-                    strings::MENU_SHOW_PILL.get()
-                },
-                enabled: true,
-            },
-            MenuItem {
-                id: MenuAction::TogglePinPill,
-                icon: if pill_pinned { '\u{E77A}' } else { '\u{E718}' },
-                label: if pill_pinned {
-                    strings::MENU_UNPIN_PILL.get()
-                } else {
-                    strings::MENU_PIN_PILL.get()
-                },
-                enabled: true,
-            },
             MenuItem {
                 id: MenuAction::OpenSwitcher,
                 icon: '\u{E721}',

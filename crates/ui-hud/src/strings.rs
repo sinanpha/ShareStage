@@ -183,7 +183,7 @@ define_strings! {
     HOTKEYS_CHANGE_BUTTON = "Đổi phím" | "Change";
     HOTKEYS_RECORDING_PROMPT = "Nhấn tổ hợp phím mới, hoặc Esc để huỷ" | "Press a new key combination, or Esc to cancel";
     HOTKEYS_CONFLICT_PREFIX = "Trùng phím với ứng dụng khác" | "Already used by another app";
-    HK_QUICK_SWITCHER = "Mở hoặc đóng Quick Switcher" | "Open or close the Quick Switcher";
+    HK_QUICK_SWITCHER = "Mở bảng đổi cửa sổ" | "Open the window switcher";
     HK_TOGGLE_FREEZE = "Đóng băng hoặc tiếp tục khung hình" | "Freeze or resume the picture";
     HK_TOGGLE_CURTAIN = "Bật hoặc tắt màn che riêng tư" | "Turn the privacy curtain on or off";
     HK_TOGGLE_HDMI = "Bật hoặc tắt máy chiếu HDMI" | "Turn the HDMI projector on or off";
@@ -255,6 +255,7 @@ define_strings! {
     SWITCHER_TEMP_UNLOCK = "Mở khóa tạm" | "Unlock";
     SWITCHER_QUICK_HIDE = "Ẩn" | "Hide";
     SWITCHER_EMPTY = "Không tìm thấy cửa sổ phù hợp" | "No matching windows";
+    SWITCHER_SHORTCUT_TEMPLATE = "Phím mở: {chord}" | "Shortcut: {chord}";
     SWITCHER_FOOTER_HINT = "Enter: Chiếu ngay   |   Shift+Enter: Chia đôi   |   Esc: Đóng" | "Enter: Present   |   Shift+Enter: Split   |   Esc: Close";
 
     // ContentDialog: Temporary Privacy Unlock & Close Teams Stage Confirm
@@ -313,6 +314,25 @@ pub fn curtain_message(message: &str) -> &str {
     } else {
         message
     }
+}
+
+/// The curtain message to store for what the user typed: a default message in either
+/// language is stored as the (Vietnamese) default, so it keeps following the UI language.
+pub fn curtain_message_to_store(typed: &str) -> String {
+    let typed = typed.trim();
+    if typed.is_empty()
+        || typed == DISPLAY_CURTAIN_DEFAULT_MSG.vi
+        || typed == DISPLAY_CURTAIN_DEFAULT_MSG.en
+    {
+        DISPLAY_CURTAIN_DEFAULT_MSG.vi.to_string()
+    } else {
+        typed.to_string()
+    }
+}
+
+/// The switcher footer button showing (and changing) the shortcut that opens the switcher.
+pub fn switcher_shortcut(chord: &str) -> String {
+    SWITCHER_SHORTCUT_TEMPLATE.get().replace("{chord}", chord)
 }
 
 /// Formats the application version string.
@@ -405,6 +425,22 @@ mod tests {
         assert_eq!(PILL_BTN_TEAMS.in_lang(Lang::En), "Meet");
         assert_eq!(NAV_SETTINGS.in_lang(Lang::Vi), "Cài đặt");
         assert_eq!(NAV_SETTINGS.in_lang(Lang::En), "Settings");
+    }
+
+    #[test]
+    fn a_default_curtain_message_in_either_language_is_stored_as_the_default() {
+        for typed in [
+            "",
+            "  ",
+            DISPLAY_CURTAIN_DEFAULT_MSG.vi,
+            DISPLAY_CURTAIN_DEFAULT_MSG.en,
+        ] {
+            assert_eq!(
+                curtain_message_to_store(typed),
+                DISPLAY_CURTAIN_DEFAULT_MSG.vi
+            );
+        }
+        assert_eq!(curtain_message_to_store(" Tạm nghỉ "), "Tạm nghỉ");
     }
 
     #[test]

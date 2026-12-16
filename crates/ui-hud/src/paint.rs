@@ -12,7 +12,7 @@ use crate::gfx::{
 };
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
-    LayoutRect,
+    LayoutRect, NAV_LANG_X, NAV_TOP, PILL_GRIP_W, PILL_GRIP_X, PILL_HEIGHT, TITLEBAR_HEIGHT,
 };
 use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
 use crate::strings;
@@ -23,8 +23,6 @@ use crate::text::{
 use crate::text_input::TextInputState;
 use crate::theme::{Palette, Rgba, Theme};
 
-const TITLEBAR_HEIGHT: f32 = 32.0;
-const CAPTION_BTN_WIDTH: f32 = 46.0;
 const NAV_ITEM_HEIGHT: f32 = 40.0;
 const NAV_MARGIN: f32 = 4.0;
 const CONTENT_MARGIN: f32 = 24.0;
@@ -56,16 +54,11 @@ const STATUS_LIVE: Rgba = [76, 194, 120, 255];
 const STATUS_FROZEN: Rgba = [252, 185, 0, 255];
 
 const GLYPH_MINIMIZE: char = '\u{E921}';
-const GLYPH_MAXIMIZE: char = '\u{E922}';
-const GLYPH_RESTORE: char = '\u{E923}';
 const GLYPH_CLOSE: char = '\u{E8BB}';
-const GLYPH_HAMBURGER: char = '\u{E700}';
+const GLYPH_GLOBE: char = '\u{E774}';
 const GLYPH_PRESENT: char = '\u{E7F4}';
 const GLYPH_PRIVACY: char = '\u{EA18}';
-const GLYPH_HOTKEYS: char = '\u{E765}';
-const GLYPH_DISPLAY: char = '\u{E7F8}';
 const GLYPH_SETTINGS: char = '\u{E713}';
-const GLYPH_EXIT: char = '\u{E7E8}';
 const GLYPH_SEARCH: char = '\u{E721}';
 const GLYPH_LOCK: char = '\u{E72E}';
 const GLYPH_CHEVRON_DOWN: char = '\u{E70D}';
@@ -241,19 +234,6 @@ fn text_mid(
     color: Rgba,
 ) -> f32 {
     draw_text_baseline(pm, face, fs, text, x, (mid_y + fs * 0.35).round(), color)
-}
-
-fn draw_app_icon(pm: &mut PixmapMut<'_>, x: f32, y: f32, size: f32) {
-    if let Some(logo) = crate::logo::render_logo(size.round() as u32) {
-        pm.draw_pixmap(
-            x.round() as i32,
-            y.round() as i32,
-            logo.as_ref(),
-            &tiny_skia::PixmapPaint::default(),
-            Transform::identity(),
-            None,
-        );
-    }
 }
 
 fn draw_settings_card(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, rect: RectF, hovered: bool) {
@@ -918,7 +898,7 @@ fn paint_control_center_inner(
     if !has_mica {
         fill_rect(pm, title_strip, cx.pal.fallback_bg);
     }
-    paint_titlebar(pm, &cx, model, rects, logical_w);
+    paint_titlebar(pm, &cx, model, rects);
     paint_navigation_view(pm, &cx, model, rects, nav_w);
 }
 
@@ -927,78 +907,8 @@ fn paint_titlebar(
     cx: &PaintCtx<'_>,
     model: &UiModel,
     rects: &[LayoutRect],
-    logical_w: f32,
 ) {
-    let th = cx.px(TITLEBAR_HEIGHT);
-    let mid_y = th * 0.5;
-    let icon_sz = cx.px(16.0);
-    draw_app_icon(pm, cx.px(16.0), ((th - icon_sz) * 0.5).round(), icon_sz);
-    text_mid(
-        pm,
-        FontFace::Regular,
-        cx.fs(FS_CAPTION),
-        cx.px(44.0),
-        mid_y,
-        strings::APP_NAME.get(),
-        cx.pal.text,
-    );
-
-    let min_x = (logical_w - CAPTION_BTN_WIDTH * 3.0).max(0.0);
-    let max_x = (logical_w - CAPTION_BTN_WIDTH * 2.0).max(min_x);
-    let close_x = (logical_w - CAPTION_BTN_WIDTH).max(max_x);
-    let fallback_buttons = [
-        (
-            Target::Minimize,
-            cx.snap(min_x, 0.0, max_x - min_x, TITLEBAR_HEIGHT),
-        ),
-        (
-            Target::Maximize,
-            cx.snap(max_x, 0.0, close_x - max_x, TITLEBAR_HEIGHT),
-        ),
-        (
-            Target::Close,
-            cx.snap(close_x, 0.0, logical_w - close_x, TITLEBAR_HEIGHT),
-        ),
-    ];
-
-    for (target, fallback_rect) in fallback_buttons {
-        let r = find_rect(rects, target).unwrap_or(fallback_rect);
-        let hovered = cx.is_hovered(target);
-        let pressed = cx.is_pressed(target);
-        let is_close = target == Target::Close;
-        let bg = match (is_close, hovered, pressed) {
-            (_, false, _) => None,
-            (true, true, false) => Some(CLOSE_RED),
-            (true, true, true) => Some(CLOSE_RED_PRESSED),
-            (false, true, false) => Some(cx.pal.hover),
-            (false, true, true) => Some(cx.pal.pressed),
-        };
-        if let Some(col) = bg {
-            fill_rect(pm, r, col);
-        }
-        let glyph_col = if is_close && hovered {
-            WHITE
-        } else if pressed {
-            cx.pal.text2
-        } else {
-            cx.pal.text
-        };
-        let glyph = match target {
-            Target::Minimize => GLYPH_MINIMIZE,
-            Target::Maximize if model.maximized => GLYPH_RESTORE,
-            Target::Maximize => GLYPH_MAXIMIZE,
-            Target::Close => GLYPH_CLOSE,
-            _ => continue,
-        };
-        draw_glyph_centered(
-            pm,
-            cx.fs(10.0),
-            glyph,
-            r.x + r.width * 0.5,
-            r.y + r.height * 0.5,
-            glyph_col,
-        );
-    }
+    paint_pill_controls(pm, cx, model, rects);
 }
 
 fn paint_navigation_view(
@@ -1008,71 +918,20 @@ fn paint_navigation_view(
     rects: &[LayoutRect],
     nav_w: f32,
 ) {
-    let expanded = nav_w > 100.0;
-    let rad = RADIUS_CONTROL * cx.scale;
-    let icon_sz = cx.fs(16.0);
-    let body_fs = cx.fs(FS_BODY);
-    let icon_cx = cx.px(24.0);
-    let label_x = cx.px(48.0);
-
-    let toggle_rect = find_rect(rects, Target::NavToggle)
-        .unwrap_or_else(|| cx.snap(NAV_MARGIN, TITLEBAR_HEIGHT + NAV_MARGIN, 40.0, 36.0));
-    if cx.is_pressed(Target::NavToggle) {
-        fill_rounded_rect(pm, toggle_rect, rad, cx.pal.pressed);
-    } else if cx.is_hovered(Target::NavToggle) {
-        fill_rounded_rect(pm, toggle_rect, rad, cx.pal.hover);
-    }
-    draw_glyph_centered(
-        pm,
-        icon_sz,
-        GLYPH_HAMBURGER,
-        toggle_rect.x + toggle_rect.width * 0.5,
-        toggle_rect.y + toggle_rect.height * 0.5,
-        cx.pal.text,
-    );
-
     let nav_items = [
-        (
-            Target::NavItem(ControlCenterTab::Present),
-            GLYPH_PRESENT,
-            strings::NAV_PRESENT.get(),
-        ),
-        (
-            Target::NavItem(ControlCenterTab::Privacy),
-            GLYPH_PRIVACY,
-            strings::NAV_PRIVACY.get(),
-        ),
-        (
-            Target::NavItem(ControlCenterTab::Hotkeys),
-            GLYPH_HOTKEYS,
-            strings::NAV_HOTKEYS.get(),
-        ),
-        (
-            Target::NavItem(ControlCenterTab::Display),
-            GLYPH_DISPLAY,
-            strings::NAV_DISPLAY.get(),
-        ),
+        (ControlCenterTab::Present, strings::NAV_PRESENT.get()),
+        (ControlCenterTab::Privacy, strings::NAV_PRIVACY.get()),
+        (ControlCenterTab::Hotkeys, strings::NAV_HOTKEYS.get()),
+        (ControlCenterTab::Display, strings::NAV_DISPLAY.get()),
     ];
 
     let item_w = (nav_w - NAV_MARGIN * 2.0).max(16.0);
-    let mut nav_y = TITLEBAR_HEIGHT + NAV_MARGIN + 36.0 + 8.0;
-    for (target, glyph, label) in nav_items {
+    let mut nav_y = NAV_TOP;
+    for (tab, label) in nav_items {
+        let target = Target::NavItem(tab);
         let r = find_rect(rects, target)
             .unwrap_or_else(|| cx.snap(NAV_MARGIN, nav_y, item_w, NAV_ITEM_HEIGHT));
-        draw_nav_item(
-            pm,
-            cx,
-            r,
-            target,
-            glyph,
-            label,
-            target == Target::NavItem(model.tab),
-            expanded,
-            icon_sz,
-            body_fs,
-            icon_cx,
-            label_x,
-        );
+        draw_nav_item(pm, cx, r, target, label, model.tab == tab);
         nav_y += NAV_ITEM_HEIGHT + NAV_MARGIN;
     }
 
@@ -1093,48 +952,56 @@ fn paint_navigation_view(
             cx,
             settings_r,
             Target::NavItem(ControlCenterTab::Settings),
-            GLYPH_SETTINGS,
             strings::NAV_SETTINGS.get(),
             model.tab == ControlCenterTab::Settings,
-            expanded,
-            icon_sz,
-            body_fs,
-            icon_cx,
-            label_x,
         );
     }
+    // Quick language switch: globe, then VI | EN (the shown language is highlighted).
+    if let Some(vi_r) = find_rect(rects, Target::NavLanguageVi) {
+        draw_glyph_centered(
+            pm,
+            cx.fs(14.0),
+            GLYPH_GLOBE,
+            cx.px(NAV_MARGIN + (NAV_LANG_X - NAV_MARGIN) * 0.5),
+            vi_r.y + vi_r.height * 0.5,
+            cx.pal.text2,
+        );
+        let english = strings::language() == strings::Lang::En;
+        for (target, label, on) in [
+            (Target::NavLanguageVi, "VI", !english),
+            (Target::NavLanguageEn, "EN", english),
+        ] {
+            if let Some(r) = find_rect(rects, target) {
+                let kind = if on {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                };
+                draw_button(pm, cx, r, label, kind, target);
+            }
+        }
+    }
+
     if let Some(exit_r) = find_rect(rects, Target::NavExit) {
         draw_nav_item(
             pm,
             cx,
             exit_r,
             Target::NavExit,
-            GLYPH_EXIT,
             strings::NAV_EXIT.get(),
             false,
-            expanded,
-            icon_sz,
-            body_fs,
-            icon_cx,
-            label_x,
         );
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A text-only navigation item: hover/selected fill, accent marker when selected.
 fn draw_nav_item(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
     r: RectF,
     target: Target,
-    glyph: char,
     label: &str,
     selected: bool,
-    expanded: bool,
-    icon_sz: f32,
-    body_fs: f32,
-    icon_cx: f32,
-    label_x: f32,
 ) {
     let rad = RADIUS_CONTROL * cx.scale;
     let hovered = cx.is_hovered(target);
@@ -1162,20 +1029,19 @@ fn draw_nav_item(
     }
 
     let ink = if pressed { cx.pal.text2 } else { cx.pal.text };
-    draw_glyph_centered(pm, icon_sz, glyph, icon_cx, r.y + r.height * 0.5, ink);
-    if expanded {
-        let max_w = (r.x + r.width - cx.px(12.0) - label_x).max(16.0);
-        let fitted = fit_text(FontFace::Regular, body_fs, label, max_w);
-        text_mid(
-            pm,
-            FontFace::Regular,
-            body_fs,
-            label_x,
-            r.y + r.height * 0.5,
-            &fitted,
-            ink,
-        );
-    }
+    let body_fs = cx.fs(FS_BODY);
+    let label_x = r.x + cx.px(12.0);
+    let max_w = (r.x + r.width - cx.px(12.0) - label_x).max(16.0);
+    let fitted = fit_text(FontFace::Regular, body_fs, label, max_w);
+    text_mid(
+        pm,
+        FontFace::Regular,
+        body_fs,
+        label_x,
+        r.y + r.height * 0.5,
+        &fitted,
+        ink,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1814,39 +1680,12 @@ fn paint_tab_hotkeys(
         );
         let (title, chord) = hotkey_meta(model, action_id);
 
-        let chord_fs = cx.fs(FS_CAPTION);
-        let chord_text = if is_recording { "…" } else { chord };
-        let chord_w = (text_width(FontFace::SemiBold, chord_fs, chord_text) + cx.px(20.0))
-            .clamp(cx.px(56.0), cx.px(160.0));
-        let chord_h = cx.px(26.0);
-        let chord_r = RectF {
-            x: btn_r.x - cx.px(10.0) - chord_w,
-            y: card_r.y + ((card_r.height - chord_h) * 0.5).round(),
-            width: chord_w,
-            height: chord_h,
-        };
-        fill_rounded_rect(pm, chord_r, RADIUS_CONTROL * cx.scale, cx.pal.control);
-        stroke_rounded_rect_inset(
-            pm,
-            chord_r,
-            RADIUS_CONTROL * cx.scale,
-            cx.pal.control_stroke,
-        );
-        draw_text_centered(
-            pm,
-            FontFace::SemiBold,
-            chord_fs,
-            chord_text,
-            chord_r,
-            if is_recording { cx.accent } else { cx.pal.text },
-        );
-
-        let conflict_buf;
+        // The shortcut itself is the button (click to change it), which leaves the label room
+        // to show in full. A conflict shows as a short line; the system's reason is in the log.
         let desc_owned = if is_recording {
             Some((strings::HOTKEYS_RECORDING_PROMPT.get(), cx.accent))
-        } else if let Some(msg) = conflict {
-            conflict_buf = format!("{}: {msg}", strings::HOTKEYS_CONFLICT_PREFIX.get());
-            Some((conflict_buf.as_str(), cx.pal.critical))
+        } else if conflict.is_some() {
+            Some((strings::HOTKEYS_CONFLICT_PREFIX.get(), cx.pal.critical))
         } else {
             None
         };
@@ -1856,7 +1695,7 @@ fn paint_tab_hotkeys(
             cx,
             card_text_x,
             card_r.y + card_r.height * 0.5,
-            (chord_r.x - cx.px(12.0) - card_text_x).max(20.0),
+            (btn_r.x - cx.px(12.0) - card_text_x).max(20.0),
             title,
             desc_owned,
         );
@@ -1864,7 +1703,7 @@ fn paint_tab_hotkeys(
         let (btn_kind, btn_label) = if is_recording {
             (ButtonKind::Primary, strings::CANCEL.get())
         } else {
-            (ButtonKind::Secondary, strings::HOTKEYS_CHANGE_BUTTON.get())
+            (ButtonKind::Secondary, chord)
         };
         draw_button(pm, cx, btn_r, btn_label, btn_kind, Target::HotkeyRow(idx));
         y += card_h + SIBLING_GAP;
@@ -2224,6 +2063,34 @@ pub fn paint_floating_pill(
     let cx = PaintCtx::new(theme, model, scale);
     fill_popup_backdrop(pm, &cx, has_acrylic);
 
+    paint_pill_controls(pm, &cx, model, rects);
+
+    draw_focus_ring(pm, &cx, rects);
+}
+
+/// Paints the floating bar's control row (also the Control Center header).
+fn paint_pill_controls(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    model: &UiModel,
+    rects: &[LayoutRect],
+) {
+    // Drag grip: two columns of three dots.
+    let grip_cx = cx.px(PILL_GRIP_X + PILL_GRIP_W * 0.5);
+    let mid_y = cx.px(PILL_HEIGHT * 0.5);
+    let r_dot = (1.5 * cx.scale).max(1.0);
+    for col in [-1.0f32, 1.0] {
+        for row in [-1.0f32, 0.0, 1.0] {
+            fill_circle(
+                pm,
+                grip_cx + col * cx.px(3.0),
+                mid_y + row * cx.px(5.0),
+                r_dot,
+                cx.pal.text2,
+            );
+        }
+    }
+
     if let Some(dot_r) = find_rect(rects, Target::PillStatusDot) {
         let rad = RADIUS_CONTROL * cx.scale;
         fill_rounded_rect(pm, dot_r, rad, cx.pal.control);
@@ -2303,7 +2170,7 @@ pub fn paint_floating_pill(
             StageState::Live(_) => (ButtonKind::Secondary, strings::PILL_BTN_FREEZE.get()),
             _ => (ButtonKind::Disabled, strings::PILL_BTN_FREEZE.get()),
         };
-        draw_button(pm, &cx, r, lbl, kind, Target::PillFreeze);
+        draw_button(pm, cx, r, lbl, kind, Target::PillFreeze);
     }
     if let Some(r) = find_rect(rects, Target::PillCurtain) {
         let kind = if matches!(model.stage_state, StageState::Curtain { .. }) {
@@ -2313,7 +2180,7 @@ pub fn paint_floating_pill(
         };
         draw_button(
             pm,
-            &cx,
+            cx,
             r,
             strings::PILL_BTN_CURTAIN.get(),
             kind,
@@ -2323,7 +2190,7 @@ pub fn paint_floating_pill(
     if let Some(r) = find_rect(rects, Target::PillResumeShield) {
         draw_button(
             pm,
-            &cx,
+            cx,
             r,
             strings::PILL_BTN_RESUME.get(),
             ButtonKind::Primary,
@@ -2333,7 +2200,7 @@ pub fn paint_floating_pill(
     if let Some(r) = find_rect(rects, Target::PillRestoreMinimized) {
         draw_button(
             pm,
-            &cx,
+            cx,
             r,
             strings::ACTION_RESTORE_WINDOW.get(),
             ButtonKind::Secondary,
@@ -2347,7 +2214,9 @@ pub fn paint_floating_pill(
             pm,
             RectF {
                 x: (hdmi_r.x - cx.px(6.0)).round(),
-                y: ((pm.height() as f32 - div_h) * 0.5).round(),
+                // Centered on the button row, not the surface: in the expanded window the
+                // row is only the header.
+                y: (hdmi_r.y + (hdmi_r.height - div_h) * 0.5).round(),
                 width: 1.0,
                 height: div_h,
             },
@@ -2355,7 +2224,7 @@ pub fn paint_floating_pill(
         );
         draw_button(
             pm,
-            &cx,
+            cx,
             hdmi_r,
             strings::PILL_BTN_HDMI.get(),
             if model.hdmi_enabled {
@@ -2369,7 +2238,7 @@ pub fn paint_floating_pill(
     if let Some(teams_r) = find_rect(rects, Target::PillTeams) {
         draw_button(
             pm,
-            &cx,
+            cx,
             teams_r,
             strings::PILL_BTN_TEAMS.get(),
             if model.teams_enabled {
@@ -2383,16 +2252,15 @@ pub fn paint_floating_pill(
     if let Some(pin_r) = find_rect(rects, Target::PillPin) {
         draw_pin_toggle(
             pm,
-            &cx,
+            cx,
             pin_r,
             model.config.general.pill_pinned,
             Target::PillPin,
         );
     }
-    draw_pill_icon_button(pm, &cx, rects, Target::PillSettings, GLYPH_SETTINGS);
-    draw_pill_icon_button(pm, &cx, rects, Target::PillCollapse, GLYPH_MINIMIZE);
-
-    draw_focus_ring(pm, &cx, rects);
+    draw_pill_icon_button(pm, cx, rects, Target::PillSettings, GLYPH_SETTINGS);
+    draw_pill_icon_button(pm, cx, rects, Target::PillCollapse, GLYPH_MINIMIZE);
+    draw_pill_icon_button(pm, cx, rects, Target::Close, GLYPH_CLOSE);
 }
 
 /// Paints a square icon-only button on the Floating Control Pill.
@@ -2407,24 +2275,31 @@ fn draw_pill_icon_button(
         return;
     };
     let rad = RADIUS_CONTROL * cx.scale;
+    let is_close = target == Target::Close;
     fill_rounded_rect(pm, r, rad, cx.pal.control);
-    if cx.is_pressed(target) {
-        fill_rounded_rect(pm, r, rad, cx.pal.pressed);
-    } else if cx.is_hovered(target) {
-        fill_rounded_rect(pm, r, rad, cx.pal.hover);
+    match (cx.is_pressed(target), cx.is_hovered(target)) {
+        (true, _) if is_close => fill_rounded_rect(pm, r, rad, CLOSE_RED_PRESSED),
+        (false, true) if is_close => fill_rounded_rect(pm, r, rad, CLOSE_RED),
+        (true, _) => fill_rounded_rect(pm, r, rad, cx.pal.pressed),
+        (false, true) => fill_rounded_rect(pm, r, rad, cx.pal.hover),
+        _ => {}
     }
     stroke_rounded_rect_inset(pm, r, rad, cx.pal.control_stroke);
+    let glyph_col = if is_close && (cx.is_hovered(target) || cx.is_pressed(target)) {
+        WHITE
+    } else if cx.is_pressed(target) {
+        cx.pal.text2
+    } else {
+        cx.pal.text
+    };
+    let glyph_size = if is_close { 11.0 } else { 14.0 };
     draw_glyph_centered(
         pm,
-        cx.fs(14.0),
+        cx.fs(glyph_size),
         glyph,
         r.x + r.width * 0.5,
         r.y + r.height * 0.5,
-        if cx.is_pressed(target) {
-            cx.pal.text2
-        } else {
-            cx.pal.text
-        },
+        glyph_col,
     );
 }
 
@@ -2873,20 +2748,38 @@ fn paint_quick_switcher_inner(
         width: (pm_w - cx.px(pad * 2.0)).max(20.0),
         height: foot_h,
     };
+    // Key hints on the left, the shortcut button (click to change it) on the right.
+    let shortcut_r = find_rect(rects, Target::SwitcherChangeShortcut);
+    let hint_w = match shortcut_r {
+        Some(r) => (r.x - cx.px(12.0) - foot_r.x).max(20.0),
+        None => foot_r.width,
+    };
     let fitted_hint = fit_text(
         FontFace::Regular,
         cx.fs(FS_CAPTION),
         strings::SWITCHER_FOOTER_HINT.get(),
-        foot_r.width,
+        hint_w,
     );
-    draw_text_centered(
+    text_mid(
         pm,
         FontFace::Regular,
         cx.fs(FS_CAPTION),
+        foot_r.x,
+        foot_r.y + foot_r.height * 0.5,
         &fitted_hint,
-        foot_r,
         cx.pal.text2,
     );
+    if let Some(r) = shortcut_r {
+        let label = strings::switcher_shortcut(&model.config.hotkeys.quick_switcher);
+        draw_button(
+            pm,
+            &cx,
+            r,
+            &label,
+            ButtonKind::Secondary,
+            Target::SwitcherChangeShortcut,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2913,6 +2806,49 @@ mod tests {
             }
         }
         rgba
+    }
+
+    #[test]
+    fn bar_divider_stays_in_the_header_of_the_expanded_window() {
+        let m = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let (w, h) = (960u32, 640u32);
+        let rects = compute_control_center_layout(&m, w as f32, h as f32, 1.0);
+        let hdmi = rects
+            .iter()
+            .find(|r| r.target == Target::PillHdmi)
+            .unwrap()
+            .rect;
+        let mut pm = Pixmap::new(w, h).unwrap();
+        paint_control_center(&mut pm.as_mut(), &m, &rects, &theme, None, false, 1.0);
+
+        // A 1 px divider shows as a pixel that differs from both horizontal neighbours.
+        let x = (hdmi.x - 6.0).round() as u32;
+        let luma = |px: u32, py: u32| {
+            let p = pm.pixel(px, py).unwrap();
+            p.red() as i32 + p.green() as i32 + p.blue() as i32
+        };
+        let is_line = |y: u32| {
+            let c = luma(x, y);
+            (c - luma(x - 2, y)).abs() > 12 && (c - luma(x + 2, y)).abs() > 12
+        };
+        // The divider is an unbroken run of such pixels (text glyphs only make short ones).
+        let longest_run = |ys: std::ops::Range<u32>| {
+            let (mut best, mut cur) = (0, 0);
+            for y in ys {
+                cur = if is_line(y) { cur + 1 } else { 0 };
+                best = best.max(cur);
+            }
+            best
+        };
+        assert!(
+            longest_run(0..TITLEBAR_HEIGHT as u32) >= 12,
+            "divider drawn in the header"
+        );
+        assert!(
+            longest_run(TITLEBAR_HEIGHT as u32..h) < 12,
+            "no divider below the header"
+        );
     }
 
     #[test]
@@ -3074,8 +3010,8 @@ mod tests {
                 (bg_px.red(), bg_px.green(), bg_px.blue(), bg_px.alpha()),
                 (196, 43, 28, 255)
             );
-            let cx_px = (960 - 23) as u32;
-            let cy_px = 16u32;
+            let cx_px = (close_rect.x + close_rect.width * 0.5) as u32;
+            let cy_px = (close_rect.y + close_rect.height * 0.5) as u32;
             assert!(((cx_px - 6)..=(cx_px + 6)).any(|gx| {
                 ((cy_px - 6)..=(cy_px + 6)).any(|gy| {
                     let p = close_pm.pixel(gx, gy).unwrap();

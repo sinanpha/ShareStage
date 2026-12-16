@@ -2,11 +2,15 @@ use core_domain::{RectF, SlotFeed, SplitRatio, StageState};
 
 use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
 
-const TITLEBAR_HEIGHT: f32 = 32.0;
-const CAPTION_BTN_WIDTH: f32 = 46.0;
-const NAV_EXPANDED_WIDTH: f32 = 280.0;
-const NAV_COLLAPSED_WIDTH: f32 = 48.0;
-const NAV_COLLAPSE_BREAKPOINT: f32 = 860.0;
+/// Height of the Control Center header, which is the floating bar's control row.
+pub const TITLEBAR_HEIGHT: f32 = PILL_HEIGHT;
+/// Logical height of the floating bar.
+pub const PILL_HEIGHT: f32 = 44.0;
+/// The drag grip at the start of the floating bar (logical x and width).
+pub const PILL_GRIP_X: f32 = 4.0;
+pub const PILL_GRIP_W: f32 = 16.0;
+/// Width of the text-only navigation column.
+const NAV_WIDTH: f32 = 150.0;
 const NAV_ITEM_HEIGHT: f32 = 40.0;
 const NAV_MARGIN: f32 = 4.0;
 const CONTENT_MARGIN: f32 = 24.0;
@@ -54,13 +58,20 @@ fn snap_rect(lx: f32, ly: f32, lw: f32, lh: f32, scale: f32) -> RectF {
 }
 
 /// Returns the logical width of the `NavigationView` pane (`280` expanded or `48` collapsed).
-pub fn nav_logical_width(model: &UiModel, logical_w: f32) -> f32 {
-    if logical_w < NAV_COLLAPSE_BREAKPOINT || model.nav_manual_collapsed {
-        NAV_COLLAPSED_WIDTH
-    } else {
-        NAV_EXPANDED_WIDTH
-    }
+pub fn nav_logical_width(_model: &UiModel, _logical_w: f32) -> f32 {
+    NAV_WIDTH
 }
+
+/// Width of the switcher footer's shortcut button.
+pub const SWITCHER_SHORTCUT_W: f32 = 190.0;
+
+/// The quick language buttons (VI | EN) in the navigation footer, after a globe glyph.
+pub const NAV_LANG_X: f32 = 36.0;
+pub const NAV_LANG_BTN_W: f32 = 50.0;
+pub const NAV_LANG_BTN_H: f32 = 28.0;
+
+/// Logical y of the first navigation item (level with the page title).
+pub const NAV_TOP: f32 = TITLEBAR_HEIGHT + 16.0;
 
 struct ContentCtx<'a> {
     out: &'a mut Vec<LayoutRect>,
@@ -258,36 +269,13 @@ pub fn compute_control_center_layout(
 
     let mut out = Vec::with_capacity(32);
 
-    // 1. Custom 32 px Titlebar caption buttons (NOT in Tab order).
-    let min_x = (logical_w - CAPTION_BTN_WIDTH * 3.0).max(0.0);
-    let max_x = (logical_w - CAPTION_BTN_WIDTH * 2.0).max(min_x);
-    let close_x = (logical_w - CAPTION_BTN_WIDTH).max(max_x);
-    out.push(LayoutRect {
-        target: Target::Minimize,
-        rect: snap_rect(min_x, 0.0, max_x - min_x, TITLEBAR_HEIGHT, scale),
-        focusable: false,
-    });
-    out.push(LayoutRect {
-        target: Target::Maximize,
-        rect: snap_rect(max_x, 0.0, close_x - max_x, TITLEBAR_HEIGHT, scale),
-        focusable: false,
-    });
-    out.push(LayoutRect {
-        target: Target::Close,
-        rect: snap_rect(close_x, 0.0, logical_w - close_x, TITLEBAR_HEIGHT, scale),
-        focusable: false,
-    });
+    // 1. Header: exactly the floating bar's control row.
+    out.extend(pill_row(model, scale).1);
 
-    // 2. NavigationView (280 px expanded, 48 px collapsed when logical width < 860 or toggled).
+    // 2. Text-only navigation column.
     let nav_w = nav_logical_width(model, logical_w);
     let item_w = (nav_w - NAV_MARGIN * 2.0).max(16.0);
-    out.push(LayoutRect {
-        target: Target::NavToggle,
-        rect: snap_rect(NAV_MARGIN, TITLEBAR_HEIGHT + NAV_MARGIN, 40.0, 36.0, scale),
-        focusable: true,
-    });
-
-    let mut nav_y = TITLEBAR_HEIGHT + NAV_MARGIN + 36.0 + 8.0;
+    let mut nav_y = NAV_TOP;
     for tab in [
         ControlCenterTab::Present,
         ControlCenterTab::Privacy,
@@ -307,6 +295,26 @@ pub fn compute_control_center_layout(
         .max(min_footer_top + NAV_ITEM_HEIGHT + NAV_MARGIN);
     let settings_y = exit_y - NAV_ITEM_HEIGHT - NAV_MARGIN;
     if exit_y + NAV_ITEM_HEIGHT <= logical_h + 0.01 {
+        // Quick language switch (VI | EN) just above the Settings divider, when it fits.
+        let lang_y = settings_y - 14.0 - NAV_LANG_BTN_H;
+        if lang_y >= nav_y + 8.0 {
+            for (i, target) in [Target::NavLanguageVi, Target::NavLanguageEn]
+                .into_iter()
+                .enumerate()
+            {
+                out.push(LayoutRect {
+                    target,
+                    rect: snap_rect(
+                        NAV_LANG_X + i as f32 * (NAV_LANG_BTN_W + 4.0),
+                        lang_y,
+                        NAV_LANG_BTN_W,
+                        NAV_LANG_BTN_H,
+                        scale,
+                    ),
+                    focusable: true,
+                });
+            }
+        }
         out.push(LayoutRect {
             target: Target::NavItem(ControlCenterTab::Settings),
             rect: snap_rect(NAV_MARGIN, settings_y, item_w, NAV_ITEM_HEIGHT, scale),
@@ -718,12 +726,30 @@ pub fn compute_control_center_layout(
 /// Computes `(width_px, height_px, rects)` for the compact Floating Control Pill at DPI `scale`.
 pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
     let scale = normalize_scale(scale);
-    let logical_h = 44.0;
+    let (row_end, rects) = pill_row(model, scale);
+    let logical_w = row_end + 2.0;
+    (
+        (logical_w * scale).round(),
+        (PILL_HEIGHT * scale).round(),
+        rects,
+    )
+}
+
+/// Logical width of the expanded window: always exactly the floating bar's width, so the
+/// settings open straight down below the bar.
+pub fn control_center_logical_width(model: &UiModel) -> f32 {
+    pill_row(model, 1.0).0 + 2.0
+}
+
+/// The floating bar's control row (shared by the bar and the Control Center header):
+/// returns the logical x where a next button would start, and the rects.
+fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
     let btn_y = 6.0;
     let btn_h = BUTTON_HEIGHT;
 
     let mut rects = Vec::with_capacity(9);
-    let mut x = 6.0;
+    // The drag grip comes first: no button there, so pressing it moves the window.
+    let mut x = PILL_GRIP_X + PILL_GRIP_W + 2.0;
 
     // Clickable source-selector chip (opens Quick Switcher on click, drags Pill on drag >= 4px, shows PiP on hover).
     rects.push(LayoutRect {
@@ -766,21 +792,17 @@ pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<Layout
         (Target::PillPin, 32.0),
         (Target::PillSettings, 32.0),
         (Target::PillCollapse, 32.0),
+        (Target::Close, 32.0),
     ] {
         rects.push(LayoutRect {
             target,
             rect: snap_rect(x, btn_y, w, btn_h, scale),
-            focusable: true,
+            focusable: target != Target::Close,
         });
         x += w + 4.0;
     }
 
-    let logical_w = x + 2.0;
-    (
-        (logical_w * scale).round(),
-        (logical_h * scale).round(),
-        rects,
-    )
+    (x, rects)
 }
 
 /// Computes `(width_px, height_px, rects)` for the Spotlight Quick Switcher at DPI `scale`.
@@ -880,6 +902,19 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         280.0
     };
     let logical_h = y.max(min_h);
+
+    // Footer: the shortcut that opens the switcher, as a button that goes to change it.
+    rects.push(LayoutRect {
+        target: Target::SwitcherChangeShortcut,
+        rect: snap_rect(
+            logical_w - pad - SWITCHER_SHORTCUT_W,
+            logical_h - 36.0 + 4.0,
+            SWITCHER_SHORTCUT_W,
+            28.0,
+            scale,
+        ),
+        focusable: true,
+    });
 
     if !matches!(model.dialog, DialogState::None) {
         let dlg_rects = layout_dialog_buttons(logical_w, logical_h, scale);
@@ -982,20 +1017,16 @@ mod tests {
                 let rects = compute_control_center_layout(&mt, w, h, scale);
                 assert_no_overlaps(&rects, w, h, &format!("tab={tab:?} scale={scale}"));
 
-                let nav_toggle = rects
-                    .iter()
-                    .find(|r| r.target == Target::NavToggle)
-                    .unwrap();
-                assert!((nav_toggle.rect.width - 40.0 * scale).abs() <= 1.0);
+                assert!(!rects.iter().any(|r| r.target == Target::NavToggle));
                 let nav_present = rects
                     .iter()
                     .find(|r| r.target == Target::NavItem(ControlCenterTab::Present))
                     .unwrap();
-                assert!((nav_present.rect.width - 272.0 * scale).abs() <= 1.0);
+                assert!((nav_present.rect.width - 142.0 * scale).abs() <= 1.0);
             }
 
-            // Narrow window (< 860 logical) auto-collapses NavigationView to 48 * scale (items 40 * scale).
-            let narrow_w = 800.0 * scale;
+            // The real window is exactly as wide as the bar.
+            let narrow_w = control_center_logical_width(&m) * scale;
             let narrow_h = 640.0 * scale;
             let narrow_rects = compute_control_center_layout(&m, narrow_w, narrow_h, scale);
             assert_no_overlaps(
@@ -1004,11 +1035,11 @@ mod tests {
                 narrow_h,
                 &format!("narrow scale={scale}"),
             );
-            let collapsed_nav = narrow_rects
+            let narrow_nav = narrow_rects
                 .iter()
                 .find(|r| r.target == Target::NavItem(ControlCenterTab::Present))
                 .unwrap();
-            assert!((collapsed_nav.rect.width - 40.0 * scale).abs() <= 1.0);
+            assert!((narrow_nav.rect.width - 142.0 * scale).abs() <= 1.0);
 
             // Privacy manage subview (with scrolling) & Dialog overlay.
             let mut m_manage = m.clone();
@@ -1084,30 +1115,46 @@ mod tests {
     }
 
     #[test]
-    fn hit_test_resolves_adjacent_titlebar_edges_unambiguously() {
+    fn expanded_window_header_is_exactly_the_bar() {
         let m = UiModel::new_for_test();
-        let rects = compute_control_center_layout(&m, 960.0 * 1.25, 640.0 * 1.25, 1.25);
-        let min_r = rects
+        let scale = 1.25;
+        let (bar_w, _, bar) = compute_pill_layout(&m, scale);
+        assert!((control_center_logical_width(&m) * scale - bar_w).abs() < 1.0);
+        let rects = compute_control_center_layout(&m, bar_w, 640.0 * scale, scale);
+        for r in &bar {
+            assert_eq!(rect_of(&rects, r.target), r.rect, "{:?}", r.target);
+        }
+        // "—" then "✕" end both forms; no title-bar buttons are left.
+        let collapse = rect_of(&bar, Target::PillCollapse);
+        let close = rect_of(&bar, Target::Close);
+        assert!(close.x > collapse.x + collapse.width - 0.5);
+        assert!(close.x + close.width <= bar_w);
+        assert!(!rects
             .iter()
-            .find(|r| r.target == Target::Minimize)
-            .unwrap()
-            .rect;
-        let max_r = rects
-            .iter()
-            .find(|r| r.target == Target::Maximize)
-            .unwrap()
-            .rect;
-        let close_r = rects
-            .iter()
-            .find(|r| r.target == Target::Close)
-            .unwrap()
-            .rect;
+            .any(|r| matches!(r.target, Target::Minimize | Target::Maximize)));
+        // The grip at the start is empty space: it drags the window.
+        assert_eq!(hit_test(&rects, 8.0 * scale, 22.0 * scale), None);
+    }
 
-        assert_eq!(hit_test(&rects, min_r.x, 4.0), Some(Target::Minimize));
-        assert_eq!(hit_test(&rects, max_r.x, 4.0), Some(Target::Maximize));
-        assert_eq!(hit_test(&rects, close_r.x, 4.0), Some(Target::Close));
-        assert_eq!(hit_test(&rects, -1.0, -1.0), None);
-        assert_eq!(hit_test(&rects, 960.0 * 1.25, 4.0), None);
+    #[test]
+    fn expanded_window_grows_with_the_bar() {
+        let mut m = UiModel::new_for_test();
+        let plain = control_center_logical_width(&m);
+        m.stage_state = StageState::AutoShielded {
+            previous: LiveLayout::Single(SlotState {
+                hwnd: WindowId(1),
+                process_name: "chrome.exe".into(),
+                title: "Gmail".into(),
+                feed: SlotFeed::Live,
+            }),
+            slot: SlotId::A,
+            rule_id: core_domain::RuleId::TitleRegex(0),
+            rule_label: "Gmail".into(),
+        };
+        assert!(
+            control_center_logical_width(&m) > plain,
+            "Resume button widens both"
+        );
     }
 
     fn rect_of(rects: &[LayoutRect], target: Target) -> RectF {

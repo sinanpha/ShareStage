@@ -150,8 +150,8 @@ pub enum UiCommand {
     OpenSwitcher,
     CloseSwitcher,
     OpenControlCenter,
-    /// Hide the floating bar; the tray icon brings it back.
-    HidePill,
+    /// Switch between the floating bar and the expanded window (the bar plus settings).
+    ToggleExpanded,
     OpenConfigFile,
     OpenLogsDir,
     ExitApp,
@@ -179,6 +179,11 @@ pub enum Target {
     NavToggle,
     NavItem(ControlCenterTab),
     NavExit,
+    /// Quick language switch in the navigation footer.
+    NavLanguageVi,
+    NavLanguageEn,
+    /// Switcher footer: open Shortcuts with the "open the switcher" row recording a new key.
+    SwitcherChangeShortcut,
     PillStatusDot,
     PillFreeze,
     PillCurtain,
@@ -186,7 +191,7 @@ pub enum Target {
     PillTeams,
     PillPin,
     PillSettings,
-    /// Hides the floating bar to the tray icon.
+    /// "—": minimizes the bar or the expanded window to the taskbar.
     PillCollapse,
     PillResumeShield,
     PillRestoreMinimized,
@@ -685,7 +690,7 @@ impl UiModel {
             }
             UiEvent::MouseDown(x, y) => {
                 let hit = crate::layout::hit_test(rects, x, y);
-                if self.is_busy() && !matches!(hit, Some(Target::Minimize)) {
+                if self.is_busy() && !matches!(hit, Some(Target::PillCollapse)) {
                     return Vec::new();
                 }
                 self.keyboard_focus = None;
@@ -706,7 +711,7 @@ impl UiModel {
                 if released_on != Some(target) {
                     return Vec::new();
                 }
-                if self.is_busy() && !matches!(target, Target::Minimize) {
+                if self.is_busy() && !matches!(target, Target::PillCollapse) {
                     return Vec::new();
                 }
                 self.activate_target(target)
@@ -1095,10 +1100,22 @@ impl UiModel {
                 Vec::new()
             }
             Target::NavExit => vec![UiCommand::ExitApp],
+            Target::SwitcherChangeShortcut => {
+                self.tab = ControlCenterTab::Hotkeys;
+                self.scroll_y = 0.0;
+                self.recorder.action_id = Some("quick_switcher".to_string());
+                vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
+            }
+            Target::NavLanguageVi => self.save_config_with(|cfg| {
+                cfg.general.language = "vi".to_string();
+            }),
+            Target::NavLanguageEn => self.save_config_with(|cfg| {
+                cfg.general.language = "en".to_string();
+            }),
 
             Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
-            Target::PillSettings => vec![UiCommand::OpenControlCenter],
-            Target::PillCollapse => vec![UiCommand::HidePill],
+            Target::PillSettings => vec![UiCommand::ToggleExpanded],
+            Target::PillCollapse => vec![UiCommand::MinimizeWindow],
             Target::PillPin => self.toggle_pill_pinned(),
             Target::PillFreeze | Target::PresentFreeze => {
                 vec![UiCommand::Stage(StageEvent::ToggleFreeze)]
@@ -1235,12 +1252,7 @@ impl UiModel {
                 Vec::new()
             }
             Target::DisplayCurtainMsgSave => {
-                let trimmed = self.curtain_msg_input.value.trim().to_string();
-                let next_msg = if trimmed.is_empty() {
-                    strings::DISPLAY_CURTAIN_DEFAULT_MSG.get().to_string()
-                } else {
-                    trimmed
-                };
+                let next_msg = strings::curtain_message_to_store(&self.curtain_msg_input.value);
                 self.save_config_with(|cfg| {
                     cfg.stage.curtain_message = next_msg;
                 })
@@ -1470,13 +1482,13 @@ mod tests {
         assert_eq!(m.config.stage.smart_cursor_privacy, initial_shield);
         assert!(m.is_busy());
 
-        // While busy, WindowCloseRequested and other clicks are blocked, but Minimize works!
+        // While busy, WindowCloseRequested and other clicks are blocked, but minimizing works.
         assert!(m.handle(UiEvent::WindowCloseRequested, &[]).is_empty());
         let cc_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
         let min_rect = cc_rects
             .iter()
-            .find(|r| r.target == Target::Minimize)
-            .expect("minimize rect")
+            .find(|r| r.target == Target::PillCollapse)
+            .expect("collapse rect")
             .rect;
         let mx = min_rect.x + min_rect.width * 0.5;
         let my = min_rect.y + min_rect.height * 0.5;
@@ -2030,7 +2042,7 @@ mod tests {
             vec![UiCommand::OpenSwitcher]
         );
 
-        // Clicking Settings gear opens Control Center.
+        // Clicking the Settings gear expands the bar into the full window.
         let gear = pill_rects
             .iter()
             .find(|r| r.target == Target::PillSettings)
@@ -2039,10 +2051,10 @@ mod tests {
         m.handle(UiEvent::MouseDown(gear.x + 8.0, gear.y + 8.0), &pill_rects);
         assert_eq!(
             m.handle(UiEvent::MouseUp(gear.x + 8.0, gear.y + 8.0), &pill_rects),
-            vec![UiCommand::OpenControlCenter]
+            vec![UiCommand::ToggleExpanded]
         );
 
-        // Clicking the collapse button hides the bar to the tray.
+        // Clicking "—" minimizes the bar to the taskbar.
         let collapse = pill_rects
             .iter()
             .find(|r| r.target == Target::PillCollapse)
@@ -2057,7 +2069,7 @@ mod tests {
                 UiEvent::MouseUp(collapse.x + 8.0, collapse.y + 8.0),
                 &pill_rects
             ),
-            vec![UiCommand::HidePill]
+            vec![UiCommand::MinimizeWindow]
         );
 
         // Clicking Pin toggles pill_pinned via SaveConfig without premature flip.
@@ -2134,6 +2146,37 @@ mod tests {
             .iter()
             .position(|e| e.info.id == WindowId(103))
             .expect("unlocked Zalo in the safe list")
+    }
+
+    #[test]
+    fn switcher_shortcut_button_opens_shortcuts_ready_to_record() {
+        let mut m = UiModel::new_for_test();
+        let cmds = m.activate_target(Target::SwitcherChangeShortcut);
+        assert_eq!(
+            cmds,
+            vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
+        );
+        assert_eq!(m.tab, ControlCenterTab::Hotkeys);
+        assert_eq!(m.recorder.action_id.as_deref(), Some("quick_switcher"));
+    }
+
+    #[test]
+    fn quick_language_buttons_save_vietnamese_or_english() {
+        for (target, want) in [(Target::NavLanguageEn, "en"), (Target::NavLanguageVi, "vi")] {
+            let mut m = UiModel::new_for_test();
+            match m.activate_target(target).as_slice() {
+                [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.language, want),
+                other => panic!("expected SaveConfig, got {other:?}"),
+            }
+        }
+        // Both buttons sit in the navigation footer, above Settings.
+        let m = UiModel::new_for_test();
+        let rects = compute_control_center_layout(&m, 627.0, 640.0, 1.0);
+        let find = |t: Target| rects.iter().find(|r| r.target == t).map(|r| r.rect);
+        let vi = find(Target::NavLanguageVi).expect("VI");
+        let en = find(Target::NavLanguageEn).expect("EN");
+        let settings = find(Target::NavItem(ControlCenterTab::Settings)).unwrap();
+        assert!(vi.x + vi.width <= en.x && en.y + en.height < settings.y);
     }
 
     #[test]

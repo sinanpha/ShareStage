@@ -801,7 +801,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     let safe = model.filtered_safe_windows();
     let blocked = model.filtered_blocked_windows();
     let safe_count = safe.len().min(9);
-    let blocked_visible = if model.privacy_show_blocked_in_switcher {
+    let blocked_visible = if model.show_blocked_in_switcher() {
         blocked.len().min(6)
     } else {
         0
@@ -868,7 +868,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         });
         y += 40.0;
 
-        if model.privacy_show_blocked_in_switcher {
+        if model.show_blocked_in_switcher() {
             let unlock_x = logical_w - pad - BUTTON_MIN_WIDTH;
             for j in 0..blocked_visible {
                 rects.push(LayoutRect {
@@ -1074,7 +1074,7 @@ mod tests {
             assert_no_overlaps(&sw_rects, sw, sh, &format!("switcher scale={scale}"));
 
             let mut m_sw_blk = m.clone();
-            m_sw_blk.privacy_show_blocked_in_switcher = true;
+            m_sw_blk.config.privacy.switcher_show_blocked = true;
             let (sw2, sh2, sw_blk_rects) = compute_switcher_layout(&m_sw_blk, scale);
             assert_no_overlaps(
                 &sw_blk_rects,

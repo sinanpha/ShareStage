@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use core_domain::{LiveLayout, RuleId, SlotFeed, SlotId, SlotState, StageState, WindowId};
+use core_domain::{
+    LiveLayout, RuleId, SlotFeed, SlotId, SlotState, StageState, UnlockedApp, WindowId,
+};
 use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 use ui_hud::{
     compute_control_center_layout, compute_pill_layout, compute_pip_layout,
@@ -235,7 +237,7 @@ fn dump_png() {
             // Quick Switcher.
             {
                 let mut m = populated_model();
-                m.privacy_show_blocked_in_switcher = true;
+                m.config.privacy.switcher_show_blocked = true;
                 m.switcher_search.focused = true;
                 m.switcher_search.set_ime_composition("baos".to_string());
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
@@ -263,9 +265,12 @@ fn dump_png() {
                 // Zalo unlocked into the safe list for the session; the first safe window
                 // hidden with "Ẩn nhanh" sits under "Đã khóa riêng tư".
                 let mut m = populated_model();
-                m.session_unlocks.push((WindowId(103), RuleId::Process(0)));
-                let first = m.filtered_safe_windows()[0].info.id;
-                m.session_hidden.push(first);
+                m.config.privacy.switcher_unlocked_apps.push(UnlockedApp {
+                    process: "zalo.exe".to_string(),
+                    rule: "zalo.exe".to_string(),
+                });
+                let first = m.filtered_safe_windows()[0].info.process_name.clone();
+                m.config.privacy.switcher_hidden_apps.push(first);
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
                 paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);

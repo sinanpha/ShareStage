@@ -2800,7 +2800,7 @@ fn paint_quick_switcher_inner(
                 cx.pal.text2,
             );
 
-            let btn_lbl = if model.privacy_show_blocked_in_switcher {
+            let btn_lbl = if model.show_blocked_in_switcher() {
                 strings::SWITCHER_HIDE_LOCKED
             } else {
                 strings::SWITCHER_SHOW_LOCKED
@@ -2815,7 +2815,7 @@ fn paint_quick_switcher_inner(
             );
         }
 
-        if model.privacy_show_blocked_in_switcher {
+        if model.show_blocked_in_switcher() {
             let rad = RADIUS_CONTROL * scale;
             for (j, entry) in blocked.iter().take(6).enumerate() {
                 if let Some(unlock_r) = find_rect(rects, Target::SwitcherUnlockBlocked(j)) {
@@ -3044,7 +3044,7 @@ mod tests {
             assert!(pip_pm.pixels().iter().all(|p| p.alpha() == 255));
 
             let mut m_sw = m.clone();
-            m_sw.privacy_show_blocked_in_switcher = true;
+            m_sw.config.privacy.switcher_show_blocked = true;
             m_sw.switcher_search.focused = true;
             m_sw.switcher_search.set_ime_composition("baos".to_string());
             let (sw_w, sw_h, sw_rects) = compute_switcher_layout(&m_sw, 1.0);

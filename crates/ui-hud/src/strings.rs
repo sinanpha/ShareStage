@@ -168,7 +168,7 @@ define_strings! {
     SWITCHER_SHOW_LOCKED = "Xem";
     SWITCHER_HIDE_LOCKED = "Ẩn";
     SWITCHER_TEMP_UNLOCK = "Mở khóa tạm";
-    SWITCHER_QUICK_HIDE = "Ẩn nhanh";
+    SWITCHER_QUICK_HIDE = "Ẩn";
     SWITCHER_EMPTY = "Không tìm thấy cửa sổ phù hợp";
     SWITCHER_FOOTER_HINT = "Enter: Chiếu ngay   |   Shift+Enter: Chia đôi   |   Esc: Đóng";
 

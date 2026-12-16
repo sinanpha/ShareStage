@@ -2030,7 +2030,6 @@ impl ShareStageRuntime {
         let pill_pinned_changed = next_cfg.general.pill_pinned != prev_cfg.general.pill_pinned;
         let privacy_rules_changed = next_cfg.privacy.blocked_processes
             != prev_cfg.privacy.blocked_processes
-            || next_cfg.privacy.blocked_title_keywords != prev_cfg.privacy.blocked_title_keywords
             || next_cfg.privacy.blocked_title_regexes != prev_cfg.privacy.blocked_title_regexes
             || next_cfg.privacy.auto_shield_on_title_change
                 != prev_cfg.privacy.auto_shield_on_title_change
@@ -3061,6 +3060,21 @@ mod tray_retry_tests {
 mod tests {
     use super::*;
 
+    /// Title rules for the sensitive titles used in these tests (title blocking is opt-in
+    /// via regex rules in `config.toml`).
+    fn sensitive_title_cfg() -> core_domain::PrivacyConfig {
+        core_domain::PrivacyConfig {
+            blocked_title_regexes: ["Gmail", "OTP", "Messenger", "Mật khẩu", "Vietcombank"]
+                .into_iter()
+                .map(|w| core_domain::NamedRegexRule {
+                    label: w.to_string(),
+                    pattern: format!("(?i){w}"),
+                })
+                .collect(),
+            ..core_domain::PrivacyConfig::default()
+        }
+    }
+
     #[test]
     fn unused_gpu_is_released_after_the_idle_grace_period() {
         let t0 = Instant::now();
@@ -3175,7 +3189,7 @@ mod tests {
                     ratio: SplitRatio::Even50,
                 },
                 slot: SlotId::A,
-                rule_id: RuleId::TitleKeyword(0),
+                rule_id: RuleId::TitleRegex(0),
                 rule_label: "Gmail".to_string(),
             },
         ];
@@ -3224,9 +3238,7 @@ mod tests {
 
     #[test]
     fn c1_sync_titles_before_gate_opening_transitions_and_select() {
-        use core_domain::PrivacyConfig;
-
-        let (engine, _) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
 
         // 1. Frozen -> title becomes "Inbox - Gmail" -> ToggleFreeze refreshes & fails closed into AutoShielded
         let mut m1 = StageMachine::new();
@@ -3314,10 +3326,9 @@ mod tests {
 
     #[test]
     fn c2_auto_shielded_split_unlock_confirm_preserves_live_split() {
-        use core_domain::PrivacyConfig;
         use ui_hud::{compute_control_center_layout, Target};
 
-        let (engine, _) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
         let mut stage = StageMachine::new();
         stage.handle(
             StageEvent::SelectPrimary {
@@ -3404,9 +3415,7 @@ mod tests {
 
     #[test]
     fn c3_stale_item_closed_for_demoted_window_does_not_kill_promoted_slot_a() {
-        use core_domain::PrivacyConfig;
-
-        let (engine, _) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
         let mut stage = StageMachine::new();
         let win1 = WindowId(101);
         let win2 = WindowId(202);

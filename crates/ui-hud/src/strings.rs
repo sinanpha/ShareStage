@@ -73,24 +73,18 @@ define_strings! {
 
     // Control Center Tab 2: Riêng tư (Privacy)
     PRIVACY_TITLE = "Riêng tư";
-    PRIVACY_AUTO_SHIELD_TITLE = "Tự che khi mở tab nhạy cảm";
-    PRIVACY_AUTO_SHIELD_DESC = "Tự chuyển sang màn che khi phát hiện Gmail, Zalo, ngân hàng hoặc OTP";
-    PRIVACY_AUTO_RESUME_TITLE = "Tự mở lại sau khi rời tab nhạy cảm";
-    PRIVACY_AUTO_RESUME_DESC = "Mặc định giữ màn che tới khi bạn bấm Tiếp tục";
     PRIVACY_SMART_CURSOR_TITLE = "Ẩn con trỏ trên cửa sổ riêng tư";
     PRIVACY_SMART_CURSOR_DESC = "Khán giả không thấy chuột khi bạn thao tác ứng dụng đè lên";
     PRIVACY_SHOW_CURSOR_TITLE = "Hiện con trỏ khi trình chiếu";
     PRIVACY_SHOW_CURSOR_DESC = "Hiển thị mũi tên chuột trên cửa sổ đang chia sẻ";
     PRIVACY_HIDE_HUD_TITLE = "Ẩn giao diện điều khiển khỏi chụp và chia sẻ";
     PRIVACY_HIDE_HUD_DESC = "Tắt tạm mục này khi bạn muốn chụp ảnh giao diện ShareStage";
-    PRIVACY_BLOCKLIST_TITLE = "Ứng dụng và từ khóa bị khóa mặc định";
-    PRIVACY_BLOCKLIST_DESC_TEMPLATE = "{apps} ứng dụng và {keywords} từ khóa tiêu đề đang được chặn";
+    PRIVACY_BLOCKLIST_TITLE = "Ứng dụng bị khóa mặc định";
+    PRIVACY_BLOCKLIST_DESC_TEMPLATE = "{apps} ứng dụng đang được chặn";
     PRIVACY_MANAGE_BUTTON = "Quản lý";
     PRIVACY_BACK_BUTTON = "Quay lại";
     PRIVACY_PROCESS_INPUT_HINT = "Nhập tên tiến trình, ví dụ zalo.exe";
-    PRIVACY_KEYWORD_INPUT_HINT = "Nhập từ khóa tiêu đề, ví dụ Lương";
     PRIVACY_PROCESSES_SECTION = "Tiến trình luôn bị chặn";
-    PRIVACY_KEYWORDS_SECTION = "Từ khóa tiêu đề bị chặn";
     PRIVACY_REGEX_NOTE = "Các quy tắc regex nâng cao được quản lý trong config.toml";
 
     // Control Center Tab 3: Phím tắt (Hotkeys)
@@ -214,11 +208,9 @@ pub fn version(v: &str) -> String {
     VERSION_TEMPLATE.replace("{v}", v)
 }
 
-/// Formats the Privacy card summary line (`"{apps} ứng dụng và {keywords} từ khóa..."`).
-pub fn privacy_blocklist_desc(apps: usize, keywords: usize) -> String {
-    PRIVACY_BLOCKLIST_DESC_TEMPLATE
-        .replace("{apps}", &apps.to_string())
-        .replace("{keywords}", &keywords.to_string())
+/// Formats the Privacy card summary line (`"{apps} ứng dụng đang được chặn"`).
+pub fn privacy_blocklist_desc(apps: usize) -> String {
+    PRIVACY_BLOCKLIST_DESC_TEMPLATE.replace("{apps}", &apps.to_string())
 }
 
 /// Formats the Floating Pill live source label (`"Đang chiếu: {title}"`).
@@ -273,7 +265,7 @@ mod tests {
     fn dynamic_string_helpers_format_cleanly_without_exclamation_marks() {
         let samples = [
             version("0.1.0"),
-            privacy_blocklist_desc(12, 15),
+            privacy_blocklist_desc(12),
             pill_now_presenting("Bao_cao_Q4.xlsx"),
             switcher_locked_section(2),
             unlock_confirm_title("Zalo"),

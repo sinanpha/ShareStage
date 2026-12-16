@@ -7,7 +7,6 @@ use unicode_normalization::UnicodeNormalization;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuleId {
     Process(usize),
-    TitleKeyword(usize),
     TitleRegex(usize),
 }
 
@@ -47,7 +46,7 @@ struct CompiledTitleRule {
     regex: Regex,
 }
 
-/// Compiled fail-closed privacy rule matcher for processes, NFC keywords, and regexes.
+/// Compiled fail-closed privacy rule matcher for processes and title regexes.
 #[derive(Debug, Clone)]
 pub struct PrivacyRuleEngine {
     process_rules: Vec<CompiledProcessRule>,
@@ -55,7 +54,7 @@ pub struct PrivacyRuleEngine {
 }
 
 impl PrivacyRuleEngine {
-    /// Compiles process, keyword, and custom regex rules from `cfg`.
+    /// Compiles process and custom title-regex rules from `cfg`.
     /// Invalid regexes are skipped with a `RuleCompileWarning` instead of panicking.
     pub fn from_config(cfg: &PrivacyConfig) -> (Self, Vec<RuleCompileWarning>) {
         let mut warnings = Vec::new();
@@ -77,31 +76,7 @@ impl PrivacyRuleEngine {
             })
             .collect();
 
-        let mut title_rules =
-            Vec::with_capacity(cfg.blocked_title_keywords.len() + cfg.blocked_title_regexes.len());
-
-        for (index, kw) in cfg.blocked_title_keywords.iter().enumerate() {
-            let nfc_kw: String = kw.nfc().collect();
-            if nfc_kw.trim().is_empty() {
-                continue;
-            }
-            let pattern = format!(
-                r"(?i)(?:^|[^\p{{L}}\p{{N}}]){}(?:$|[^\p{{L}}\p{{N}}])",
-                regex::escape(&nfc_kw)
-            );
-            match Regex::new(&pattern) {
-                Ok(regex) => title_rules.push(CompiledTitleRule {
-                    rule_id: RuleId::TitleKeyword(index),
-                    label: kw.clone(),
-                    regex,
-                }),
-                Err(err) => warnings.push(RuleCompileWarning {
-                    index,
-                    label: kw.clone(),
-                    error: err.to_string(),
-                }),
-            }
-        }
+        let mut title_rules = Vec::with_capacity(cfg.blocked_title_regexes.len());
 
         for (index, rule) in cfg.blocked_title_regexes.iter().enumerate() {
             if rule.pattern.trim().is_empty() {
@@ -188,9 +163,35 @@ mod tests {
     use super::*;
     use crate::config::NamedRegexRule;
 
+    fn regex_cfg(rules: &[(&str, &str)]) -> PrivacyConfig {
+        PrivacyConfig {
+            blocked_title_regexes: rules
+                .iter()
+                .map(|(label, pattern)| NamedRegexRule {
+                    label: label.to_string(),
+                    pattern: pattern.to_string(),
+                })
+                .collect(),
+            ..PrivacyConfig::default()
+        }
+    }
+
     #[test]
-    fn nfd_vietnamese_title_matches_nfc_keyword() {
-        let cfg = PrivacyConfig::default();
+    fn titles_are_not_blocked_by_default() {
+        let (engine, warnings) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        assert!(warnings.is_empty());
+        for title in ["Inbox - Gmail", "Mã OTP xác thực", "Bảng lương tháng 12"] {
+            assert_eq!(
+                engine.evaluate("chrome.exe", title, &[], WindowId(1)),
+                PrivacyDecision::Allowed,
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
+    fn nfd_vietnamese_title_matches_nfc_regex() {
+        let cfg = regex_cfg(&[("Mật khẩu", "(?i)mật khẩu")]);
         let (engine, warnings) = PrivacyRuleEngine::from_config(&cfg);
         assert!(warnings.is_empty());
 
@@ -199,7 +200,7 @@ mod tests {
         assert!(matches!(
             decision,
             PrivacyDecision::Blocked {
-                rule_id: RuleId::TitleKeyword(_),
+                rule_id: RuleId::TitleRegex(0),
                 ref label,
             } if label == "Mật khẩu"
         ));
@@ -235,7 +236,8 @@ mod tests {
 
     #[test]
     fn temporary_grant_suppresses_only_exact_hwnd_and_rule_id() {
-        let (engine, _) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        let cfg = regex_cfg(&[("Gmail", "Gmail"), ("OTP", r"\bOTP\b")]);
+        let (engine, _) = PrivacyRuleEngine::from_config(&cfg);
         let hwnd = WindowId(42);
 
         let gmail_rule = match engine.evaluate("chrome.exe", "Inbox - Gmail", &[], hwnd) {
@@ -257,7 +259,7 @@ mod tests {
         assert!(matches!(
             otp_same_hwnd,
             PrivacyDecision::Blocked {
-                rule_id: RuleId::TitleKeyword(_),
+                rule_id: RuleId::TitleRegex(1),
                 ref label,
             } if label == "OTP"
         ));
@@ -298,22 +300,6 @@ mod tests {
                 rule_id: RuleId::Process(0),
                 ..
             }
-        ));
-    }
-
-    #[test]
-    fn keyword_word_boundaries_avoid_false_positives_and_match_phrases() {
-        let (engine, _) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
-        assert_eq!(
-            engine.evaluate("chrome.exe", "MyOTPCode - Photoshop", &[], WindowId(1)),
-            PrivacyDecision::Allowed
-        );
-        assert!(matches!(
-            engine.evaluate("chrome.exe", "Mã OTP xác thực", &[], WindowId(1)),
-            PrivacyDecision::Blocked {
-                rule_id: RuleId::TitleKeyword(_),
-                ref label,
-            } if label == "OTP"
         ));
     }
 

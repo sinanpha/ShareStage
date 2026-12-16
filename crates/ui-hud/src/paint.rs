@@ -738,8 +738,6 @@ fn is_switch_target(target: Target) -> bool {
         target,
         Target::PresentToggleHdmi
             | Target::PresentToggleTeams
-            | Target::ToggleAutoShield
-            | Target::ToggleAutoResume
             | Target::ToggleSmartCursor
             | Target::ToggleShowCursor
             | Target::ToggleHideHudFromCapture
@@ -1639,18 +1637,6 @@ fn paint_tab_privacy(
     if !model.privacy_manage_open {
         let cards = [
             (
-                Target::ToggleAutoShield,
-                strings::PRIVACY_AUTO_SHIELD_TITLE,
-                strings::PRIVACY_AUTO_SHIELD_DESC,
-                model.config.privacy.auto_shield_on_title_change,
-            ),
-            (
-                Target::ToggleAutoResume,
-                strings::PRIVACY_AUTO_RESUME_TITLE,
-                strings::PRIVACY_AUTO_RESUME_DESC,
-                model.config.privacy.auto_resume_after_shield,
-            ),
-            (
                 Target::ToggleSmartCursor,
                 strings::PRIVACY_SMART_CURSOR_TITLE,
                 strings::PRIVACY_SMART_CURSOR_DESC,
@@ -1675,10 +1661,7 @@ fn paint_tab_privacy(
         }
 
         y += GROUP_GAP - SIBLING_GAP;
-        let summary = strings::privacy_blocklist_desc(
-            model.config.privacy.blocked_processes.len(),
-            model.config.privacy.blocked_title_keywords.len(),
-        );
+        let summary = strings::privacy_blocklist_desc(model.config.privacy.blocked_processes.len());
         draw_action_card(
             pm,
             cx,
@@ -1747,18 +1730,6 @@ fn paint_tab_privacy(
         strings::PRIVACY_PROCESSES_SECTION,
         &model.config.privacy.blocked_processes,
         Target::PrivacyRemoveProcess,
-    );
-    y += GROUP_GAP;
-    y = paint_manage_list_section(
-        pm,
-        cx,
-        content_x,
-        content_w,
-        y,
-        logical_h,
-        strings::PRIVACY_KEYWORDS_SECTION,
-        &model.config.privacy.blocked_title_keywords,
-        Target::PrivacyRemoveKeyword,
     );
 
     y += 8.0;
@@ -2996,7 +2967,7 @@ mod tests {
                     feed: SlotFeed::Live,
                 }),
                 slot: SlotId::A,
-                rule_id: RuleId::TitleKeyword(0),
+                rule_id: RuleId::TitleRegex(0),
                 rule_label: "Gmail".to_string(),
             };
             let (pw2, ph2, pill_rects2) = compute_pill_layout(&m_shield, 1.0);
@@ -3079,11 +3050,11 @@ mod tests {
             // ToggleSwitch ON thumb must be black in Dark and white in Light.
             let mut m_priv = m.clone();
             m_priv.tab = ControlCenterTab::Privacy;
-            m_priv.config.privacy.auto_shield_on_title_change = true;
+            m_priv.config.privacy.hide_hud_from_capture = true;
             let priv_rects = compute_control_center_layout(&m_priv, 960.0, 640.0, 1.0);
             let sw_rect = priv_rects
                 .iter()
-                .find(|r| r.target == Target::ToggleAutoShield)
+                .find(|r| r.target == Target::ToggleHideHudFromCapture)
                 .unwrap()
                 .rect;
             let mut priv_pm = Pixmap::new(960, 640).unwrap();

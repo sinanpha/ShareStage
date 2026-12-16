@@ -193,8 +193,6 @@ pub enum Target {
     PresentTuckTeams,
     PresentResumeShield,
     PresentRestoreMinimized,
-    ToggleAutoShield,
-    ToggleAutoResume,
     ToggleSmartCursor,
     ToggleShowCursor,
     ToggleHideHudFromCapture,
@@ -202,7 +200,6 @@ pub enum Target {
     PrivacyAddInput,
     PrivacyAddSubmit,
     PrivacyRemoveProcess(usize),
-    PrivacyRemoveKeyword(usize),
     PrivacyResetDefaults,
     HotkeyRow(usize),
     DisplayCycleMonitor,
@@ -1117,12 +1114,6 @@ impl UiModel {
                 vec![UiCommand::Stage(StageEvent::SetSplitRatio(ratio))]
             }
 
-            Target::ToggleAutoShield => self.save_config_with(|cfg| {
-                cfg.privacy.auto_shield_on_title_change = !cfg.privacy.auto_shield_on_title_change;
-            }),
-            Target::ToggleAutoResume => self.save_config_with(|cfg| {
-                cfg.privacy.auto_resume_after_shield = !cfg.privacy.auto_resume_after_shield;
-            }),
             Target::ToggleSmartCursor => self.save_config_with(|cfg| {
                 cfg.stage.smart_cursor_privacy = !cfg.stage.smart_cursor_privacy;
             }),
@@ -1152,23 +1143,20 @@ impl UiModel {
                 self.privacy_add_input.cursor = 0;
                 self.privacy_add_input.selection = None;
                 self.privacy_add_input.ime_composition = None;
+                // Only apps can be blocked: "zalo" means "zalo.exe".
+                let process = if trimmed.to_ascii_lowercase().ends_with(".exe") {
+                    trimmed
+                } else {
+                    format!("{trimmed}.exe")
+                };
                 self.save_config_with(|cfg| {
-                    if trimmed.to_ascii_lowercase().ends_with(".exe") {
-                        if !cfg
-                            .privacy
-                            .blocked_processes
-                            .iter()
-                            .any(|p| p.eq_ignore_ascii_case(&trimmed))
-                        {
-                            cfg.privacy.blocked_processes.push(trimmed);
-                        }
-                    } else if !cfg
+                    if !cfg
                         .privacy
-                        .blocked_title_keywords
+                        .blocked_processes
                         .iter()
-                        .any(|k| k.eq_ignore_ascii_case(&trimmed))
+                        .any(|p| p.eq_ignore_ascii_case(&process))
                     {
-                        cfg.privacy.blocked_title_keywords.push(trimmed);
+                        cfg.privacy.blocked_processes.push(process);
                     }
                 })
             }
@@ -1179,16 +1167,6 @@ impl UiModel {
                 self.save_config_with(|cfg| {
                     if idx < cfg.privacy.blocked_processes.len() {
                         cfg.privacy.blocked_processes.remove(idx);
-                    }
-                })
-            }
-            Target::PrivacyRemoveKeyword(idx) => {
-                if idx >= self.config.privacy.blocked_title_keywords.len() {
-                    return Vec::new();
-                }
-                self.save_config_with(|cfg| {
-                    if idx < cfg.privacy.blocked_title_keywords.len() {
-                        cfg.privacy.blocked_title_keywords.remove(idx);
                     }
                 })
             }
@@ -1432,8 +1410,8 @@ mod tests {
     fn key_repeat_space_does_not_toggle_and_busy_blocks_close() {
         let mut m = UiModel::new_for_test();
         m.tab = ControlCenterTab::Privacy;
-        m.keyboard_focus = Some(Target::ToggleAutoShield);
-        let initial_shield = m.config.privacy.auto_shield_on_title_change;
+        m.keyboard_focus = Some(Target::ToggleSmartCursor);
+        let initial_shield = m.config.stage.smart_cursor_privacy;
 
         // Key repeat (is_repeat = true) must be ignored completely.
         let cmds = m.handle(
@@ -1459,7 +1437,7 @@ mod tests {
             &[],
         );
         assert!(matches!(cmds2.as_slice(), [UiCommand::SaveConfig(_)]));
-        assert_eq!(m.config.privacy.auto_shield_on_title_change, initial_shield);
+        assert_eq!(m.config.stage.smart_cursor_privacy, initial_shield);
         assert!(m.is_busy());
 
         // While busy, WindowCloseRequested and other clicks are blocked, but Minimize works!
@@ -1679,7 +1657,7 @@ mod tests {
         );
         assert!(!m.is_busy());
 
-        // Privacy add process & keyword via IME + Enter.
+        // Privacy add: a bare app name becomes a process rule ("Lương" -> "Lương.exe").
         m.tab = ControlCenterTab::Privacy;
         m.privacy_manage_open = true;
         let manage_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
@@ -1711,10 +1689,10 @@ mod tests {
             [UiCommand::SaveConfig(cfg)] => {
                 assert!(cfg
                     .privacy
-                    .blocked_title_keywords
-                    .contains(&"Lương".to_string()));
+                    .blocked_processes
+                    .contains(&"Lương.exe".to_string()));
             }
-            other => panic!("expected SaveConfig with keyword, got {other:?}"),
+            other => panic!("expected SaveConfig with process, got {other:?}"),
         }
 
         // Hovering PillStatusDot sets pip_hovered; MouseLeave clears it.
@@ -1875,7 +1853,7 @@ mod tests {
         let mut m = UiModel::new_for_test();
         m.dialog = DialogState::UnlockConfirm {
             hwnd: WindowId(777),
-            rule_id: RuleId::TitleKeyword(0),
+            rule_id: RuleId::TitleRegex(0),
             app_name: "chrome.exe".to_string(),
             rule_label: "Gmail".to_string(),
             resume_shield: true,
@@ -2301,7 +2279,7 @@ mod tests {
             .find(|e| e.info.id == WindowId(103))
             .unwrap();
         zalo.decision = PrivacyDecision::Blocked {
-            rule_id: RuleId::TitleKeyword(3),
+            rule_id: RuleId::TitleRegex(3),
             label: "OTP".to_string(),
         };
         m.set_windows(entries, |_| true);

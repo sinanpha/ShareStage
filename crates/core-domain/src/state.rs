@@ -1167,8 +1167,17 @@ mod tests {
     use super::*;
     use crate::config::PrivacyConfig;
 
+    /// Default app rules plus title rules for the sensitive titles these tests use
+    /// (title blocking is opt-in via regex rules in `config.toml`).
     fn test_engine() -> PrivacyRuleEngine {
-        let (engine, warnings) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        let cfg = PrivacyConfig {
+            blocked_title_regexes: ["Gmail", "OTP", "Messenger", "Vietcombank"]
+                .into_iter()
+                .map(title_rule)
+                .collect(),
+            ..PrivacyConfig::default()
+        };
+        let (engine, warnings) = PrivacyRuleEngine::from_config(&cfg);
         assert!(warnings.is_empty());
         engine
     }
@@ -1246,7 +1255,7 @@ mod tests {
             machine.handle(
                 StageEvent::GrantTemporaryUnlock {
                     hwnd,
-                    rule_id: RuleId::TitleKeyword(0),
+                    rule_id: RuleId::TitleRegex(0),
                 },
                 &engine,
             );
@@ -1260,7 +1269,7 @@ mod tests {
             machine.grants(),
             &[TemporaryGrant {
                 hwnd: WindowId(11),
-                rule_id: RuleId::TitleKeyword(0),
+                rule_id: RuleId::TitleRegex(0),
             }]
         );
     }
@@ -2210,12 +2219,18 @@ mod tests {
         ));
     }
 
+    fn title_rule(word: &str) -> crate::config::NamedRegexRule {
+        crate::config::NamedRegexRule {
+            label: word.to_string(),
+            pattern: word.to_string(),
+        }
+    }
+
     #[test]
     fn privacy_rule_update_clears_grants_so_removing_rule_zero_never_transfers_grant() {
         let mut cfg = PrivacyConfig {
             blocked_processes: Vec::new(),
-            blocked_title_keywords: vec!["Gmail".to_string(), "Messenger".to_string()],
-            blocked_title_regexes: Vec::new(),
+            blocked_title_regexes: vec![title_rule("Gmail"), title_rule("Messenger")],
             ..PrivacyConfig::default()
         };
         let (engine_v1, warnings) = PrivacyRuleEngine::from_config(&cfg);
@@ -2226,7 +2241,7 @@ mod tests {
             PrivacyDecision::Blocked { rule_id, .. } => rule_id,
             PrivacyDecision::Allowed => panic!("expected Gmail rule 0"),
         };
-        assert_eq!(gmail_rule, RuleId::TitleKeyword(0));
+        assert_eq!(gmail_rule, RuleId::TitleRegex(0));
 
         machine.handle(
             StageEvent::GrantTemporaryUnlock {
@@ -2247,7 +2262,7 @@ mod tests {
         assert_eq!(machine.grants().len(), 1);
 
         // Remove rule 0 ("Gmail") so "Messenger" shifts into index 0.
-        cfg.blocked_title_keywords.remove(0);
+        cfg.blocked_title_regexes.remove(0);
         let (engine_v2, _) = PrivacyRuleEngine::from_config(&cfg);
         let update_effects = machine.handle(StageEvent::PrivacyRulesUpdated, &engine_v2);
         assert!(update_effects.is_empty());
@@ -2268,7 +2283,7 @@ mod tests {
         assert!(matches!(
             machine.state(),
             StageState::AutoShielded {
-                rule_id: RuleId::TitleKeyword(0),
+                rule_id: RuleId::TitleRegex(0),
                 ref rule_label,
                 ..
             } if rule_label == "Messenger"
@@ -2276,7 +2291,7 @@ mod tests {
 
         // Adding a matching rule while already Live immediately shields the window.
         let mut cfg_v3 = cfg.clone();
-        cfg_v3.blocked_title_keywords.push("Secret".to_string());
+        cfg_v3.blocked_title_regexes.push(title_rule("Secret"));
         let (engine_v3, _) = PrivacyRuleEngine::from_config(&cfg_v3);
         let mut m2 = StageMachine::new();
         m2.handle(

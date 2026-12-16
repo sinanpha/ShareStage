@@ -45,7 +45,6 @@ impl PiiSafeWindowLog {
 fn format_rule_id(rule_id: RuleId) -> String {
     match rule_id {
         RuleId::Process(idx) => format!("process:{idx}"),
-        RuleId::TitleKeyword(idx) => format!("keyword:{idx}"),
         RuleId::TitleRegex(idx) => format!("regex:{idx}"),
     }
 }
@@ -61,7 +60,7 @@ mod tests {
             WindowId(0x1234),
             "zalo.exe",
             sensitive_title,
-            Some(RuleId::TitleKeyword(6)),
+            Some(RuleId::TitleRegex(6)),
         );
 
         assert_eq!(entry.hwnd, 0x1234);
@@ -72,7 +71,7 @@ mod tests {
             .chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_eq!(entry.title_hash, compute_title_hash(sensitive_title));
-        assert_eq!(entry.matched_rule_id.as_deref(), Some("keyword:6"));
+        assert_eq!(entry.matched_rule_id.as_deref(), Some("regex:6"));
 
         let serialized = format!("{entry:?}");
         assert!(!serialized.contains("OTP"));

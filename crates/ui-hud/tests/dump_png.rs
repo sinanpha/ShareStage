@@ -174,7 +174,7 @@ fn dump_png() {
                         feed: SlotFeed::Live,
                     }),
                     slot: SlotId::A,
-                    rule_id: RuleId::TitleKeyword(0),
+                    rule_id: RuleId::TitleRegex(0),
                     rule_label: "Gmail".to_string(),
                 };
                 let (pw, ph, rects) = compute_pill_layout(&m, scale);

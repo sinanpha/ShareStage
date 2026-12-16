@@ -76,7 +76,6 @@ pub struct PrivacyConfig {
     pub auto_resume_delay_ms: u64,
     pub hide_hud_from_capture: bool,
     pub blocked_processes: Vec<String>,
-    pub blocked_title_keywords: Vec<String>,
     pub blocked_title_regexes: Vec<NamedRegexRule>,
     /// Apps (process names, lower case) hidden from the Quick Switcher's safe list with "Ẩn".
     pub switcher_hidden_apps: Vec<String>,
@@ -112,23 +111,6 @@ impl Default for PrivacyConfig {
                 .iter()
                 .map(|proc_name| (*proc_name).to_string())
                 .collect(),
-            blocked_title_keywords: vec![
-                "Gmail".to_string(),
-                "Messenger".to_string(),
-                "Zalo".to_string(),
-                "InPrivate".to_string(),
-                "Incognito".to_string(),
-                "Ẩn danh".to_string(),
-                "OTP".to_string(),
-                "Mật khẩu".to_string(),
-                "Password".to_string(),
-                "Ngân hàng".to_string(),
-                "Banking".to_string(),
-                "Vietcombank".to_string(),
-                "Techcombank".to_string(),
-                "MB Bank".to_string(),
-                "VPBank".to_string(),
-            ],
             blocked_title_regexes: Vec::new(),
             switcher_hidden_apps: Vec::new(),
             switcher_unlocked_apps: Vec::new(),
@@ -341,7 +323,6 @@ mod tests {
         assert!(missing_warn.is_none());
         assert_eq!(missing_cfg.schema_version, 2);
         assert_eq!(missing_cfg.privacy.blocked_processes.len(), 12);
-        assert_eq!(missing_cfg.privacy.blocked_title_keywords.len(), 15);
         assert_eq!(missing_cfg.general.teams_stage_resolution, "native");
         assert!(missing_cfg.general.pill_pinned);
 
@@ -352,7 +333,6 @@ mod tests {
         assert!(corrupt_warn.is_some());
         assert_eq!(corrupt_cfg.schema_version, 2);
         assert_eq!(corrupt_cfg.privacy.blocked_processes.len(), 12);
-        assert_eq!(corrupt_cfg.privacy.blocked_title_keywords.len(), 15);
         assert_eq!(corrupt_cfg.general.teams_stage_resolution, "native");
         assert!(corrupt_cfg.general.pill_pinned);
 
@@ -380,6 +360,28 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn old_config_with_title_keywords_still_loads_and_drops_them_on_save() {
+        let dir = TempDirGuard::new("legacy_keywords");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "[privacy]\nblocked_processes = [\"zalo.exe\"]\nblocked_title_keywords = [\"Gmail\", \"OTP\"]\n",
+        )
+        .expect("write legacy config");
+
+        let (cfg, warn) = load_config_or_default(&cfg_path);
+        assert!(
+            warn.is_none(),
+            "legacy keywords must not make the file look corrupt"
+        );
+        assert_eq!(cfg.privacy.blocked_processes, vec!["zalo.exe"]);
+
+        save_config_atomic(&cfg_path, &cfg).expect("save");
+        let saved = std::fs::read_to_string(&cfg_path).expect("read back");
+        assert!(!saved.contains("blocked_title_keywords"), "{saved}");
     }
 
     #[test]
@@ -411,7 +413,6 @@ mod tests {
         assert_eq!(cfg.general.pill_position, [760, 12]);
         assert!(cfg.general.pill_pinned);
         assert_eq!(cfg.privacy.blocked_processes.len(), 12);
-        assert_eq!(cfg.privacy.blocked_title_keywords.len(), 15);
         assert!(cfg.privacy.hide_hud_from_capture);
         assert_eq!(cfg.hotkeys.quick_switcher, "Ctrl+Alt+Space");
     }

@@ -49,13 +49,6 @@ impl Drop for RegKeyGuard {
     }
 }
 
-/// Window metadata paired with optional straight-RGBA 32x32 icon extracted off-main-thread.
-#[derive(Debug, Clone)]
-pub struct EnumeratedWindow {
-    pub info: WindowInfo,
-    pub icon_rgba: Option<Vec<u8>>,
-}
-
 /// Commands dispatched asynchronously from the Main Thread to `BackgroundWorker`.
 #[derive(Debug, Clone)]
 pub enum WorkerCommand {
@@ -86,10 +79,10 @@ pub enum WorkerResult {
         config: Option<AppConfig>,
         error: Option<String>,
     },
-    WindowListRefreshed(Vec<EnumeratedWindow>),
+    WindowListRefreshed(Vec<WindowInfo>),
 }
 
-/// Single background worker thread keeping disk I/O, Registry writes, and icon extraction off the UI thread.
+/// Single background worker thread keeping disk I/O, Registry writes, and window enumeration off the UI thread.
 pub struct BackgroundWorker {
     cmd_tx: Option<Sender<WorkerCommand>>,
     res_rx: Receiver<WorkerResult>,
@@ -193,17 +186,11 @@ fn worker_loop(
                 },
             },
             WorkerCommand::RefreshWindowList { excluded_hwnds } => {
-                let enumerated = win_platform::enumerate_shareable_windows(&excluded_hwnds);
-                let count = enumerated.len();
-                let entries = enumerated
-                    .into_iter()
-                    .map(|info| {
-                        let icon_rgba = win_platform::extract_window_icon_rgba(info.id, 32);
-                        EnumeratedWindow { info, icon_rgba }
-                    })
-                    .collect();
-                tracing::debug!(window_count = count, "worker_refreshed_window_list");
-                WorkerResult::WindowListRefreshed(entries)
+                // Only titles and process names: the switcher shows no window icons, and
+                // asking every window for one took ~30x as long as listing them.
+                let windows = win_platform::enumerate_shareable_windows(&excluded_hwnds);
+                tracing::debug!(window_count = windows.len(), "worker_refreshed_window_list");
+                WorkerResult::WindowListRefreshed(windows)
             }
         };
 

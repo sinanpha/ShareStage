@@ -1,8 +1,6 @@
 use crate::logging::log_pii_safe_window;
 use crate::panic_hook::{register_sink_hwnd, unregister_sink_hwnd};
-use crate::worker::{
-    is_autostart_enabled, BackgroundWorker, EnumeratedWindow, WorkerCommand, WorkerResult,
-};
+use crate::worker::{is_autostart_enabled, BackgroundWorker, WorkerCommand, WorkerResult};
 use capture_wgc::{CapturedFrame, WgcCaptureManager, WgcError};
 use core_domain::{
     load_config_or_default, save_config_atomic, AppConfig, LiveLayout, MonitorInfo,
@@ -15,7 +13,7 @@ use render_d3d11::{
     clamp_stage_resolution, CurtainStyle, D3d11Context, HdmiSink, PipDownsampler, RenderError,
     RenderMode, RenderPlan, StageCompositor, TeamsStageSink,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -368,7 +366,6 @@ pub struct ShareStageRuntime {
     /// When the GPU pipeline last became unused in Standby (see `release_gpu_if_idle`).
     gpu_idle_since: Option<Instant>,
     sink_hwnds: Arc<Mutex<Vec<isize>>>,
-    window_icons: HashMap<WindowId, Vec<u8>>,
     auto_resume_safe_since: Option<Instant>,
     last_nonlive_title_poll: Option<Instant>,
     last_teams_native_size: Option<(u32, u32)>,
@@ -472,7 +469,6 @@ impl ShareStageRuntime {
             recovery: None,
             gpu_idle_since: None,
             sink_hwnds,
-            window_icons: HashMap::new(),
             auto_resume_safe_since: None,
             last_nonlive_title_poll: None,
             last_teams_native_size: None,
@@ -2233,21 +2229,17 @@ impl ShareStageRuntime {
         }
     }
 
-    fn apply_refreshed_window_list(&mut self, entries: Vec<EnumeratedWindow>) {
+    fn apply_refreshed_window_list(&mut self, entries: Vec<core_domain::WindowInfo>) {
         let (primary_hwnd, secondary_hwnd) = active_primary_secondary_hwnds(self.stage.state());
         let grants = self.stage.grants();
-        self.window_icons.clear();
         let mut picker_entries = Vec::with_capacity(entries.len());
-        for item in entries {
-            let id = item.info.id;
-            if let Some(rgba) = item.icon_rgba {
-                self.window_icons.insert(id, rgba);
-            }
+        for info in entries {
+            let id = info.id;
             let decision =
                 self.privacy_engine
-                    .evaluate(&item.info.process_name, &item.info.title, grants, id);
+                    .evaluate(&info.process_name, &info.title, grants, id);
             picker_entries.push(PickerWindowEntry {
-                info: item.info,
+                info,
                 decision,
                 is_active_primary: primary_hwnd == Some(id),
                 is_active_secondary: secondary_hwnd == Some(id),

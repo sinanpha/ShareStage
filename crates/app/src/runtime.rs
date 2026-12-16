@@ -1687,6 +1687,11 @@ impl ShareStageRuntime {
             }
             return;
         }
+        // Standby has nothing to preview (the flyout shows its "preview off" text), so a
+        // hover alone must not bring up the GPU pipeline.
+        if self.gpu.is_none() && matches!(self.stage.state(), StageState::Standby) {
+            return;
+        }
         if !self.ensure_gpu() {
             return;
         }

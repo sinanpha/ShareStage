@@ -501,6 +501,8 @@ impl HudWindowSet {
             let cc_has_mica = style_mica_alt_window(cc_hwnd, theme.is_dark);
 
             // 2. Floating Control Pill: Acrylic, toolwindow, no-activate, topmost when pinned.
+            //    Deliberately unowned: Windows hides owned popups while their owner (Control
+            //    Center) is minimized and re-shows them on restore, bypassing `UiModel`.
             let (pill_w, pill_h, raw_pill_x, raw_pill_y, pill_pinned) = {
                 let s = unsafe { &*storage.inner.get() };
                 let (pw, ph, _) = compute_pill_layout(&s.model, scale);
@@ -528,7 +530,7 @@ impl HudWindowSet {
                     pill_y,
                     pill_w,
                     pill_h,
-                    Some(cc_hwnd),
+                    None,
                     None,
                     Some(hinst),
                     None,
@@ -567,6 +569,7 @@ impl HudWindowSet {
             let pip_has_acrylic = style_acrylic_popup(pip_hwnd, theme.is_dark);
 
             // 4. Spotlight Quick Switcher: Acrylic, topmost, toolwindow (activatable for IME/typing).
+            //    Unowned for the same reason as the Floating Pill.
             let (sw_w, sw_h) = {
                 let s = unsafe { &*storage.inner.get() };
                 let (w, h, _) = compute_switcher_layout(&s.model, scale);
@@ -585,7 +588,7 @@ impl HudWindowSet {
                     sw_y,
                     sw_w,
                     sw_h,
-                    Some(cc_hwnd),
+                    None,
                     None,
                     Some(hinst),
                     None,
@@ -1716,6 +1719,16 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(MA_NOACTIVATE as isize)
         }
         WM_ERASEBKGND => LRESULT(1),
+        crate::tray::WM_APP_TRAY if kind == SurfaceKind::ControlCenter => {
+            // Explorer delivers tray callbacks as sent (non-queued) messages that never
+            // surface from `GetMessageW`. Re-queue them so the runtime pump can route them
+            // with full runtime state (tray menu items, quit handling). Only re-queue genuinely
+            // sent messages: a posted copy dispatched by a nested modal loop must not bounce forever.
+            if windows::Win32::UI::WindowsAndMessaging::InSendMessage().as_bool() {
+                let _ = PostMessageW(Some(hwnd), msg, wp, lp);
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -2242,6 +2255,88 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pill_survives_control_center_minimize_and_sent_tray_click_is_requeued() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindow, PeekMessageW, GW_OWNER, MSG, PM_REMOVE, SW_MINIMIZE, SW_RESTORE,
+        };
+
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let cc_hwnd = hud.main_hwnd();
+        let (pill_hwnd, switcher_hwnd) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            (s.pill.hwnd, s.switcher.hwnd)
+        };
+
+        // Floating HUD popups must not be owned by the Control Center: Windows hides owned
+        // popups while their owner is minimized and re-shows them on restore, bypassing UiModel.
+        for popup in [pill_hwnd, switcher_hwnd] {
+            let owner = unsafe { GetWindow(popup, GW_OWNER) }.unwrap_or_default();
+            assert_ne!(
+                owner, cc_hwnd,
+                "HUD popup must not be owned by Control Center"
+            );
+        }
+
+        hud.show_pill();
+        hud.show_control_center();
+        assert!(hud.is_pill_visible());
+        unsafe {
+            let _ = ShowWindow(cc_hwnd, SW_MINIMIZE);
+        }
+        assert!(
+            hud.is_pill_visible(),
+            "minimizing Control Center must not hide the Floating Pill"
+        );
+        hud.hide_pill();
+        unsafe {
+            let _ = ShowWindow(cc_hwnd, SW_RESTORE);
+        }
+        assert!(
+            !hud.is_pill_visible(),
+            "restoring Control Center must not re-show a pill the user hid"
+        );
+
+        // Explorer delivers tray callbacks as *sent* messages that never reach GetMessageW;
+        // the Control Center wndproc must re-queue them so the runtime pump can route them.
+        let cc_raw = cc_hwnd.0 as isize;
+        std::thread::spawn(move || unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SendNotifyMessageW(
+                HWND(cc_raw as *mut c_void),
+                crate::tray::WM_APP_TRAY,
+                WPARAM(1),
+                LPARAM(WM_LBUTTONUP as isize),
+            );
+        })
+        .join()
+        .expect("sender thread");
+        let mut msg = MSG::default();
+        let mut requeued = false;
+        for _ in 0..50 {
+            // PeekMessageW first dispatches pending cross-thread sent messages to the wndproc.
+            requeued = unsafe {
+                PeekMessageW(
+                    &mut msg,
+                    Some(cc_hwnd),
+                    crate::tray::WM_APP_TRAY,
+                    crate::tray::WM_APP_TRAY,
+                    PM_REMOVE,
+                )
+            }
+            .as_bool();
+            if requeued {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(requeued, "sent WM_APP_TRAY must be re-posted to the queue");
+        assert_eq!(msg.lParam.0 & 0xFFFF, WM_LBUTTONUP as isize);
+
+        drop(hud);
+    }
 
     #[test]
     fn clamp_rect_origin_clamps_smoothly_without_flipping() {

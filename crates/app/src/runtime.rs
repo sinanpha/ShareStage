@@ -79,6 +79,27 @@ pub enum RuntimeError {
     WorkerInit(#[from] std::io::Error),
 }
 
+/// How long Standby keeps an unused GPU pipeline before releasing it.
+const GPU_IDLE_RELEASE: Duration = Duration::from_secs(30);
+
+/// Advances the GPU idle clock. Returns the new idle start and whether the pipeline
+/// should be released now. `needed` resets the clock.
+fn gpu_idle_step(
+    needed: bool,
+    idle_since: Option<Instant>,
+    now: Instant,
+) -> (Option<Instant>, bool) {
+    if needed {
+        return (None, false);
+    }
+    let since = idle_since.unwrap_or(now);
+    if now.saturating_duration_since(since) >= GPU_IDLE_RELEASE {
+        (None, true)
+    } else {
+        (Some(since), false)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct DeviceRecoveryBackoff {
     attempt: usize,
@@ -312,6 +333,8 @@ pub struct ShareStageRuntime {
     hud: HudWindowSet,
     controller: ControllerWindow,
     recovery: Option<DeviceRecoveryState>,
+    /// When the GPU pipeline last became unused in Standby (see `release_gpu_if_idle`).
+    gpu_idle_since: Option<Instant>,
     sink_hwnds: Arc<Mutex<Vec<isize>>>,
     window_icons: HashMap<WindowId, Vec<u8>>,
     auto_resume_safe_since: Option<Instant>,
@@ -399,7 +422,8 @@ impl ShareStageRuntime {
         };
 
         let worker = BackgroundWorker::spawn(controller_hwnd, WM_APP_WORKER_DONE)?;
-        let gpu = GpuPipeline::new(controller_hwnd)?;
+        // No GPU pipeline in Standby: the D3D11 device and driver cost ~30 MB of RAM.
+        // `ensure_gpu` creates it when a pick, a sink or the PiP preview needs it.
 
         let mut runtime = Self {
             config_path,
@@ -417,11 +441,12 @@ impl ShareStageRuntime {
             win_hooks,
             win_hook_rx,
             worker: Some(worker),
-            gpu: Some(gpu),
+            gpu: None,
             hotkeys,
             hud,
             controller,
             recovery: None,
+            gpu_idle_since: None,
             sink_hwnds,
             window_icons: HashMap::new(),
             auto_resume_safe_since: None,
@@ -1006,7 +1031,56 @@ impl ShareStageRuntime {
 
         self.check_auto_resume_after_shield(now);
         self.refresh_pip_preview();
+        self.release_gpu_if_idle(now);
         self.sync_timer_interval();
+    }
+
+    /// Creates the GPU pipeline on first need and returns whether one exists. Fails (and
+    /// leaves the caller's GPU work skipped) while a device recovery is in progress.
+    fn ensure_gpu(&mut self) -> bool {
+        if self.gpu.is_some() {
+            return true;
+        }
+        if self.recovery.is_some() {
+            return false;
+        }
+        let started = Instant::now();
+        match GpuPipeline::new(self.controller.hwnd_raw()) {
+            Ok(gpu) => {
+                self.gpu = Some(gpu);
+                self.gpu_idle_since = None;
+                self.sync_curtain_overlay();
+                tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "gpu_pipeline_created"
+                );
+                self.gpu.is_some()
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "gpu_pipeline_create_failed");
+                false
+            }
+        }
+    }
+
+    /// Drops the GPU pipeline after `GPU_IDLE_RELEASE` in Standby with no sink and no
+    /// PiP preview, so an idle ShareStage holds no D3D11 device.
+    fn release_gpu_if_idle(&mut self, now: Instant) {
+        let Some(gpu) = &self.gpu else {
+            self.gpu_idle_since = None;
+            return;
+        };
+        let needed = self.recovery.is_some()
+            || !matches!(self.stage.state(), StageState::Standby)
+            || gpu.hdmi_sink.is_some()
+            || gpu.teams_sink.is_some()
+            || self.hud.is_pip_visible();
+        let (since, release) = gpu_idle_step(needed, self.gpu_idle_since, now);
+        self.gpu_idle_since = since;
+        if release {
+            self.gpu = None;
+            tracing::info!("gpu_pipeline_released_idle");
+        }
     }
 
     fn poll_hotkeys(&mut self) {
@@ -1121,6 +1195,7 @@ impl ShareStageRuntime {
                         restore_window(hwnd);
                     }
                     let cursor_on = self.cursor_enabled_for_current_state();
+                    self.ensure_gpu();
                     if let Some(gpu) = &mut self.gpu {
                         let idx = WgcCaptureManager::slot_index(slot);
                         gpu.latest_frames[idx] = None;
@@ -1141,6 +1216,13 @@ impl ShareStageRuntime {
                                 self.hud.model_mut().status_banner =
                                     Some(strings::ERR_ELEVATED_WINDOW.to_string());
                             }
+                        }
+                    } else if self.recovery.is_none() {
+                        // No GPU could be created for this pick: roll the stage back
+                        // instead of showing Live with nothing captured.
+                        match slot {
+                            SlotId::A => failed_slot_a = Some((hwnd, false)),
+                            SlotId::B => failed_slot_b = true,
                         }
                     }
                 }
@@ -1311,6 +1393,7 @@ impl ShareStageRuntime {
     }
 
     fn try_attach_hdmi_to_monitor(&mut self, monitor: &MonitorInfo) -> Result<(), RenderError> {
+        self.ensure_gpu();
         let topmost = self.hdmi_topmost;
         let Some(gpu) = &mut self.gpu else {
             return Ok(());
@@ -1508,6 +1591,7 @@ impl ShareStageRuntime {
     }
 
     fn try_open_teams_sink(&mut self) -> Result<(), RenderError> {
+        self.ensure_gpu();
         let (req_w, req_h) = self.desired_teams_resolution();
         let controller_hwnd = self.controller.hwnd_raw();
         let Some(gpu) = &mut self.gpu else {
@@ -1601,6 +1685,9 @@ impl ShareStageRuntime {
             if let Some(gpu) = &mut self.gpu {
                 gpu.pip.reset_priming();
             }
+            return;
+        }
+        if !self.ensure_gpu() {
             return;
         }
 
@@ -2904,6 +2991,29 @@ fn to_wide_nul(s: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unused_gpu_is_released_after_the_idle_grace_period() {
+        let t0 = Instant::now();
+        // First idle tick starts the clock.
+        assert_eq!(gpu_idle_step(false, None, t0), (Some(t0), false));
+        // Still inside the grace period: keep the pipeline.
+        let almost = t0 + GPU_IDLE_RELEASE - Duration::from_millis(1);
+        assert_eq!(gpu_idle_step(false, Some(t0), almost), (Some(t0), false));
+        // Grace period over: release.
+        assert_eq!(
+            gpu_idle_step(false, Some(t0), t0 + GPU_IDLE_RELEASE),
+            (None, true)
+        );
+    }
+
+    #[test]
+    fn needing_the_gpu_resets_the_idle_clock() {
+        let t0 = Instant::now();
+        let late = t0 + GPU_IDLE_RELEASE * 2;
+        assert_eq!(gpu_idle_step(true, Some(t0), late), (None, false));
+        assert_eq!(gpu_idle_step(false, None, late), (Some(late), false));
+    }
 
     #[test]
     fn device_recovery_backoff_matches_100_500_1000_up_to_5_attempts() {

@@ -243,42 +243,17 @@ fn text_mid(
     draw_text_baseline(pm, face, fs, text, x, (mid_y + fs * 0.35).round(), color)
 }
 
-fn draw_app_icon(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, x: f32, y: f32, size: f32) {
-    let rect = RectF {
-        x,
-        y,
-        width: size,
-        height: size,
-    };
-    fill_rounded_rect(pm, rect, 3.5 * cx.scale, cx.accent);
-    let pad = (size * 0.22).round().max(2.0);
-    let inner = (size - pad * 2.0).max(4.0);
-    let gap = (1.5 * cx.scale).round().max(1.0);
-    let left_w = ((inner - gap) * 0.55).max(2.0);
-    let right_x = x + pad + left_w + gap;
-    let right_w = (x + pad + inner - right_x).max(2.0);
-    fill_rounded_rect(
-        pm,
-        RectF {
-            x: x + pad,
-            y: y + pad,
-            width: left_w,
-            height: inner,
-        },
-        1.2 * cx.scale,
-        cx.pal.text_on_accent,
-    );
-    fill_rounded_rect(
-        pm,
-        RectF {
-            x: right_x,
-            y: y + pad,
-            width: right_w,
-            height: inner,
-        },
-        1.2 * cx.scale,
-        cx.pal.text_on_accent,
-    );
+fn draw_app_icon(pm: &mut PixmapMut<'_>, x: f32, y: f32, size: f32) {
+    if let Some(logo) = crate::logo::render_logo(size.round() as u32) {
+        pm.draw_pixmap(
+            x.round() as i32,
+            y.round() as i32,
+            logo.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
 }
 
 fn draw_settings_card(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, rect: RectF, hovered: bool) {
@@ -955,7 +930,7 @@ fn paint_titlebar(
     let th = cx.px(TITLEBAR_HEIGHT);
     let mid_y = th * 0.5;
     let icon_sz = cx.px(16.0);
-    draw_app_icon(pm, cx, cx.px(16.0), ((th - icon_sz) * 0.5).round(), icon_sz);
+    draw_app_icon(pm, cx.px(16.0), ((th - icon_sz) * 0.5).round(), icon_sz);
     text_mid(
         pm,
         FontFace::Regular,
@@ -3039,7 +3014,7 @@ mod tests {
             let mut pip_pm = Pixmap::new(pip_w as u32, pip_h as u32).unwrap();
             paint_pip_flyout(
                 &mut pip_pm.as_mut(),
-                "Đang phát tới HDMI và Teams",
+                strings::PIP_OUTPUT_BOTH,
                 Some(pip),
                 &theme,
                 false,

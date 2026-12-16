@@ -15,9 +15,33 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, IsWindow, LoadCursorW, RegisterClassExW, CS_HREDRAW, CS_VREDRAW, IDC_ARROW,
+    DestroyWindow, GetSystemMetrics, IsWindow, LoadCursorW, LoadImageW, RegisterClassExW,
+    CS_HREDRAW, CS_VREDRAW, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON,
     WNDCLASSEXW, WNDPROC,
 };
+
+/// The ShareStage icon (resource id 1, baked in by `crates/app/build.rs`) at the size of the
+/// system metric `metric`; null when the executable carries none (e.g. test binaries).
+fn app_icon(
+    hinstance: HINSTANCE,
+    metric: windows::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX,
+) -> HICON {
+    let size = unsafe { GetSystemMetrics(metric) };
+    // SAFETY: loads a shared icon resource by ordinal from this module; failure yields null.
+    unsafe {
+        LoadImageW(
+            Some(hinstance),
+            // MAKEINTRESOURCE(1)
+            PCWSTR(std::ptr::without_provenance::<u16>(1)),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )
+    }
+    .map(|h| HICON(h.0))
+    .unwrap_or_default()
+}
 
 pub(crate) const DEFAULT_STAGE_WIDTH: u32 = 1280;
 pub(crate) const DEFAULT_STAGE_HEIGHT: u32 = 720;
@@ -295,6 +319,8 @@ pub(crate) fn register_sink_class(
             lpfnWndProc: wnd_proc,
             hInstance: hinstance,
             hCursor: cursor,
+            hIcon: app_icon(hinstance, SM_CXICON),
+            hIconSm: app_icon(hinstance, SM_CXSMICON),
             hbrBackground: bg,
             lpszClassName: PCWSTR(class_name_wide.as_ptr()),
             ..Default::default()

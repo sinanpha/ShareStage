@@ -1,7 +1,5 @@
 use std::cell::RefCell;
 
-use core_domain::RectF;
-use tiny_skia::Pixmap;
 use windows::Win32::Foundation::{ERROR_INVALID_WINDOW_HANDLE, E_FAIL, HWND};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, GetDC, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER,
@@ -12,11 +10,9 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DestroyIcon, IsWindow, HICON, ICONINFO, WM_APP,
+    CreateIconIndirect, DestroyIcon, GetSystemMetrics, IsWindow, HICON, ICONINFO, SM_CXSMICON,
+    WM_APP,
 };
-
-use crate::gfx::fill_rounded_rect;
-use crate::theme::Theme;
 
 /// Window message delivered to `owner_hwnd` on system tray icon mouse/keyboard events.
 pub const WM_APP_TRAY: u32 = WM_APP + 10;
@@ -51,57 +47,10 @@ fn make_nid(owner_hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-/// Renders the ShareStage split-stage badge into a Win32 `HICON` (caller owns via `DestroyIcon`).
-pub(crate) fn create_sharestage_hicon(
-    size: u32,
-    accent: [u8; 4],
-    on_accent: [u8; 4],
-) -> Option<HICON> {
+/// Renders the ShareStage logo into a Win32 `HICON` (caller owns via `DestroyIcon`).
+pub(crate) fn create_sharestage_hicon(size: u32) -> Option<HICON> {
     let sz = size.clamp(16, 256) as i32;
-    let szf = sz as f32;
-    let mut pm = Pixmap::new(sz as u32, sz as u32)?;
-    let mut pmm = pm.as_mut();
-    let rad = (szf * 0.22).max(2.0);
-    fill_rounded_rect(
-        &mut pmm,
-        RectF {
-            x: 0.0,
-            y: 0.0,
-            width: szf,
-            height: szf,
-        },
-        rad,
-        accent,
-    );
-    let pad = (szf * 0.22).round().max(2.0);
-    let inner = (szf - pad * 2.0).max(4.0);
-    let gap = (szf * 0.09).round().max(1.0);
-    let left_w = ((inner - gap) * 0.55).max(2.0);
-    let right_x = pad + left_w + gap;
-    let right_w = (pad + inner - right_x).max(2.0);
-    let inner_rad = (szf * 0.075).max(1.0);
-    fill_rounded_rect(
-        &mut pmm,
-        RectF {
-            x: pad,
-            y: pad,
-            width: left_w,
-            height: inner,
-        },
-        inner_rad,
-        on_accent,
-    );
-    fill_rounded_rect(
-        &mut pmm,
-        RectF {
-            x: right_x,
-            y: pad,
-            width: right_w,
-            height: inner,
-        },
-        inner_rad,
-        on_accent,
-    );
+    let pm = crate::logo::render_logo(sz as u32)?;
 
     unsafe {
         let bmi = BITMAPINFO {
@@ -181,9 +130,8 @@ impl TrayController {
         }
 
         let (icon, owns_icon) = if hicon.is_invalid() {
-            let theme = Theme::from_system();
-            let fallback = create_sharestage_hicon(32, theme.accent, theme.palette.text_on_accent)
-                .unwrap_or_default();
+            let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+            let fallback = create_sharestage_hicon(size).unwrap_or_default();
             (fallback, !fallback.is_invalid())
         } else {
             (hicon, false)
@@ -278,8 +226,7 @@ mod tests {
 
     #[test]
     fn create_sharestage_hicon_succeeds_and_cleans_up() {
-        let icon = create_sharestage_hicon(32, [0x4C, 0xC2, 0xFF, 255], [0, 0, 0, 255])
-            .expect("create_sharestage_hicon");
+        let icon = create_sharestage_hicon(32).expect("create_sharestage_hicon");
         assert!(!icon.is_invalid());
         unsafe {
             DestroyIcon(icon).expect("DestroyIcon");

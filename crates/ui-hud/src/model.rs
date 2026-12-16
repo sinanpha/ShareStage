@@ -86,6 +86,9 @@ pub struct UiModel {
     pub monitors: Vec<MonitorInfo>,
     pub windows: Vec<PickerWindowEntry>,
     pub pinned_windows: Vec<WindowId>,
+    /// Blocked windows the user unlocked into the safe list for this session, with the rule
+    /// they were unlocked from. A different rule matching later re-blocks the window.
+    pub session_unlocks: Vec<(WindowId, RuleId)>,
     pub hotkey_conflicts: Vec<(String, String)>,
     pub switcher_search: TextInputState,
     pub privacy_add_input: TextInputState,
@@ -218,6 +221,8 @@ pub enum Target {
     SwitcherTogglePin(usize),
     SwitcherToggleBlocked,
     SwitcherUnlockBlocked(usize),
+    /// "Ẩn nhanh" on a session-unlocked safe row: lock it again.
+    SwitcherRelock(usize),
     DialogPrimary,
     DialogCancel,
 }
@@ -247,6 +252,7 @@ impl UiModel {
             monitors: Vec::new(),
             windows: Vec::new(),
             pinned_windows: Vec::new(),
+            session_unlocks: Vec::new(),
             hotkey_conflicts: Vec::new(),
             switcher_search: TextInputState::default(),
             privacy_add_input: TextInputState::default(),
@@ -257,7 +263,7 @@ impl UiModel {
                 ime_composition: None,
                 focused: false,
             },
-            privacy_show_blocked_in_switcher: false,
+            privacy_show_blocked_in_switcher: true,
             privacy_manage_open: false,
             pip_hovered: false,
             busy_keys: HashSet::new(),
@@ -375,6 +381,8 @@ impl UiModel {
         if !entries.is_empty() {
             self.pinned_windows
                 .retain(|pin| entries.iter().any(|e| e.info.id == *pin) || is_alive(*pin));
+            self.session_unlocks
+                .retain(|(id, _)| entries.iter().any(|e| e.info.id == *id) || is_alive(*id));
         }
         self.windows = entries;
     }
@@ -396,7 +404,49 @@ impl UiModel {
             .count()
     }
 
-    /// Returns safe (`Allowed`) windows matching `switcher_search`: pinned windows first in
+    /// Whether `id` was unlocked into the safe list this session (by any rule).
+    pub fn is_session_unlocked(&self, id: WindowId) -> bool {
+        self.session_unlocks.iter().any(|(w, _)| *w == id)
+    }
+
+    /// The rule `entry` was unlocked from, if the user unlocked it this session and it is
+    /// blocked by exactly that rule (or currently allowed by that unlock's grant).
+    pub fn session_unlock_rule(&self, entry: &PickerWindowEntry) -> Option<RuleId> {
+        match &entry.decision {
+            PrivacyDecision::Blocked { rule_id, .. }
+                if self.session_unlocks.contains(&(entry.info.id, *rule_id)) =>
+            {
+                Some(*rule_id)
+            }
+            // While projected, the window's grant makes the runtime report it as Allowed; it
+            // is still a session unlock and keeps its "Ẩn nhanh" button.
+            PrivacyDecision::Allowed => self
+                .session_unlocks
+                .iter()
+                .find(|(w, _)| *w == entry.info.id)
+                .map(|(_, rule_id)| *rule_id),
+            _ => None,
+        }
+    }
+
+    /// Moves `id` back to the blocked list ("Ẩn nhanh").
+    pub fn relock_window(&mut self, id: WindowId) {
+        self.session_unlocks.retain(|(w, _)| *w != id);
+    }
+
+    /// Grant to send before projecting `entry`, if it is a session-unlocked window.
+    fn grant_cmds_for(&self, entry: &PickerWindowEntry) -> Vec<UiCommand> {
+        self.session_unlock_rule(entry)
+            .map(|rule_id| {
+                vec![UiCommand::Stage(StageEvent::GrantTemporaryUnlock {
+                    hwnd: entry.info.id,
+                    rule_id,
+                })]
+            })
+            .unwrap_or_default()
+    }
+
+    /// Returns safe (`Allowed` or session-unlocked) windows matching `switcher_search`: pinned windows first in
     /// pin order, then the rest grouped by app name (stable, so recency holds within an app).
     pub fn filtered_safe_windows(&self) -> Vec<&PickerWindowEntry> {
         let query = self.switcher_search.value.trim().to_lowercase();
@@ -404,7 +454,8 @@ impl UiModel {
             .windows
             .iter()
             .filter(|entry| {
-                matches!(entry.decision, PrivacyDecision::Allowed)
+                (matches!(entry.decision, PrivacyDecision::Allowed)
+                    || self.session_unlock_rule(entry).is_some())
                     && matches_query(&entry.info, &query)
             })
             .collect();
@@ -445,6 +496,7 @@ impl UiModel {
             .iter()
             .filter(|entry| {
                 matches!(entry.decision, PrivacyDecision::Blocked { .. })
+                    && self.session_unlock_rule(entry).is_none()
                     && matches_query(&entry.info, &query)
             })
             .collect()
@@ -901,7 +953,7 @@ impl UiModel {
         vec![UiCommand::SaveConfig(next)]
     }
 
-    fn activate_target(&mut self, target: Target) -> Vec<UiCommand> {
+    pub(crate) fn activate_target(&mut self, target: Target) -> Vec<UiCommand> {
         match target {
             Target::Minimize => vec![UiCommand::MinimizeWindow],
             Target::Maximize => {
@@ -1115,11 +1167,12 @@ impl UiModel {
                 let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
                     return Vec::new();
                 };
-                let mut cmds = vec![UiCommand::Stage(StageEvent::SelectPrimary {
+                let mut cmds = self.grant_cmds_for(&entry);
+                cmds.push(UiCommand::Stage(StageEvent::SelectPrimary {
                     hwnd: entry.info.id,
                     process_name: entry.info.process_name,
                     title: entry.info.title,
-                })];
+                }));
                 self.close_switcher(&mut cmds);
                 cmds
             }
@@ -1127,6 +1180,7 @@ impl UiModel {
                 let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
                     return Vec::new();
                 };
+                let mut cmds = self.grant_cmds_for(&entry);
                 let stage_event = if matches!(self.stage_state, StageState::Live(_)) {
                     StageEvent::SelectSecondary {
                         hwnd: entry.info.id,
@@ -1140,9 +1194,26 @@ impl UiModel {
                         title: entry.info.title,
                     }
                 };
-                let mut cmds = vec![UiCommand::Stage(stage_event)];
+                cmds.push(UiCommand::Stage(stage_event));
                 self.close_switcher(&mut cmds);
                 cmds
+            }
+            Target::SwitcherRelock(idx) => {
+                let Some(id) = self
+                    .filtered_safe_windows()
+                    .get(idx)
+                    .filter(|e| self.session_unlock_rule(e).is_some())
+                    .map(|e| e.info.id)
+                else {
+                    return Vec::new();
+                };
+                self.relock_window(id);
+                if self.keyboard_focus == Some(Target::SwitcherRelock(idx)) {
+                    self.keyboard_focus = Some(Target::SwitcherSearchInput);
+                }
+                vec![UiCommand::Stage(StageEvent::RevokeTemporaryUnlock {
+                    hwnd: id,
+                })]
             }
             Target::SwitcherTogglePin(idx) => {
                 let Some(id) = self.filtered_safe_windows().get(idx).map(|e| e.info.id) else {
@@ -1205,20 +1276,12 @@ impl UiModel {
                                 allow_temporary_grant: true,
                             })]
                         } else {
-                            let mut cmds =
-                                vec![UiCommand::Stage(StageEvent::GrantTemporaryUnlock {
-                                    hwnd,
-                                    rule_id,
-                                })];
-                            if let Some(entry) = self.windows.iter().find(|w| w.info.id == hwnd) {
-                                cmds.push(UiCommand::Stage(StageEvent::SelectPrimary {
-                                    hwnd,
-                                    process_name: entry.info.process_name.clone(),
-                                    title: entry.info.title.clone(),
-                                }));
-                                self.close_switcher(&mut cmds);
+                            // Unlock into the safe list for the session; projecting is a
+                            // separate, deliberate pick.
+                            if !self.session_unlocks.contains(&(hwnd, rule_id)) {
+                                self.session_unlocks.push((hwnd, rule_id));
                             }
-                            cmds
+                            Vec::new()
                         }
                     }
                 }
@@ -1462,13 +1525,13 @@ mod tests {
         m.handle(UiEvent::MouseDown(ox, oy), &dlg_rects);
         let confirm_cmds = m.handle(UiEvent::MouseUp(ox, oy), &dlg_rects);
         assert!(matches!(m.dialog, DialogState::None));
-        assert!(confirm_cmds
-            .iter()
-            .any(|c| matches!(c, UiCommand::Stage(StageEvent::GrantTemporaryUnlock { .. }))));
-        assert!(confirm_cmds
-            .iter()
-            .any(|c| matches!(c, UiCommand::Stage(StageEvent::SelectPrimary { .. }))));
-        assert!(confirm_cmds.contains(&UiCommand::CloseSwitcher));
+        // Confirming moves the window into the safe list for the session; nothing is projected
+        // and the switcher stays open.
+        assert!(confirm_cmds.is_empty());
+        assert!(safe_ids(&m).contains(&103));
+        assert!(m.filtered_blocked_windows().is_empty());
+        assert!(m.is_session_unlocked(WindowId(103)));
+        m.relock_window(WindowId(103));
 
         // Search filtering narrows safe and blocked lists.
         m.switcher_search.paste("slides");
@@ -1928,6 +1991,159 @@ mod tests {
                 other => panic!("expected SaveConfig with {expected}, got {other:?}"),
             }
         }
+    }
+
+    fn unlock_zalo(m: &mut UiModel) {
+        m.activate_target(Target::SwitcherUnlockBlocked(0));
+        assert!(matches!(m.dialog, DialogState::UnlockConfirm { .. }));
+        let cmds = m.activate_target(Target::DialogPrimary);
+        assert!(
+            cmds.is_empty(),
+            "confirming an unlock must not project: {cmds:?}"
+        );
+    }
+
+    fn zalo_row(m: &UiModel) -> usize {
+        m.filtered_safe_windows()
+            .iter()
+            .position(|e| e.info.id == WindowId(103))
+            .expect("unlocked Zalo in the safe list")
+    }
+
+    #[test]
+    fn blocked_section_is_expanded_by_default() {
+        assert!(UiModel::new_for_test().privacy_show_blocked_in_switcher);
+    }
+
+    #[test]
+    fn selecting_session_unlocked_window_grants_before_projecting() {
+        let mut m = UiModel::new_for_test();
+        unlock_zalo(&mut m);
+        let row = zalo_row(&m);
+        let cmds = m.activate_target(Target::SwitcherSelectSafe(row));
+        assert_eq!(
+            cmds[0],
+            UiCommand::Stage(StageEvent::GrantTemporaryUnlock {
+                hwnd: WindowId(103),
+                rule_id: RuleId::Process(0),
+            })
+        );
+        assert_eq!(select_primary_id(&cmds), Some(103));
+        assert!(cmds.contains(&UiCommand::CloseSwitcher));
+        // The unlock outlives the projection: Zalo stays in the safe list.
+        assert!(m.is_session_unlocked(WindowId(103)));
+    }
+
+    #[test]
+    fn splitting_session_unlocked_window_grants_first() {
+        let mut m = UiModel::new_for_test();
+        unlock_zalo(&mut m);
+        let row = zalo_row(&m);
+        let cmds = m.activate_target(Target::SwitcherSplitSafe(row));
+        assert!(matches!(
+            cmds[0],
+            UiCommand::Stage(StageEvent::GrantTemporaryUnlock {
+                hwnd: WindowId(103),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn safe_window_selection_emits_no_grant() {
+        let mut m = UiModel::new_for_test();
+        let cmds = m.activate_target(Target::SwitcherSelectSafe(0));
+        assert!(!cmds
+            .iter()
+            .any(|c| matches!(c, UiCommand::Stage(StageEvent::GrantTemporaryUnlock { .. }))));
+    }
+
+    #[test]
+    fn quick_hide_relocks_and_revokes() {
+        let mut m = UiModel::new_for_test();
+        unlock_zalo(&mut m);
+        let row = zalo_row(&m);
+        let cmds = m.activate_target(Target::SwitcherRelock(row));
+        assert_eq!(
+            cmds,
+            vec![UiCommand::Stage(StageEvent::RevokeTemporaryUnlock {
+                hwnd: WindowId(103),
+            })]
+        );
+        assert!(!m.is_session_unlocked(WindowId(103)));
+        assert!(!safe_ids(&m).contains(&103));
+        assert_eq!(m.filtered_blocked_windows().len(), 1);
+    }
+
+    #[test]
+    fn relock_target_on_a_plain_safe_row_does_nothing() {
+        let mut m = UiModel::new_for_test();
+        assert!(m.activate_target(Target::SwitcherRelock(0)).is_empty());
+    }
+
+    #[test]
+    fn live_unlocked_window_keeps_quick_hide_while_its_grant_allows_it() {
+        let mut m = UiModel::new_for_test();
+        unlock_zalo(&mut m);
+        // While projected, the runtime evaluates Zalo with its grant, so it arrives as Allowed.
+        let mut entries = m.windows.clone();
+        let zalo = entries
+            .iter_mut()
+            .find(|e| e.info.id == WindowId(103))
+            .unwrap();
+        zalo.decision = PrivacyDecision::Allowed;
+        zalo.is_active_primary = true;
+        m.set_windows(entries, |_| true);
+        let row = zalo_row(&m);
+        assert_eq!(
+            m.activate_target(Target::SwitcherRelock(row)),
+            vec![UiCommand::Stage(StageEvent::RevokeTemporaryUnlock {
+                hwnd: WindowId(103),
+            })]
+        );
+    }
+
+    #[test]
+    fn session_unlock_is_tied_to_the_rule_that_matched() {
+        let mut m = UiModel::new_for_test();
+        unlock_zalo(&mut m);
+        let mut entries = m.windows.clone();
+        let zalo = entries
+            .iter_mut()
+            .find(|e| e.info.id == WindowId(103))
+            .unwrap();
+        zalo.decision = PrivacyDecision::Blocked {
+            rule_id: RuleId::TitleKeyword(3),
+            label: "OTP".to_string(),
+        };
+        m.set_windows(entries, |_| true);
+        assert!(
+            !safe_ids(&m).contains(&103),
+            "a different rule must re-block"
+        );
+        assert_eq!(m.filtered_blocked_windows().len(), 1);
+    }
+
+    #[test]
+    fn set_windows_prunes_unlocks_of_closed_windows_only() {
+        let mut m = UiModel::new_for_test();
+        unlock_zalo(&mut m);
+        let without_zalo: Vec<_> = m
+            .windows
+            .iter()
+            .filter(|e| e.info.id != WindowId(103))
+            .cloned()
+            .collect();
+        m.set_windows(without_zalo.clone(), |id| id == WindowId(103));
+        assert!(
+            m.is_session_unlocked(WindowId(103)),
+            "alive but unlisted keeps it"
+        );
+        m.set_windows(without_zalo, |_| false);
+        assert!(
+            !m.is_session_unlocked(WindowId(103)),
+            "closed window drops it"
+        );
     }
 
     fn safe_entry(id: u64, title: &str, process: &str) -> PickerWindowEntry {

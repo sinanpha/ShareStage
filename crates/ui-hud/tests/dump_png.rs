@@ -13,6 +13,15 @@ use ui_hud::{
 const DARK_ACCENT: [u8; 4] = [0x4C, 0xC2, 0xFF, 0xFF];
 const LIGHT_ACCENT: [u8; 4] = [0x00, 0x67, 0xC0, 0xFF];
 
+/// Sample text for the screenshots: English when the English UI is dumped.
+fn sample(vi: &str, en: &str) -> String {
+    if std::env::var("SHARESTAGE_UI_LANG").is_ok_and(|l| l == "en") {
+        en.to_string()
+    } else {
+        vi.to_string()
+    }
+}
+
 fn synthetic_pip_rgba() -> Vec<u8> {
     let mut out = Vec::with_capacity(240 * 135 * 4);
     for y in 0..135u32 {
@@ -74,12 +83,24 @@ fn save_png_rgba(path: &Path, pm: &Pixmap) {
 
 fn populated_model() -> UiModel {
     let mut m = UiModel::new_for_test();
+    for w in &mut m.windows {
+        w.info.title = match w.info.title.as_str() {
+            "Bao_cao_Q4.xlsx - Excel" => {
+                sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel")
+            }
+            "Google Slides: Kế hoạch Q1" => {
+                sample("Google Slides: Kế hoạch Q1", "Google Slides: Q1 Roadmap")
+            }
+            "Nhóm Dự án - Zalo" => sample("Nhóm Dự án - Zalo", "Project Team - Zalo"),
+            t => t.to_string(),
+        };
+    }
     m.hdmi_enabled = true;
     m.teams_enabled = true;
     m.stage_state = StageState::Live(LiveLayout::Single(SlotState {
         hwnd: WindowId(101),
         process_name: "excel.exe".to_string(),
-        title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+        title: sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel"),
         feed: SlotFeed::Live,
     }));
     m
@@ -141,7 +162,10 @@ fn dump_png() {
                 if tab == ControlCenterTab::Hotkeys {
                     m.hotkey_conflicts = vec![(
                         "toggle_freeze".to_string(),
-                        "Đã đăng ký bởi ứng dụng khác".to_string(),
+                        sample(
+                            "Đã đăng ký bởi ứng dụng khác",
+                            "Already used by another app",
+                        ),
                     )];
                 }
                 let rects = compute_control_center_layout(&m, cc_w as f32, cc_h as f32, scale);

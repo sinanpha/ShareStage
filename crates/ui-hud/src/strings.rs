@@ -305,7 +305,8 @@ define_strings! {
     PIP_OUTPUT_HDMI = "Đang phát tới HDMI" | "Presenting to HDMI" | "正在输出到 HDMI" | "HDMI に出力中" | "HDMI로 출력 중";
     PIP_OUTPUT_TEAMS = "Đang phát tới Meet" | "Presenting to Meet" | "正在输出到 Meet" | "Meet に出力中" | "Meet로 출력 중";
     PIP_OUTPUT_NONE = "Chưa bật đầu ra trình chiếu" | "No presentation output on" | "未开启演示输出" | "出力先がオフです" | "켜진 발표 출력 없음";
-    SWITCHER_OUTPUTS_DESC = "HDMI: màn hình phụ, máy chiếu  ·  Meet: cửa sổ để share trong Meet, Teams" | "HDMI: second display or projector  ·  Meet: a window to share in Meet or Teams" | "HDMI：副屏或投影仪  ·  Meet：在 Meet 或 Teams 中共享的窗口" | "HDMI：サブディスプレイ・プロジェクター  ·  Meet：Meet や Teams で共有するウィンドウ" | "HDMI: 보조 디스플레이·프로젝터  ·  Meet: Meet·Teams에서 공유할 창";
+    SWITCHER_OUTPUTS_DESC = "HDMI: chiếu ra màn hình phụ, máy chiếu  ·  Meet: share qua Meet, Teams" | "HDMI: show on a second display or projector  ·  Meet: share through Meet or Teams" | "HDMI：投到副屏或投影仪  ·  Meet：通过 Meet、Teams 共享" | "HDMI：サブディスプレイ・プロジェクターに表示  ·  Meet：Meet や Teams で共有" | "HDMI: 보조 디스플레이·프로젝터에 표시  ·  Meet: Meet·Teams로 공유";
+    SWITCHER_MEET_NEXT_TEMPLATE = "Bước tiếp: vào Meet/Teams bấm Chia sẻ màn hình → chọn “{window}”" | "Next: in Meet or Teams, click Share screen → pick the “{window}” window" | "下一步：在 Meet 或 Teams 中点击共享屏幕 → 选择“{window}”窗口" | "次へ：Meet や Teams で画面を共有 → 「{window}」ウィンドウを選択" | "다음: Meet·Teams에서 화면 공유 → '{window}' 창 선택";
     PIP_UNAVAILABLE = "Xem trước tạm tắt khi ở màn chờ" | "Preview paused while on standby" | "待机时暂停预览" | "待機中はプレビューを停止" | "대기 중에는 미리 보기 일시 중지";
 
     // Spotlight Quick Switcher

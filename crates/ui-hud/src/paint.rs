@@ -206,6 +206,24 @@ fn fill_window_backdrop(pm: &mut PixmapMut<'_>, transparent: bool, solid: Rgba) 
     }
 }
 
+/// The Quick Switcher header's second line and its color: a one-off output hint, the next step
+/// once Meet is on (share the stage window by its exact title), or what each output is for.
+fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
+    if let Some(notice) = &model.output_notice {
+        return (notice.clone(), cx.pal.text);
+    }
+    if model.teams_enabled {
+        let next = strings::SWITCHER_MEET_NEXT_TEMPLATE
+            .get()
+            .replace("{window}", strings::TEAMS_STAGE_WINDOW_TITLE.get());
+        return (next, cx.pal.text2);
+    }
+    (
+        strings::SWITCHER_OUTPUTS_DESC.get().to_string(),
+        cx.pal.text3,
+    )
+}
+
 fn fill_popup_backdrop(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, has_acrylic: bool) {
     pm.data_mut().fill(0);
     let full = RectF {
@@ -2556,12 +2574,10 @@ fn paint_quick_switcher_inner(
         row_top + 16.0 * scale,
         cx.pal.text,
     );
-    // A hint about an output that could not turn on replaces the description, in brighter text.
-    let (desc, desc_color) = match model.output_notice.as_deref() {
-        Some(notice) => (notice, cx.pal.text),
-        None => (strings::SWITCHER_OUTPUTS_DESC.get(), cx.pal.text3),
-    };
-    let desc_fit = fit_text(FontFace::Regular, cx.fs(11.5), desc, text_w);
+    // Second line: what to do next. A hint about an output that could not turn on wins, in
+    // brighter text; with Meet on it names the window to pick in Meet or Teams.
+    let (desc, desc_color) = switcher_header_hint(model, &cx);
+    let desc_fit = fit_text(FontFace::Regular, cx.fs(11.5), &desc, text_w);
     draw_text_baseline(
         pm,
         FontFace::Regular,
@@ -2937,6 +2953,65 @@ mod tests {
             }
         }
         rgba
+    }
+
+    #[test]
+    fn switcher_hint_names_the_window_to_share_once_meet_is_on() {
+        let theme = Theme::dark(DARK_ACCENT);
+        let mut m = UiModel::new_for_test();
+        let cx = PaintCtx::new(&theme, &m, 1.0);
+        let (idle, _) = switcher_header_hint(&m, &cx);
+        assert_eq!(idle, strings::SWITCHER_OUTPUTS_DESC.get());
+
+        m.teams_enabled = true;
+        let cx = PaintCtx::new(&theme, &m, 1.0);
+        let (next, _) = switcher_header_hint(&m, &cx);
+        assert!(
+            next.contains(strings::TEAMS_STAGE_WINDOW_TITLE.get()),
+            "{next}"
+        );
+        assert!(!next.contains("{window}"), "{next}");
+
+        m.output_notice = Some("no second display".into());
+        let cx = PaintCtx::new(&theme, &m, 1.0);
+        let (notice, color) = switcher_header_hint(&m, &cx);
+        assert_eq!(notice, "no second display");
+        assert_eq!(color, theme.palette.text);
+    }
+
+    #[test]
+    #[ignore = "manual: prints whether each language's switcher hints fit on one line"]
+    fn switcher_hints_fit_in_every_language() {
+        use crate::strings::{set_language, Lang};
+        use crate::text::text_width;
+        let theme = Theme::dark(DARK_ACCENT);
+        for lang in [Lang::Vi, Lang::En, Lang::Zh, Lang::Ja, Lang::Ko] {
+            set_language(lang);
+            let mut m = UiModel::new_for_test();
+            m.teams_enabled = true;
+            for scale in [1.0f32, 1.5, 2.0] {
+                let (_, _, rects) = compute_switcher_layout(&m, scale);
+                let hdmi = rects
+                    .iter()
+                    .find(|r| r.target == Target::SwitcherHdmi)
+                    .unwrap();
+                let avail = hdmi.rect.x - 12.0 * scale - 16.0 * scale;
+                let cx = PaintCtx::new(&theme, &m, scale);
+                let mut models = vec![m.clone()];
+                let mut idle = m.clone();
+                idle.teams_enabled = false;
+                models.push(idle);
+                for mm in &models {
+                    let (hint, _) = switcher_header_hint(mm, &cx);
+                    let tw = text_width(FontFace::Regular, cx.fs(11.5), &hint);
+                    println!(
+                        "{lang:?} x{scale} fits={} {tw:.0}/{avail:.0} {hint}",
+                        tw <= avail
+                    );
+                }
+            }
+        }
+        set_language(Lang::Vi);
     }
 
     #[test]

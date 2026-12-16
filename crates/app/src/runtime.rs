@@ -1756,8 +1756,18 @@ impl ShareStageRuntime {
             self.last_disk_config = next_cfg.clone();
         }
 
-        let privacy_changed = next_cfg.privacy != prev_cfg.privacy;
-        if privacy_changed {
+        let hide_hud_changed =
+            next_cfg.privacy.hide_hud_from_capture != prev_cfg.privacy.hide_hud_from_capture;
+        let privacy_rules_changed = next_cfg.privacy.blocked_processes
+            != prev_cfg.privacy.blocked_processes
+            || next_cfg.privacy.blocked_title_keywords != prev_cfg.privacy.blocked_title_keywords
+            || next_cfg.privacy.blocked_title_regexes != prev_cfg.privacy.blocked_title_regexes
+            || next_cfg.privacy.auto_shield_on_title_change
+                != prev_cfg.privacy.auto_shield_on_title_change
+            || next_cfg.privacy.auto_resume_after_shield
+                != prev_cfg.privacy.auto_resume_after_shield
+            || next_cfg.privacy.auto_resume_delay_ms != prev_cfg.privacy.auto_resume_delay_ms;
+        if privacy_rules_changed {
             let (engine, warnings) = PrivacyRuleEngine::from_config(&next_cfg.privacy);
             self.privacy_engine = engine;
             for warn in &warnings {
@@ -1792,11 +1802,16 @@ impl ShareStageRuntime {
             }
         }
 
+        if hide_hud_changed {
+            self.hud
+                .set_exclude_from_capture(self.config.privacy.hide_hud_from_capture);
+        }
+
         if curtain_message_changed {
             self.sync_curtain_overlay();
         }
 
-        if privacy_changed {
+        if privacy_rules_changed {
             for item in self.tracked_watched_windows() {
                 if let Some(new_title) = get_window_title(item.hwnd) {
                     if stored_slot_title(self.stage.state(), item.hwnd).as_deref()

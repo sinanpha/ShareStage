@@ -478,7 +478,11 @@ impl HudWindowSet {
             };
             created_hwnds.push(cc_hwnd);
             attach_tag(cc_hwnd, Rc::clone(&storage), SurfaceKind::ControlCenter);
-            win_platform::apply_exclude_from_capture(cc_hwnd.0 as isize)?;
+            let exclude_from_capture = {
+                let s = unsafe { &*storage.inner.get() };
+                s.model.config.privacy.hide_hud_from_capture
+            };
+            win_platform::set_exclude_from_capture(cc_hwnd.0 as isize, exclude_from_capture)?;
             let cc_scale = dpi_scale_for_hwnd(cc_hwnd);
             let cc_has_mica = style_mica_alt_window(cc_hwnd, theme.is_dark);
 
@@ -513,7 +517,7 @@ impl HudWindowSet {
             };
             created_hwnds.push(pill_hwnd);
             attach_tag(pill_hwnd, Rc::clone(&storage), SurfaceKind::FloatingPill);
-            win_platform::apply_exclude_from_capture(pill_hwnd.0 as isize)?;
+            win_platform::set_exclude_from_capture(pill_hwnd.0 as isize, exclude_from_capture)?;
             let pill_has_acrylic = style_acrylic_popup(pill_hwnd, theme.is_dark);
 
             // 3. PiP Flyout: Acrylic, topmost, toolwindow, no-activate.
@@ -540,7 +544,7 @@ impl HudWindowSet {
             };
             created_hwnds.push(pip_hwnd);
             attach_tag(pip_hwnd, Rc::clone(&storage), SurfaceKind::PipFlyout);
-            win_platform::apply_exclude_from_capture(pip_hwnd.0 as isize)?;
+            win_platform::set_exclude_from_capture(pip_hwnd.0 as isize, exclude_from_capture)?;
             let pip_has_acrylic = style_acrylic_popup(pip_hwnd, theme.is_dark);
 
             // 4. Spotlight Quick Switcher: Acrylic, topmost, toolwindow (activatable for IME/typing).
@@ -570,7 +574,7 @@ impl HudWindowSet {
             };
             created_hwnds.push(sw_hwnd);
             attach_tag(sw_hwnd, Rc::clone(&storage), SurfaceKind::QuickSwitcher);
-            win_platform::apply_exclude_from_capture(sw_hwnd.0 as isize)?;
+            win_platform::set_exclude_from_capture(sw_hwnd.0 as isize, exclude_from_capture)?;
             let sw_has_acrylic = style_acrylic_popup(sw_hwnd, theme.is_dark);
 
             storage.with_mut(|s| {
@@ -797,6 +801,27 @@ impl HudWindowSet {
         }
     }
 
+    /// Updates `SetWindowDisplayAffinity` (`WDA_EXCLUDEFROMCAPTURE` vs `WDA_NONE`) across
+    /// all live HUD windows immediately without restarting the app.
+    pub fn set_exclude_from_capture(&mut self, exclude: bool) {
+        let hwnds = {
+            let s = unsafe { &*self.storage.inner.get() };
+            [s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd]
+        };
+        for hwnd in hwnds {
+            if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                if let Err(err) = win_platform::set_exclude_from_capture(hwnd.0 as isize, exclude) {
+                    tracing::warn!(
+                        hwnd = hwnd.0 as usize,
+                        exclude,
+                        error = ?err,
+                        "failed to update HUD display affinity"
+                    );
+                }
+            }
+        }
+    }
+
     /// Handles `WM_APP_TRAY` callbacks: left-click toggles Control Center, right-click opens `AcrylicMenu`.
     pub fn handle_tray_event(&mut self, lparam: isize, menu_items: Vec<MenuItem>) {
         let msg = (lparam as usize & 0xFFFF) as u32;
@@ -828,9 +853,14 @@ impl HudWindowSet {
                     let _ = GetCursorPos(&mut pt);
                 }
                 let (_, scale) = monitor_work_and_scale_at(pt);
-                let (cc_hwnd, theme, queue_rc) = {
+                let (cc_hwnd, theme, exclude_from_capture, queue_rc) = {
                     let s = unsafe { &*self.storage.inner.get() };
-                    (s.cc.hwnd, s.theme, Rc::clone(&s.queued_menu_actions))
+                    (
+                        s.cc.hwnd,
+                        s.theme,
+                        s.model.config.privacy.hide_hud_from_capture,
+                        Rc::clone(&s.queued_menu_actions),
+                    )
                 };
                 if !cc_hwnd.is_invalid() {
                     unsafe {
@@ -851,9 +881,16 @@ impl HudWindowSet {
                         }
                     }
                 });
-                if let Ok(menu) =
-                    AcrylicMenu::show_at(cc_hwnd, pt.x, pt.y, menu_items, theme, scale, on_select)
-                {
+                if let Ok(menu) = AcrylicMenu::show_at_with_capture(
+                    cc_hwnd,
+                    pt.x,
+                    pt.y,
+                    menu_items,
+                    theme,
+                    scale,
+                    exclude_from_capture,
+                    on_select,
+                ) {
                     self.storage.with_mut(|s| {
                         s.active_menu = Some(menu);
                     });
@@ -2266,6 +2303,28 @@ mod tests {
         hud.close_switcher();
         hud.hide_control_center();
         assert!(!hud.is_pip_visible());
+
+        // Toggling set_exclude_from_capture(false) switches live HUD windows to WDA_NONE,
+        // and set_exclude_from_capture(true) restores WDA_EXCLUDEFROMCAPTURE immediately.
+        hud.set_exclude_from_capture(false);
+        for &hwnd in &hwnds {
+            let mut affinity: u32 = 99;
+            unsafe {
+                GetWindowDisplayAffinity(hwnd, &mut affinity).expect("GetWindowDisplayAffinity");
+            }
+            assert_eq!(
+                affinity, 0,
+                "expected WDA_NONE when hide_hud_from_capture is false"
+            );
+        }
+        hud.set_exclude_from_capture(true);
+        for &hwnd in &hwnds {
+            let mut affinity: u32 = 0;
+            unsafe {
+                GetWindowDisplayAffinity(hwnd, &mut affinity).expect("GetWindowDisplayAffinity");
+            }
+            assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+        }
 
         // Dropping HudWindowSet must cleanly destroy every HWND with zero leaks.
         drop(hud);

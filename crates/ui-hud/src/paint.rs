@@ -1683,6 +1683,12 @@ fn paint_tab_privacy(
                 strings::PRIVACY_SHOW_CURSOR_DESC,
                 model.config.stage.show_cursor_when_live,
             ),
+            (
+                Target::ToggleHideHudFromCapture,
+                strings::PRIVACY_HIDE_HUD_TITLE,
+                strings::PRIVACY_HIDE_HUD_DESC,
+                model.config.privacy.hide_hud_from_capture,
+            ),
         ];
         for (target, title, desc, on) in cards {
             draw_switch_card(pm, cx, content_x, content_w, y, title, desc, on, target);

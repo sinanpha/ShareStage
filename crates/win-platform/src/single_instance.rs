@@ -7,7 +7,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, SW_RESTORE,
-    WDA_EXCLUDEFROMCAPTURE,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 
 /// Named Win32 mutex guard enforcing single-instance execution.
@@ -79,10 +79,21 @@ fn wake_existing_window(existing_class_name: &str) {
     }
 }
 
+/// Sets whether a top-level window is excluded from screen capture
+/// (`WDA_EXCLUDEFROMCAPTURE` when `exclude == true`, `WDA_NONE` when `false`).
+pub fn set_exclude_from_capture(hwnd: isize, exclude: bool) -> windows::core::Result<()> {
+    let hwnd = HWND(hwnd as *mut c_void);
+    let affinity = if exclude {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    unsafe { SetWindowDisplayAffinity(hwnd, affinity) }
+}
+
 /// Marks a top-level window as excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`).
 pub fn apply_exclude_from_capture(hwnd: isize) -> windows::core::Result<()> {
-    let hwnd = HWND(hwnd as *mut c_void);
-    unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }
+    set_exclude_from_capture(hwnd, true)
 }
 
 #[cfg(all(test, feature = "win-integration"))]
@@ -192,6 +203,13 @@ mod tests {
             GetWindowDisplayAffinity(hwnd, &mut affinity).expect("GetWindowDisplayAffinity");
         }
         assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+
+        set_exclude_from_capture(hwnd.0 as isize, false).expect("disable exclude_from_capture");
+        unsafe {
+            GetWindowDisplayAffinity(hwnd, &mut affinity).expect("GetWindowDisplayAffinity");
+        }
+        assert_eq!(affinity, WDA_NONE.0);
+
         assert!(apply_exclude_from_capture(0).is_err());
     }
 }

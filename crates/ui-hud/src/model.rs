@@ -193,6 +193,7 @@ pub enum Target {
     ToggleAutoResume,
     ToggleSmartCursor,
     ToggleShowCursor,
+    ToggleHideHudFromCapture,
     PrivacyManageToggle,
     PrivacyAddInput,
     PrivacyAddSubmit,
@@ -872,6 +873,9 @@ impl UiModel {
             }),
             Target::ToggleShowCursor => self.save_config_with(|cfg| {
                 cfg.stage.show_cursor_when_live = !cfg.stage.show_cursor_when_live;
+            }),
+            Target::ToggleHideHudFromCapture => self.save_config_with(|cfg| {
+                cfg.privacy.hide_hud_from_capture = !cfg.privacy.hide_hud_from_capture;
             }),
             Target::PrivacyManageToggle => {
                 self.privacy_manage_open = !self.privacy_manage_open;
@@ -1720,6 +1724,30 @@ mod tests {
                 assert_eq!(cfg.stage.curtain_style, "slate_text");
             }
             other => panic!("expected SaveConfig with slate_text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn toggle_hide_hud_from_capture_emits_save_config_and_enters_busy_state() {
+        let mut m = UiModel::new_for_test();
+        m.tab = ControlCenterTab::Privacy;
+        assert!(m.config.privacy.hide_hud_from_capture);
+        let rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        let sw = rects
+            .iter()
+            .find(|r| r.target == Target::ToggleHideHudFromCapture)
+            .expect("hide HUD switch rect")
+            .rect;
+
+        m.handle(UiEvent::MouseDown(sw.x + 4.0, sw.y + 4.0), &rects);
+        let cmds = m.handle(UiEvent::MouseUp(sw.x + 4.0, sw.y + 4.0), &rects);
+        assert!(m.is_busy());
+        assert!(m.config.privacy.hide_hud_from_capture); // no premature flip
+        match cmds.as_slice() {
+            [UiCommand::SaveConfig(cfg)] => {
+                assert!(!cfg.privacy.hide_hud_from_capture);
+            }
+            other => panic!("expected SaveConfig with hide_hud_from_capture=false, got {other:?}"),
         }
     }
 }

@@ -64,6 +64,7 @@ pub struct PrivacyConfig {
     pub auto_shield_on_title_change: bool,
     pub auto_resume_after_shield: bool,
     pub auto_resume_delay_ms: u64,
+    pub hide_hud_from_capture: bool,
     pub blocked_processes: Vec<String>,
     pub blocked_title_keywords: Vec<String>,
     pub blocked_title_regexes: Vec<NamedRegexRule>,
@@ -90,6 +91,7 @@ impl Default for PrivacyConfig {
             auto_shield_on_title_change: true,
             auto_resume_after_shield: false,
             auto_resume_delay_ms: 1500,
+            hide_hud_from_capture: true,
             blocked_processes: DEFAULT_BLOCKED_PROCESSES
                 .iter()
                 .map(|proc_name| (*proc_name).to_string())
@@ -379,6 +381,20 @@ mod tests {
         assert_eq!(cfg.general.pill_position, [760, 12]);
         assert_eq!(cfg.privacy.blocked_processes.len(), 12);
         assert_eq!(cfg.privacy.blocked_title_keywords.len(), 15);
+        assert!(cfg.privacy.hide_hud_from_capture);
         assert_eq!(cfg.hotkeys.quick_switcher, "Ctrl+Alt+Space");
+    }
+
+    #[test]
+    fn hide_hud_from_capture_defaults_true_and_persists_false() {
+        let dir = TempDirGuard::new("hide_hud_toggle");
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = AppConfig::default();
+        assert!(cfg.privacy.hide_hud_from_capture);
+        cfg.privacy.hide_hud_from_capture = false;
+        save_config_atomic(&cfg_path, &cfg).expect("save config");
+        let (reloaded, warn) = load_config_or_default(&cfg_path);
+        assert!(warn.is_none());
+        assert!(!reloaded.privacy.hide_hud_from_capture);
     }
 }

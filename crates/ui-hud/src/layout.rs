@@ -184,7 +184,7 @@ pub fn compute_control_center_max_scroll(model: &UiModel, w: f32, h: f32, scale:
         }
         ControlCenterTab::Privacy => {
             if !model.privacy_manage_open {
-                y += 4.0 * (CARD_HEIGHT_DESC + SIBLING_GAP)
+                y += 5.0 * (CARD_HEIGHT_DESC + SIBLING_GAP)
                     + (GROUP_GAP - SIBLING_GAP)
                     + CARD_HEIGHT_DESC
                     + CONTENT_MARGIN;
@@ -455,6 +455,7 @@ pub fn compute_control_center_layout(
                     Target::ToggleAutoResume,
                     Target::ToggleSmartCursor,
                     Target::ToggleShowCursor,
+                    Target::ToggleHideHudFromCapture,
                 ] {
                     ctx.push(
                         target,

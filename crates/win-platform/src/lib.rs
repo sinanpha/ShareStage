@@ -11,7 +11,9 @@ pub use cursor_guard::{evaluate_cursor_visibility, window_under_cursor_root, Sma
 pub use hooks::{TrackedHwndFilter, WinEventHooks, WinHookEvent};
 pub use icon::extract_window_icon_rgba;
 pub use monitors::{enumerate_monitors, pick_hdmi_monitor};
-pub use single_instance::{apply_exclude_from_capture, SingleInstanceGuard};
+pub use single_instance::{
+    apply_exclude_from_capture, set_exclude_from_capture, SingleInstanceGuard,
+};
 pub use theme_reg::{parse_accent_palette, read_windows_theme, WindowsThemeInfo};
 pub use watchdog::{TitleWatchdog, WatchdogTrigger, WatchedWindow};
 pub use windows_enum::{

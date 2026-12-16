@@ -81,6 +81,8 @@ define_strings! {
     PRIVACY_SMART_CURSOR_DESC = "Khán giả không thấy chuột khi bạn thao tác ứng dụng đè lên";
     PRIVACY_SHOW_CURSOR_TITLE = "Hiện con trỏ khi trình chiếu";
     PRIVACY_SHOW_CURSOR_DESC = "Hiển thị mũi tên chuột trên cửa sổ đang chia sẻ";
+    PRIVACY_HIDE_HUD_TITLE = "Ẩn giao diện điều khiển khỏi chụp và chia sẻ";
+    PRIVACY_HIDE_HUD_DESC = "Tắt tạm mục này khi bạn muốn chụp ảnh giao diện ShareStage";
     PRIVACY_BLOCKLIST_TITLE = "Ứng dụng và từ khóa bị khóa mặc định";
     PRIVACY_BLOCKLIST_DESC_TEMPLATE = "{apps} ứng dụng và {keywords} từ khóa tiêu đề đang được chặn";
     PRIVACY_MANAGE_BUTTON = "Quản lý";

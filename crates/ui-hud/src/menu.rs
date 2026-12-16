@@ -442,7 +442,8 @@ pub struct AcrylicMenu {
 }
 
 impl AcrylicMenu {
-    /// Creates and displays an Acrylic popup menu anchored near `(anchor_x, anchor_y)`.
+    /// Creates and displays an Acrylic popup menu anchored near `(anchor_x, anchor_y)`,
+    /// excluding it from screen capture by default.
     pub fn show_at(
         owner: HWND,
         anchor_x: i32,
@@ -450,6 +451,24 @@ impl AcrylicMenu {
         items: Vec<MenuItem>,
         theme: Theme,
         scale: f32,
+        on_select: Box<dyn FnOnce(MenuAction)>,
+    ) -> windows::core::Result<Self> {
+        Self::show_at_with_capture(
+            owner, anchor_x, anchor_y, items, theme, scale, true, on_select,
+        )
+    }
+
+    /// Creates and displays an Acrylic popup menu anchored near `(anchor_x, anchor_y)` with
+    /// explicit screen-capture exclusion control.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_at_with_capture(
+        owner: HWND,
+        anchor_x: i32,
+        anchor_y: i32,
+        items: Vec<MenuItem>,
+        theme: Theme,
+        scale: f32,
+        exclude_from_capture: bool,
         on_select: Box<dyn FnOnce(MenuAction)>,
     ) -> windows::core::Result<Self> {
         if items.is_empty() {
@@ -491,7 +510,9 @@ impl AcrylicMenu {
             )?
         };
 
-        if let Err(err) = win_platform::apply_exclude_from_capture(hwnd.0 as isize) {
+        if let Err(err) =
+            win_platform::set_exclude_from_capture(hwnd.0 as isize, exclude_from_capture)
+        {
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }

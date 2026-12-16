@@ -11,10 +11,56 @@ use std::fmt;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// A UI language.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
     Vi,
     En,
+    Zh,
+    Ja,
+    Ko,
+}
+
+impl Lang {
+    /// Every UI language, in the order the language list shows them.
+    pub const ALL: [Lang; 5] = [Lang::Vi, Lang::En, Lang::Zh, Lang::Ja, Lang::Ko];
+
+    /// The config value for this language (`general.language`).
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::Vi => "vi",
+            Lang::En => "en",
+            Lang::Zh => "zh",
+            Lang::Ja => "ja",
+            Lang::Ko => "ko",
+        }
+    }
+
+    /// The language's name in itself, as language lists show it.
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Lang::Vi => "Tiếng Việt",
+            Lang::En => "English",
+            Lang::Zh => "中文",
+            Lang::Ja => "日本語",
+            Lang::Ko => "한국어",
+        }
+    }
+
+    /// The locale text is shaped for, so shared Han characters take each language's form.
+    pub fn locale(self) -> &'static str {
+        match self {
+            Lang::Vi => "vi-VN",
+            Lang::En => "en-US",
+            Lang::Zh => "zh-CN",
+            Lang::Ja => "ja-JP",
+            Lang::Ko => "ko-KR",
+        }
+    }
+
+    /// The language for a config code, if it is one.
+    pub fn from_code(code: &str) -> Option<Lang> {
+        Lang::ALL.into_iter().find(|l| l.code() == code)
+    }
 }
 
 static LANG: AtomicU8 = AtomicU8::new(0);
@@ -26,20 +72,21 @@ pub fn set_language(lang: Lang) {
 
 /// The current UI language (Vietnamese until [`set_language`] is called).
 pub fn language() -> Lang {
-    if LANG.load(Ordering::Relaxed) == Lang::En as u8 {
-        Lang::En
-    } else {
-        Lang::Vi
-    }
+    let v = LANG.load(Ordering::Relaxed);
+    Lang::ALL
+        .into_iter()
+        .find(|l| *l as u8 == v)
+        .unwrap_or(Lang::Vi)
 }
 
-/// Maps a Windows LANGID to a UI language: Vietnamese for Vietnamese, English otherwise.
+/// Maps a Windows LANGID to a UI language (English for languages the UI does not have).
 pub fn lang_for_langid(langid: u16) -> Lang {
-    const LANG_VIETNAMESE: u16 = 0x2A;
-    if langid & 0x3FF == LANG_VIETNAMESE {
-        Lang::Vi
-    } else {
-        Lang::En
+    match langid & 0x3FF {
+        0x2A => Lang::Vi,
+        0x04 => Lang::Zh,
+        0x11 => Lang::Ja,
+        0x12 => Lang::Ko,
+        _ => Lang::En,
     }
 }
 
@@ -49,21 +96,28 @@ pub fn system_language() -> Lang {
     lang_for_langid(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
 }
 
-/// The UI language for a config `language` value: `"vi"`, `"en"`, or anything else (normally
-/// `"auto"`) for the Windows display language.
+/// The UI language for a config `language` value: a language code, or anything else
+/// (normally `"auto"`) for the Windows display language.
 pub fn resolve_language(setting: &str) -> Lang {
-    match setting {
-        "vi" => Lang::Vi,
-        "en" => Lang::En,
-        _ => system_language(),
+    Lang::from_code(setting).unwrap_or_else(system_language)
+}
+
+/// The label for a config `language` value: "Automatic" or the language's own name.
+pub fn language_setting_label(setting: &str) -> &'static str {
+    match Lang::from_code(setting) {
+        Some(lang) => lang.native_name(),
+        None => LANGUAGE_AUTO.get(),
     }
 }
 
-/// One UI string in both languages.
+/// One UI string in every UI language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Text {
     pub vi: &'static str,
     pub en: &'static str,
+    pub zh: &'static str,
+    pub ja: &'static str,
+    pub ko: &'static str,
 }
 
 impl Text {
@@ -77,6 +131,9 @@ impl Text {
         match lang {
             Lang::Vi => self.vi,
             Lang::En => self.en,
+            Lang::Zh => self.zh,
+            Lang::Ja => self.ja,
+            Lang::Ko => self.ko,
         }
     }
 }
@@ -95,10 +152,10 @@ impl fmt::Display for Text {
 }
 
 macro_rules! define_strings {
-    ($( $(#[$meta:meta])* $name:ident = $vi:literal | $en:literal; )*) => {
+    ($( $(#[$meta:meta])* $name:ident = $vi:literal | $en:literal | $zh:literal | $ja:literal | $ko:literal; )*) => {
         $(
             $(#[$meta])*
-            pub static $name: Text = Text { vi: $vi, en: $en };
+            pub static $name: Text = Text { vi: $vi, en: $en, zh: $zh, ja: $ja, ko: $ko };
         )*
         static ALL_TEXTS: &[&Text] = &[
             $(&$name),*
@@ -108,202 +165,206 @@ macro_rules! define_strings {
 
 define_strings! {
     // Application & Chrome
-    APP_NAME = "ShareStage" | "ShareStage";
-    TEAMS_STAGE_WINDOW_TITLE = "ShareStage — Chọn cửa sổ này để share" | "ShareStage — Pick this window to share";
-    NAV_PRESENT = "Trình chiếu" | "Present";
-    NAV_PRIVACY = "Riêng tư" | "Privacy";
-    NAV_HOTKEYS = "Phím tắt" | "Shortcuts";
-    NAV_DISPLAY = "Hiển thị" | "Display";
-    NAV_SETTINGS = "Cài đặt" | "Settings";
-    NAV_EXIT = "Thoát" | "Exit";
-    NAV_TOGGLE_TOOLTIP = "Thu gọn hoặc mở rộng thanh điều hướng" | "Collapse or expand navigation";
+    APP_NAME = "ShareStage" | "ShareStage" | "ShareStage" | "ShareStage" | "ShareStage";
+    TEAMS_STAGE_WINDOW_TITLE = "ShareStage · Trình chiếu" | "ShareStage · Presenting" | "ShareStage · 演示" | "ShareStage · プレゼン" | "ShareStage · 발표";
+    NAV_PRESENT = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
+    NAV_PRIVACY = "Riêng tư" | "Privacy" | "隐私" | "プライバシー" | "개인정보";
+    NAV_HOTKEYS = "Phím tắt" | "Shortcuts" | "快捷键" | "ショートカット" | "단축키";
+    NAV_DISPLAY = "Hiển thị" | "Display" | "显示" | "表示" | "디스플레이";
+    NAV_SETTINGS = "Cài đặt" | "Settings" | "设置" | "設定" | "설정";
+    NAV_EXIT = "Thoát" | "Exit" | "退出" | "終了" | "종료";
+    NAV_TOGGLE_TOOLTIP = "Thu gọn hoặc mở rộng thanh điều hướng" | "Collapse or expand navigation" | "折叠或展开导航" | "ナビゲーションの折りたたみ・展開" | "탐색 접기 또는 펼치기";
 
     // Common Controls
-    ON = "Bật" | "On";
-    OFF = "Tắt" | "Off";
-    WORKING = "Đang áp dụng…" | "Applying…";
-    CLOSE = "Đóng" | "Close";
-    CANCEL = "Huỷ" | "Cancel";
-    DONE = "Xong" | "Done";
-    ADD = "Thêm" | "Add";
-    REMOVE = "Xóa" | "Remove";
-    CHANGE = "Đổi" | "Change";
-    RESTORE_DEFAULTS = "Khôi phục mặc định" | "Restore defaults";
-    VERSION_TEMPLATE = "Phiên bản {v}" | "Version {v}";
+    ON = "Bật" | "On" | "开" | "オン" | "켬";
+    OFF = "Tắt" | "Off" | "关" | "オフ" | "끔";
+    WORKING = "Đang áp dụng…" | "Applying…" | "正在应用…" | "適用中…" | "적용 중…";
+    CLOSE = "Đóng" | "Close" | "关闭" | "閉じる" | "닫기";
+    CANCEL = "Huỷ" | "Cancel" | "取消" | "キャンセル" | "취소";
+    DONE = "Xong" | "Done" | "完成" | "完了" | "완료";
+    ADD = "Thêm" | "Add" | "添加" | "追加" | "추가";
+    REMOVE = "Xóa" | "Remove" | "删除" | "削除" | "삭제";
+    CHANGE = "Đổi" | "Change" | "更改" | "変更" | "변경";
+    RESTORE_DEFAULTS = "Khôi phục mặc định" | "Restore defaults" | "恢复默认" | "既定に戻す" | "기본값 복원";
+    VERSION_TEMPLATE = "Phiên bản {v}" | "Version {v}" | "版本 {v}" | "バージョン {v}" | "버전 {v}";
 
     // Control Center Tab 1: Trình chiếu (Present)
-    PRESENT_TITLE = "Trình chiếu" | "Present";
-    PRESENT_PREVIEW_HEADING = "Xem trước trực tiếp" | "Live preview";
-    PRESENT_NO_SOURCE = "Chưa chọn cửa sổ nào" | "No window selected";
-    PRESENT_STATUS_STANDBY = "Sẵn sàng trình chiếu" | "Ready to present";
-    PRESENT_STATUS_LIVE_SINGLE = "Đang chiếu 1 cửa sổ" | "Presenting 1 window";
-    PRESENT_STATUS_LIVE_SPLIT = "Đang chiếu chia đôi 2 cửa sổ" | "Presenting 2 windows side by side";
-    PRESENT_STATUS_FROZEN = "Đang đóng băng màn chiếu" | "Presentation frozen";
-    PRESENT_STATUS_SOFT_MINIMIZED = "Cửa sổ đang thu nhỏ — đang giữ khung hình cuối" | "Window minimized — holding the last frame";
-    PRESENT_STATUS_CURTAIN = "Đang bật màn che" | "Privacy curtain on";
-    PRESENT_STATUS_AUTO_SHIELDED = "Đã tự che vì phát hiện tab nhạy cảm" | "Covered automatically: a sensitive window was detected";
-    ACTION_SWITCH_WINDOW = "Đổi cửa sổ" | "Switch window";
-    ACTION_FREEZE = "Đóng băng" | "Freeze";
-    ACTION_UNFREEZE = "Tiếp tục chiếu" | "Resume presenting";
-    ACTION_CURTAIN_ON = "Che màn" | "Cover screen";
-    ACTION_CURTAIN_OFF = "Mở màn che" | "Remove cover";
-    ACTION_RESUME_SHIELD = "Tiếp tục" | "Resume";
-    ACTION_RESTORE_WINDOW = "Mở lại" | "Reopen";
-    LAYOUT_SINGLE = "1 cửa sổ" | "1 window";
-    LAYOUT_SPLIT = "Chia đôi" | "Split";
-    LAYOUT_SPLIT_50_50 = "50 / 50" | "50 / 50";
-    LAYOUT_SPLIT_60_40 = "60 / 40" | "60 / 40";
-    LAYOUT_SPLIT_40_60 = "40 / 60" | "40 / 60";
-    HDMI_CARD_TITLE = "Máy chiếu HDMI" | "HDMI projector";
-    HDMI_CARD_DESC_CONNECTED = "Đang phát lên màn hình mở rộng" | "Presenting on the extended display";
-    HDMI_CARD_DESC_DISCONNECTED = "Chưa phát hiện màn hình phụ" | "No second display detected";
-    TEAMS_CARD_TITLE = "Cửa sổ Meet" | "Meet window";
-    TEAMS_CARD_DESC_ON = "Đang mở cửa sổ chia sẻ cho Google Meet (dùng được cả với Teams)" | "Sharing window open for Google Meet (works with Teams too)";
-    TEAMS_CARD_DESC_OFF = "Bật để tạo cửa sổ chia sẻ riêng cho họp trực tuyến" | "Turn on to create a dedicated window to share in online meetings";
-    TEAMS_TUCK_BUTTON = "Ẩn xuống nền" | "Send to back";
+    PRESENT_TITLE = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
+    PRESENT_PREVIEW_HEADING = "Xem trước trực tiếp" | "Live preview" | "实时预览" | "ライブプレビュー" | "실시간 미리 보기";
+    PRESENT_NO_SOURCE = "Chưa chọn cửa sổ nào" | "No window selected" | "未选择窗口" | "ウィンドウが選択されていません" | "선택한 창 없음";
+    PRESENT_STATUS_STANDBY = "Sẵn sàng trình chiếu" | "Ready to present" | "准备演示" | "発表の準備完了" | "발표 준비됨";
+    PRESENT_STATUS_LIVE_SINGLE = "Đang chiếu 1 cửa sổ" | "Presenting 1 window" | "正在演示 1 个窗口" | "1 つのウィンドウを表示中" | "창 1개 발표 중";
+    PRESENT_STATUS_LIVE_SPLIT = "Đang chiếu chia đôi 2 cửa sổ" | "Presenting 2 windows side by side" | "正在并排演示 2 个窗口" | "2 つのウィンドウを並べて表示中" | "창 2개를 나란히 발표 중";
+    PRESENT_STATUS_FROZEN = "Đang đóng băng màn chiếu" | "Presentation frozen" | "演示已冻结" | "表示を一時停止中" | "화면 고정됨";
+    PRESENT_STATUS_SOFT_MINIMIZED = "Cửa sổ đang thu nhỏ — đang giữ khung hình cuối" | "Window minimized — holding the last frame" | "窗口已最小化 — 保留最后一帧" | "ウィンドウ最小化中 — 最後のフレームを保持" | "창 최소화됨 — 마지막 화면 유지";
+    PRESENT_STATUS_CURTAIN = "Đang bật màn che" | "Privacy curtain on" | "隐私幕布已开启" | "プライバシーカーテン表示中" | "가림 화면 켜짐";
+    PRESENT_STATUS_AUTO_SHIELDED = "Đã tự che vì phát hiện tab nhạy cảm" | "Covered automatically: a sensitive window was detected" | "检测到敏感窗口，已自动遮挡" | "機密ウィンドウを検出したため自動で隠しました" | "민감한 창이 감지되어 자동으로 가렸습니다";
+    ACTION_SWITCH_WINDOW = "Đổi cửa sổ" | "Switch window" | "切换窗口" | "ウィンドウ切替" | "창 전환";
+    ACTION_FREEZE = "Đóng băng" | "Freeze" | "冻结" | "一時停止" | "고정";
+    ACTION_UNFREEZE = "Tiếp tục chiếu" | "Resume presenting" | "继续演示" | "表示を再開" | "발표 재개";
+    ACTION_CURTAIN_ON = "Che màn" | "Cover screen" | "遮挡屏幕" | "画面を隠す" | "화면 가리기";
+    ACTION_CURTAIN_OFF = "Mở màn che" | "Remove cover" | "取消遮挡" | "隠すのをやめる" | "가림 해제";
+    ACTION_RESUME_SHIELD = "Tiếp tục" | "Resume" | "继续" | "再開" | "재개";
+    ACTION_RESTORE_WINDOW = "Mở lại" | "Reopen" | "重新打开" | "再表示" | "다시 열기";
+    LAYOUT_SINGLE = "1 cửa sổ" | "1 window" | "1 个窗口" | "1 画面" | "창 1개";
+    LAYOUT_SPLIT = "Chia đôi" | "Split" | "分屏" | "分割" | "분할";
+    LAYOUT_SPLIT_50_50 = "50 / 50" | "50 / 50" | "50 / 50" | "50 / 50" | "50 / 50";
+    LAYOUT_SPLIT_60_40 = "60 / 40" | "60 / 40" | "60 / 40" | "60 / 40" | "60 / 40";
+    LAYOUT_SPLIT_40_60 = "40 / 60" | "40 / 60" | "40 / 60" | "40 / 60" | "40 / 60";
+    HDMI_CARD_TITLE = "Máy chiếu HDMI" | "HDMI projector" | "HDMI 投影" | "HDMI プロジェクター" | "HDMI 프로젝터";
+    HDMI_CARD_DESC_CONNECTED = "Đang phát lên màn hình mở rộng" | "Presenting on the extended display" | "正在扩展屏幕上演示" | "拡張ディスプレイに表示中" | "확장 디스플레이에 발표 중";
+    HDMI_CARD_DESC_DISCONNECTED = "Chưa phát hiện màn hình phụ" | "No second display detected" | "未检测到第二块屏幕" | "2 台目のディスプレイが見つかりません" | "보조 디스플레이가 감지되지 않음";
+    TEAMS_CARD_TITLE = "Cửa sổ Meet" | "Meet window" | "Meet 窗口" | "Meet ウィンドウ" | "Meet 창";
+    TEAMS_CARD_DESC_ON = "Đang mở cửa sổ chia sẻ cho Google Meet (dùng được cả với Teams)" | "Sharing window open for Google Meet (works with Teams too)" | "Google Meet 共享窗口已打开（也适用于 Teams）" | "Google Meet 用の共有ウィンドウを表示中 (Teams でも使えます)" | "Google Meet용 공유 창이 열려 있음(Teams에서도 사용 가능)";
+    TEAMS_CARD_DESC_OFF = "Bật để tạo cửa sổ chia sẻ riêng cho họp trực tuyến" | "Turn on to create a dedicated window to share in online meetings" | "开启后为在线会议创建专用共享窗口" | "オンにするとオンライン会議用の共有ウィンドウを作成します" | "켜면 온라인 회의용 공유 창을 만듭니다";
+    TEAMS_TUCK_BUTTON = "Ẩn xuống nền" | "Send to back" | "移到后面" | "背面へ" | "뒤로 보내기";
 
     // Control Center Tab 2: Riêng tư (Privacy)
-    PRIVACY_TITLE = "Riêng tư" | "Privacy";
-    PRIVACY_SMART_CURSOR_TITLE = "Ẩn con trỏ trên cửa sổ riêng tư" | "Hide the pointer over private windows";
-    PRIVACY_SMART_CURSOR_DESC = "Khán giả không thấy chuột khi bạn thao tác ứng dụng đè lên" | "Your audience does not see the mouse while you use an app on top";
-    PRIVACY_SHOW_CURSOR_TITLE = "Hiện con trỏ khi trình chiếu" | "Show the pointer while presenting";
-    PRIVACY_SHOW_CURSOR_DESC = "Hiển thị mũi tên chuột trên cửa sổ đang chia sẻ" | "Show the mouse arrow on the shared window";
-    PRIVACY_HIDE_HUD_TITLE = "Ẩn giao diện điều khiển khỏi chụp và chia sẻ" | "Hide the controls from captures and sharing";
-    PRIVACY_HIDE_HUD_DESC = "Tắt tạm mục này khi bạn muốn chụp ảnh giao diện ShareStage" | "Turn this off for a moment to take screenshots of ShareStage";
-    PRIVACY_BLOCKLIST_TITLE = "Ứng dụng bị khóa mặc định" | "Apps blocked by default";
-    PRIVACY_BLOCKLIST_DESC_TEMPLATE = "{apps} ứng dụng đang được chặn" | "{apps} apps are blocked";
-    PRIVACY_MANAGE_BUTTON = "Quản lý" | "Manage";
-    PRIVACY_BACK_BUTTON = "Quay lại" | "Back";
-    PRIVACY_PROCESS_INPUT_HINT = "Nhập tên tiến trình, ví dụ zalo.exe" | "Type a process name, e.g. zalo.exe";
-    PRIVACY_PROCESSES_SECTION = "Tiến trình luôn bị chặn" | "Processes always blocked";
-    PRIVACY_REGEX_NOTE = "Các quy tắc regex nâng cao được quản lý trong config.toml" | "Advanced regex rules are managed in config.toml";
+    PRIVACY_TITLE = "Riêng tư" | "Privacy" | "隐私" | "プライバシー" | "개인정보";
+    PRIVACY_SMART_CURSOR_TITLE = "Ẩn con trỏ trên cửa sổ riêng tư" | "Hide the pointer over private windows" | "在私密窗口上隐藏指针" | "非公開ウィンドウ上でポインターを隠す" | "비공개 창 위에서 포인터 숨기기";
+    PRIVACY_SMART_CURSOR_DESC = "Khán giả không thấy chuột khi bạn thao tác ứng dụng đè lên" | "Your audience does not see the mouse while you use an app on top" | "你在上层操作应用时，观众看不到鼠标" | "上に重ねたアプリを操作中、視聴者にマウスは見えません" | "위에 띄운 앱을 조작할 때 시청자에게 마우스가 보이지 않습니다";
+    PRIVACY_SHOW_CURSOR_TITLE = "Hiện con trỏ khi trình chiếu" | "Show the pointer while presenting" | "演示时显示指针" | "発表中にポインターを表示" | "발표 중 포인터 표시";
+    PRIVACY_SHOW_CURSOR_DESC = "Hiển thị mũi tên chuột trên cửa sổ đang chia sẻ" | "Show the mouse arrow on the shared window" | "在共享窗口上显示鼠标箭头" | "共有中のウィンドウにマウス矢印を表示" | "공유 중인 창에 마우스 화살표 표시";
+    PRIVACY_HIDE_HUD_TITLE = "Ẩn giao diện điều khiển khỏi chụp và chia sẻ" | "Hide the controls from captures and sharing" | "在截图和共享中隐藏控制界面" | "操作画面をキャプチャと共有から隠す" | "캡처와 공유에서 컨트롤 숨기기";
+    PRIVACY_HIDE_HUD_DESC = "Tắt tạm mục này khi bạn muốn chụp ảnh giao diện ShareStage" | "Turn this off for a moment to take screenshots of ShareStage" | "需要截取 ShareStage 界面时可暂时关闭" | "ShareStage の画面を撮影したいときは一時的にオフにします" | "ShareStage 화면을 캡처하려면 잠시 끄세요";
+    PRIVACY_BLOCKLIST_TITLE = "Ứng dụng bị khóa mặc định" | "Apps blocked by default" | "默认屏蔽的应用" | "既定でブロックするアプリ" | "기본으로 차단된 앱";
+    PRIVACY_BLOCKLIST_DESC_TEMPLATE = "{apps} ứng dụng đang được chặn" | "{apps} apps are blocked" | "已屏蔽 {apps} 个应用" | "{apps} 個のアプリをブロック中" | "앱 {apps}개 차단 중";
+    PRIVACY_MANAGE_BUTTON = "Quản lý" | "Manage" | "管理" | "管理" | "관리";
+    PRIVACY_BACK_BUTTON = "Quay lại" | "Back" | "返回" | "戻る" | "뒤로";
+    PRIVACY_PROCESS_INPUT_HINT = "Nhập tên tiến trình, ví dụ zalo.exe" | "Type a process name, e.g. zalo.exe" | "输入进程名，例如 zalo.exe" | "プロセス名を入力 (例: zalo.exe)" | "프로세스 이름 입력, 예: zalo.exe";
+    PRIVACY_PROCESSES_SECTION = "Tiến trình luôn bị chặn" | "Processes always blocked" | "始终屏蔽的进程" | "常にブロックするプロセス" | "항상 차단할 프로세스";
+    PRIVACY_REGEX_NOTE = "Các quy tắc regex nâng cao được quản lý trong config.toml" | "Advanced regex rules are managed in config.toml" | "高级正则规则在 config.toml 中管理" | "高度な正規表現ルールは config.toml で管理します" | "고급 정규식 규칙은 config.toml에서 관리합니다";
 
     // Control Center Tab 3: Phím tắt (Hotkeys)
-    HOTKEYS_TITLE = "Phím tắt" | "Shortcuts";
-    HOTKEYS_CHANGE_BUTTON = "Đổi phím" | "Change";
-    HOTKEYS_RECORDING_PROMPT = "Nhấn tổ hợp phím mới, hoặc Esc để huỷ" | "Press a new key combination, or Esc to cancel";
-    HOTKEYS_CONFLICT_PREFIX = "Trùng phím với ứng dụng khác" | "Already used by another app";
-    HK_QUICK_SWITCHER = "Mở bảng đổi cửa sổ" | "Open the window switcher";
-    HK_TOGGLE_FREEZE = "Đóng băng hoặc tiếp tục khung hình" | "Freeze or resume the picture";
-    HK_TOGGLE_CURTAIN = "Bật hoặc tắt màn che riêng tư" | "Turn the privacy curtain on or off";
-    HK_TOGGLE_HDMI = "Bật hoặc tắt máy chiếu HDMI" | "Turn the HDMI projector on or off";
-    HK_TOGGLE_TEAMS = "Mở hoặc ẩn cửa sổ Meet" | "Open or hide the Meet window";
-    HK_TOGGLE_SPLIT = "Đổi bố cục 1 cửa sổ và chia đôi" | "Switch between 1 window and split";
-    HK_RESUME_SHIELD = "Tiếp tục chiếu sau khi tự che" | "Resume after an automatic cover";
+    HOTKEYS_TITLE = "Phím tắt" | "Shortcuts" | "快捷键" | "ショートカット" | "단축키";
+    HOTKEYS_CHANGE_BUTTON = "Đổi phím" | "Change" | "更改" | "変更" | "변경";
+    HOTKEYS_RECORDING_PROMPT = "Nhấn tổ hợp phím mới, hoặc Esc để huỷ" | "Press a new key combination, or Esc to cancel" | "按下新的组合键，或按 Esc 取消" | "新しいキーの組み合わせを押すか、Esc でキャンセル" | "새 키 조합을 누르거나 Esc로 취소";
+    HOTKEYS_CONFLICT_PREFIX = "Trùng phím với ứng dụng khác" | "Already used by another app" | "已被其他应用占用" | "他のアプリで使用中" | "다른 앱에서 사용 중";
+    HK_QUICK_SWITCHER = "Mở bảng đổi cửa sổ" | "Open the window switcher" | "打开窗口切换器" | "ウィンドウ切替を開く" | "창 전환기 열기";
+    HK_TOGGLE_FREEZE = "Đóng băng hoặc tiếp tục khung hình" | "Freeze or resume the picture" | "冻结或恢复画面" | "画面の一時停止・再開" | "화면 고정 또는 재개";
+    HK_TOGGLE_CURTAIN = "Bật hoặc tắt màn che riêng tư" | "Turn the privacy curtain on or off" | "开启或关闭隐私幕布" | "プライバシーカーテンのオン・オフ" | "가림 화면 켜기/끄기";
+    HK_TOGGLE_HDMI = "Bật hoặc tắt máy chiếu HDMI" | "Turn the HDMI projector on or off" | "开启或关闭 HDMI 投影" | "HDMI プロジェクターのオン・オフ" | "HDMI 프로젝터 켜기/끄기";
+    HK_TOGGLE_TEAMS = "Mở hoặc ẩn cửa sổ Meet" | "Open or hide the Meet window" | "打开或隐藏 Meet 窗口" | "Meet ウィンドウの表示・非表示" | "Meet 창 열기/숨기기";
+    HK_TOGGLE_SPLIT = "Đổi bố cục 1 cửa sổ và chia đôi" | "Switch between 1 window and split" | "在单窗口与分屏间切换" | "1 画面と分割を切り替え" | "창 1개와 분할 전환";
+    HK_RESUME_SHIELD = "Tiếp tục chiếu sau khi tự che" | "Resume after an automatic cover" | "自动遮挡后继续演示" | "自動で隠した後に再開" | "자동 가림 후 재개";
 
     // Control Center Tab 4: Hiển thị (Display)
-    DISPLAY_TITLE = "Hiển thị" | "Display";
-    DISPLAY_HDMI_TARGET_TITLE = "Màn hình HDMI đích" | "HDMI target display";
-    DISPLAY_HDMI_TARGET_AUTO = "Tự chọn màn hình phụ đầu tiên" | "Use the first secondary display";
-    DISPLAY_TEAMS_RES_TITLE = "Độ phân giải cửa sổ Meet" | "Meet window resolution";
-    DISPLAY_TEAMS_RES_NATIVE = "Khớp cửa sổ gốc (Nét nhất)" | "Match the source window (sharpest)";
-    DISPLAY_TEAMS_RES_1080P = "1920 × 1080 (Full HD)" | "1920 × 1080 (Full HD)";
-    DISPLAY_TEAMS_RES_720P = "1280 × 720 (Tiết kiệm băng thông)" | "1280 × 720 (Saves bandwidth)";
-    DISPLAY_HDMI_TOPMOST_TITLE = "Luôn nổi trên thanh tác vụ màn phụ" | "Stay above the taskbar on the second display";
-    DISPLAY_HDMI_TOPMOST_DESC = "Giữ màn chiếu HDMI không bị thanh tác vụ che khuất" | "Keep the HDMI presentation from being covered by the taskbar";
-    DISPLAY_CURTAIN_STYLE_TITLE = "Kiểu màn che riêng tư" | "Privacy curtain style";
-    DISPLAY_CURTAIN_SLATE = "Màn chờ tối dịu" | "Soft dark screen";
-    DISPLAY_CURTAIN_BLACK = "Đen thuần" | "Pure black";
-    DISPLAY_CURTAIN_MSG_TITLE = "Thông điệp trên màn che" | "Curtain message";
-    DISPLAY_CURTAIN_MSG_HINT = "Nhập thông điệp hiển thị khi bật màn che" | "Type the message shown while the curtain is on";
-    DISPLAY_CURTAIN_DEFAULT_MSG = "Đang chuẩn bị nội dung trình chiếu" | "Preparing the presentation";
+    DISPLAY_TITLE = "Hiển thị" | "Display" | "显示" | "表示" | "디스플레이";
+    DISPLAY_HDMI_TARGET_TITLE = "Màn hình HDMI đích" | "HDMI target display" | "HDMI 目标屏幕" | "HDMI 出力先ディスプレイ" | "HDMI 대상 디스플레이";
+    DISPLAY_HDMI_TARGET_AUTO = "Tự chọn màn hình phụ đầu tiên" | "Use the first secondary display" | "使用第一个副屏" | "最初のサブディスプレイを使用" | "첫 번째 보조 디스플레이 사용";
+    DISPLAY_TEAMS_RES_TITLE = "Độ phân giải cửa sổ Meet" | "Meet window resolution" | "Meet 窗口分辨率" | "Meet ウィンドウの解像度" | "Meet 창 해상도";
+    DISPLAY_TEAMS_RES_NATIVE = "Khớp cửa sổ gốc (Nét nhất)" | "Match the source window (sharpest)" | "匹配源窗口（最清晰）" | "元のウィンドウに合わせる (最も鮮明)" | "원본 창과 동일(가장 선명)";
+    DISPLAY_TEAMS_RES_1080P = "1920 × 1080 (Full HD)" | "1920 × 1080 (Full HD)" | "1920 × 1080 (Full HD)" | "1920 × 1080 (Full HD)" | "1920 × 1080 (Full HD)";
+    DISPLAY_TEAMS_RES_720P = "1280 × 720 (Tiết kiệm băng thông)" | "1280 × 720 (Saves bandwidth)" | "1280 × 720（节省带宽）" | "1280 × 720 (帯域を節約)" | "1280 × 720 (대역폭 절약)";
+    DISPLAY_HDMI_TOPMOST_TITLE = "Luôn nổi trên thanh tác vụ màn phụ" | "Stay above the taskbar on the second display" | "在副屏任务栏上方显示" | "サブディスプレイのタスクバーより前面に表示" | "보조 디스플레이 작업 표시줄 위에 표시";
+    DISPLAY_HDMI_TOPMOST_DESC = "Giữ màn chiếu HDMI không bị thanh tác vụ che khuất" | "Keep the HDMI presentation from being covered by the taskbar" | "防止 HDMI 演示被任务栏遮挡" | "HDMI の表示がタスクバーに隠れないようにします" | "HDMI 발표 화면이 작업 표시줄에 가려지지 않게 합니다";
+    DISPLAY_CURTAIN_STYLE_TITLE = "Kiểu màn che riêng tư" | "Privacy curtain style" | "隐私幕布样式" | "プライバシーカーテンのスタイル" | "가림 화면 스타일";
+    DISPLAY_PILL_OPACITY_TITLE = "Độ đậm của thanh nổi" | "Floating bar opacity" | "浮动栏不透明度" | "フローティングバーの不透明度" | "플로팅 바 불투명도";
+    DISPLAY_PILL_OPACITY_DESC = "Thanh hơi trong để thấy nội dung phía sau" | "A little see-through so what is behind stays visible" | "略微透明，可看到后方内容" | "少し透かして後ろの内容が見えるようにします" | "살짝 투명하게 해 뒤의 내용이 보이게 합니다";
+    DISPLAY_CURTAIN_GRAY = "Xám dịu" | "Soft gray" | "柔和灰" | "ソフトグレー" | "부드러운 회색";
+    DISPLAY_CURTAIN_SLATE = "Màn chờ tối dịu" | "Soft dark screen" | "柔和深色" | "落ち着いたダーク" | "부드러운 어두운 화면";
+    DISPLAY_CURTAIN_BLACK = "Đen thuần" | "Pure black" | "纯黑" | "真っ黒" | "완전한 검정";
+    DISPLAY_CURTAIN_MSG_TITLE = "Thông điệp trên màn che" | "Curtain message" | "幕布提示文字" | "カーテンのメッセージ" | "가림 화면 메시지";
+    DISPLAY_CURTAIN_MSG_HINT = "Nhập thông điệp hiển thị khi bật màn che" | "Type the message shown while the curtain is on" | "输入幕布开启时显示的文字" | "カーテン表示中に出すメッセージを入力" | "가림 화면에 표시할 메시지 입력";
+    DISPLAY_CURTAIN_DEFAULT_MSG = "Đang chuẩn bị nội dung trình chiếu" | "Preparing the presentation" | "正在准备演示内容" | "発表の準備中です" | "발표를 준비하고 있습니다";
 
     // Control Center Tab 5: Cài đặt (Settings)
-    SETTINGS_TITLE = "Cài đặt" | "Settings";
-    SETTINGS_AUTOSTART_TITLE = "Khởi động cùng Windows" | "Start with Windows";
-    SETTINGS_AUTOSTART_DESC = "Tự mở ShareStage ở khay hệ thống khi đăng nhập" | "Open ShareStage in the system tray when you sign in";
-    SETTINGS_AUTO_HDMI_TITLE = "Tự gắn máy chiếu khi cắm cáp HDMI" | "Attach the projector when an HDMI cable is plugged in";
-    SETTINGS_AUTO_HDMI_DESC = "Tự động mở màn chiếu khi phát hiện màn hình mở rộng mới" | "Open the presentation automatically when a new extended display appears";
-    SETTINGS_OPEN_CONFIG = "Mở file config.toml" | "Open config.toml";
-    SETTINGS_OPEN_CONFIG_DESC = "Chỉnh sửa cấu hình và quy tắc regex nâng cao" | "Edit settings and advanced regex rules";
-    SETTINGS_OPEN_LOGS = "Mở thư mục log" | "Open log folder";
-    SETTINGS_OPEN_LOGS_DESC = "Xem nhật ký chẩn đoán đã lọc thông tin riêng tư" | "View diagnostic logs with private details removed";
-    SETTINGS_ABOUT_TITLE = "Thông tin ứng dụng" | "About";
-    SETTINGS_PRIVACY_PLEDGE = "Không kết nối mạng, không thu thập dữ liệu, không lưu ảnh màn hình" | "No network, no data collection, no screenshots stored";
+    SETTINGS_TITLE = "Cài đặt" | "Settings" | "设置" | "設定" | "설정";
+    SETTINGS_AUTOSTART_TITLE = "Khởi động cùng Windows" | "Start with Windows" | "随 Windows 启动" | "Windows と同時に起動" | "Windows 시작 시 실행";
+    SETTINGS_AUTOSTART_DESC = "Tự mở ShareStage ở khay hệ thống khi đăng nhập" | "Open ShareStage in the system tray when you sign in" | "登录时在系统托盘中打开 ShareStage" | "サインイン時に ShareStage をシステムトレイで起動" | "로그인할 때 시스템 트레이에서 ShareStage 열기";
+    SETTINGS_AUTO_HDMI_TITLE = "Tự gắn máy chiếu khi cắm cáp HDMI" | "Attach the projector when an HDMI cable is plugged in" | "插入 HDMI 线时自动连接投影" | "HDMI ケーブル接続時にプロジェクターへ自動出力" | "HDMI 케이블 연결 시 프로젝터 자동 연결";
+    SETTINGS_AUTO_HDMI_DESC = "Tự động mở màn chiếu khi phát hiện màn hình mở rộng mới" | "Open the presentation automatically when a new extended display appears" | "检测到新的扩展屏幕时自动开始演示" | "新しい拡張ディスプレイを検出すると自動で表示します" | "새 확장 디스플레이가 감지되면 자동으로 발표 화면을 엽니다";
+    SETTINGS_OPEN_CONFIG = "Mở file config.toml" | "Open config.toml" | "打开 config.toml" | "config.toml を開く" | "config.toml 열기";
+    SETTINGS_OPEN_CONFIG_DESC = "Chỉnh sửa cấu hình và quy tắc regex nâng cao" | "Edit settings and advanced regex rules" | "编辑设置和高级正则规则" | "設定と高度な正規表現ルールを編集" | "설정과 고급 정규식 규칙 편집";
+    SETTINGS_OPEN_LOGS = "Mở thư mục log" | "Open log folder" | "打开日志文件夹" | "ログフォルダーを開く" | "로그 폴더 열기";
+    SETTINGS_OPEN_LOGS_DESC = "Xem nhật ký chẩn đoán đã lọc thông tin riêng tư" | "View diagnostic logs with private details removed" | "查看已去除隐私信息的诊断日志" | "個人情報を除いた診断ログを表示" | "개인정보를 제거한 진단 로그 보기";
+    SETTINGS_ABOUT_TITLE = "Thông tin ứng dụng" | "About" | "关于" | "バージョン情報" | "정보";
+    SETTINGS_PRIVACY_PLEDGE = "Không kết nối mạng, không thu thập dữ liệu, không lưu ảnh màn hình" | "No network, no data collection, no screenshots stored" | "不联网、不收集数据、不保存截图" | "ネット接続なし、データ収集なし、スクリーンショット保存なし" | "네트워크 없음, 데이터 수집 없음, 스크린샷 저장 없음";
 
     // Floating Control Pill & Live PiP Flyout
-    PILL_STANDBY = "Sẵn sàng chiếu" | "Ready to present";
-    PILL_PICK_WINDOW = "Chọn cửa sổ…" | "Pick a window…";
-    PILL_LIVE_PREFIX = "Đang chiếu" | "Presenting";
-    PILL_FROZEN = "Đang đóng băng" | "Frozen";
-    PILL_SOFT_MINIMIZED = "Đang thu nhỏ — giữ khung hình" | "Minimized — holding the frame";
-    PILL_CURTAIN = "Đang che màn" | "Screen covered";
-    PILL_AUTO_SHIELDED = "Đã tự che tab nhạy cảm" | "Sensitive window covered";
-    PILL_SHIELD_HINT = "Đã tự che vì phát hiện tab nhạy cảm — chuyển tab khác rồi chọn Tiếp tục" | "Covered automatically: a sensitive window was detected — switch away, then choose Resume";
-    PILL_BTN_SWITCH = "Đổi" | "Switch";
-    PILL_BTN_FREEZE = "Đóng băng" | "Freeze";
-    PILL_BTN_RESUME = "Tiếp tục" | "Resume";
-    PILL_BTN_CURTAIN = "Che" | "Cover";
-    PILL_BTN_HDMI = "HDMI" | "HDMI";
-    PILL_BTN_TEAMS = "Meet" | "Meet";
-    PILL_BTN_SETTINGS = "Cài đặt" | "Settings";
-    PIP_OUTPUT_BOTH = "Đang phát tới HDMI và Meet" | "Presenting to HDMI and Meet";
-    PIP_OUTPUT_HDMI = "Đang phát tới HDMI" | "Presenting to HDMI";
-    PIP_OUTPUT_TEAMS = "Đang phát tới Meet" | "Presenting to Meet";
-    PIP_OUTPUT_NONE = "Chưa bật đầu ra trình chiếu" | "No presentation output on";
-    PIP_UNAVAILABLE = "Xem trước tạm tắt khi ở màn chờ" | "Preview paused while on standby";
+    PILL_STANDBY = "Sẵn sàng chiếu" | "Ready to present" | "准备演示" | "準備完了" | "발표 준비됨";
+    PILL_PICK_WINDOW = "Chọn cửa sổ…" | "Pick a window…" | "选择窗口…" | "ウィンドウを選択…" | "창 선택…";
+    PILL_LIVE_PREFIX = "Đang chiếu" | "Presenting" | "正在演示" | "表示中" | "발표 중";
+    PILL_FROZEN = "Đang đóng băng" | "Frozen" | "已冻结" | "一時停止中" | "고정됨";
+    PILL_SOFT_MINIMIZED = "Đang thu nhỏ — giữ khung hình" | "Minimized — holding the frame" | "已最小化 — 保留画面" | "最小化中 — 画面を保持" | "최소화됨 — 화면 유지";
+    PILL_CURTAIN = "Đang che màn" | "Screen covered" | "屏幕已遮挡" | "画面を隠しています" | "화면 가림";
+    PILL_AUTO_SHIELDED = "Đã tự che tab nhạy cảm" | "Sensitive window covered" | "已遮挡敏感窗口" | "機密ウィンドウを隠しました" | "민감한 창 가림";
+    PILL_SHIELD_HINT = "Đã tự che vì phát hiện tab nhạy cảm — chuyển tab khác rồi chọn Tiếp tục" | "Covered automatically: a sensitive window was detected — switch away, then choose Resume" | "检测到敏感窗口，已自动遮挡 — 切换到其他窗口后选择“继续”" | "機密ウィンドウを検出したため自動で隠しました — 別のウィンドウに切り替えてから「再開」を選択" | "민감한 창이 감지되어 자동으로 가렸습니다 — 다른 창으로 전환한 뒤 재개를 선택하세요";
+    PILL_BTN_SWITCH = "Đổi" | "Switch" | "切换" | "切替" | "전환";
+    PILL_BTN_FREEZE = "Đóng băng" | "Freeze" | "冻结" | "一時停止" | "고정";
+    PILL_BTN_RESUME = "Tiếp tục" | "Resume" | "继续" | "再開" | "재개";
+    PILL_BTN_CURTAIN = "Che" | "Cover" | "遮挡" | "隠す" | "가림";
+    PILL_BTN_HDMI = "HDMI" | "HDMI" | "HDMI" | "HDMI" | "HDMI";
+    PILL_BTN_TEAMS = "Meet" | "Meet" | "Meet" | "Meet" | "Meet";
+    PILL_BTN_SETTINGS = "Cài đặt" | "Settings" | "设置" | "設定" | "설정";
+    PIP_OUTPUT_BOTH = "Đang phát tới HDMI và Meet" | "Presenting to HDMI and Meet" | "正在输出到 HDMI 和 Meet" | "HDMI と Meet に出力中" | "HDMI와 Meet로 출력 중";
+    PIP_OUTPUT_HDMI = "Đang phát tới HDMI" | "Presenting to HDMI" | "正在输出到 HDMI" | "HDMI に出力中" | "HDMI로 출력 중";
+    PIP_OUTPUT_TEAMS = "Đang phát tới Meet" | "Presenting to Meet" | "正在输出到 Meet" | "Meet に出力中" | "Meet로 출력 중";
+    PIP_OUTPUT_NONE = "Chưa bật đầu ra trình chiếu" | "No presentation output on" | "未开启演示输出" | "出力先がオフです" | "켜진 발표 출력 없음";
+    PIP_UNAVAILABLE = "Xem trước tạm tắt khi ở màn chờ" | "Preview paused while on standby" | "待机时暂停预览" | "待機中はプレビューを停止" | "대기 중에는 미리 보기 일시 중지";
 
     // Spotlight Quick Switcher
-    SWITCHER_SEARCH_PLACEHOLDER = "Tìm cửa sổ cần chiếu…" | "Search for a window to present…";
-    SWITCHER_MODE_SINGLE = "1 cửa sổ" | "1 window";
-    SWITCHER_MODE_SPLIT = "Chia đôi" | "Split";
-    SWITCHER_BADGE_LIVE = "Đang chiếu" | "Live";
-    SWITCHER_ADD_SECOND = "+2" | "+2";
-    SWITCHER_LOCKED_SECTION_TEMPLATE = "Đã khóa riêng tư ({n} cửa sổ ẩn khỏi phím số 1–9)" | "Private ({n} kept off keys 1–9)";
-    SWITCHER_SHOW_LOCKED = "Xem" | "Show";
-    SWITCHER_HIDE_LOCKED = "Ẩn" | "Hide";
-    SWITCHER_TEMP_UNLOCK = "Mở khóa tạm" | "Unlock";
-    SWITCHER_QUICK_HIDE = "Ẩn" | "Hide";
-    SWITCHER_EMPTY = "Không tìm thấy cửa sổ phù hợp" | "No matching windows";
-    SWITCHER_SHORTCUT_TEMPLATE = "Phím mở: {chord}" | "Shortcut: {chord}";
-    SWITCHER_FOOTER_HINT = "Enter: Chiếu ngay   |   Shift+Enter: Chia đôi   |   Esc: Đóng" | "Enter: Present   |   Shift+Enter: Split   |   Esc: Close";
+    SWITCHER_SEARCH_PLACEHOLDER = "Tìm cửa sổ cần chiếu…" | "Search for a window to present…" | "搜索要演示的窗口…" | "表示するウィンドウを検索…" | "발표할 창 검색…";
+    SWITCHER_MODE_SINGLE = "1 cửa sổ" | "1 window" | "1 个窗口" | "1 画面" | "창 1개";
+    SWITCHER_MODE_SPLIT = "Chia đôi" | "Split" | "分屏" | "分割" | "분할";
+    SWITCHER_BADGE_LIVE = "Đang chiếu" | "Live" | "演示中" | "表示中" | "발표 중";
+    SWITCHER_ADD_SECOND = "+2" | "+2" | "+2" | "+2" | "+2";
+    SWITCHER_LOCKED_SECTION_TEMPLATE = "Đã khóa riêng tư ({n} cửa sổ ẩn khỏi phím số 1–9)" | "Private ({n} kept off keys 1–9)" | "私密（{n} 个窗口不分配 1–9 号键）" | "非公開 ({n} 件は 1–9 キーの対象外)" | "비공개(창 {n}개는 1–9 키에서 제외)";
+    SWITCHER_SHOW_LOCKED = "Xem" | "Show" | "显示" | "表示" | "보기";
+    SWITCHER_HIDE_LOCKED = "Ẩn" | "Hide" | "隐藏" | "隠す" | "숨기기";
+    SWITCHER_TEMP_UNLOCK = "Mở khóa tạm" | "Unlock" | "临时解锁" | "一時的に解除" | "임시 잠금 해제";
+    SWITCHER_QUICK_HIDE = "Ẩn" | "Hide" | "隐藏" | "隠す" | "숨기기";
+    SWITCHER_EMPTY = "Không tìm thấy cửa sổ phù hợp" | "No matching windows" | "没有匹配的窗口" | "一致するウィンドウはありません" | "일치하는 창 없음";
+    SWITCHER_SHORTCUT_TEMPLATE = "Phím mở: {chord}" | "Shortcut: {chord}" | "快捷键：{chord}" | "ショートカット: {chord}" | "단축키: {chord}";
+    SWITCHER_FOOTER_HINT = "Enter: Chiếu ngay   |   Shift+Enter: Chia đôi   |   Esc: Đóng" | "Enter: Present   |   Shift+Enter: Split   |   Esc: Close" | "Enter：演示   |   Shift+Enter：分屏   |   Esc：关闭" | "Enter: 表示   |   Shift+Enter: 分割   |   Esc: 閉じる" | "Enter: 발표   |   Shift+Enter: 분할   |   Esc: 닫기";
 
     // ContentDialog: Temporary Privacy Unlock & Close Teams Stage Confirm
-    DIALOG_UNLOCK_TITLE_TEMPLATE = "Cho phép chiếu {app} trong phiên này" | "Allow presenting {app} this session";
-    DIALOG_UNLOCK_BODY_TEMPLATE = "Cửa sổ {app} sẽ hiển thị lên máy chiếu và Meet cho tới khi bạn đổi cửa sổ hoặc thoát ứng dụng." | "The {app} window will be shown on the projector and in Meet until you switch windows or exit the app.";
-    DIALOG_UNLOCK_TO_LIST_TITLE_TEMPLATE = "Cho phép chiếu {app}" | "Allow presenting {app}";
-    DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE = "Cửa sổ {app} sẽ vào danh sách chiếu được (chưa chiếu ngay). ShareStage nhớ lựa chọn này cho tới khi bạn bấm Ẩn." | "The {app} window moves to the windows you can present (not presented yet). ShareStage remembers this until you choose Hide.";
-    DIALOG_UNLOCK_PRIMARY = "Mở khóa" | "Unlock";
-    DIALOG_CANCEL = "Huỷ" | "Cancel";
-    DIALOG_CLOSE_TEAMS_TITLE = "Đóng cửa sổ chia sẻ Meet?" | "Close the Meet sharing window?";
-    DIALOG_CLOSE_TEAMS_BODY = "Nếu đang chia sẻ cửa sổ này trong Google Meet hoặc Teams, cuộc họp sẽ mất hình cho tới khi bạn bật lại." | "If this window is being shared in Google Meet or Teams, the meeting loses the picture until you turn it back on.";
-    DIALOG_CLOSE_TEAMS_PRIMARY = "Đóng cửa sổ" | "Close window";
+    DIALOG_UNLOCK_TITLE_TEMPLATE = "Cho phép chiếu {app} trong phiên này" | "Allow presenting {app} this session" | "允许本次会话演示 {app}" | "このセッション中 {app} の表示を許可" | "이번 세션에서 {app} 발표 허용";
+    DIALOG_UNLOCK_BODY_TEMPLATE = "Cửa sổ {app} sẽ hiển thị lên máy chiếu và Meet cho tới khi bạn đổi cửa sổ hoặc thoát ứng dụng." | "The {app} window will be shown on the projector and in Meet until you switch windows or exit the app." | "{app} 窗口将显示在投影和 Meet 中，直到你切换窗口或退出应用。" | "{app} のウィンドウは、ウィンドウを切り替えるかアプリを終了するまで、プロジェクターと Meet に表示されます。" | "창을 전환하거나 앱을 종료할 때까지 {app} 창이 프로젝터와 Meet에 표시됩니다.";
+    DIALOG_UNLOCK_TO_LIST_TITLE_TEMPLATE = "Cho phép chiếu {app}" | "Allow presenting {app}" | "允许演示 {app}" | "{app} の表示を許可" | "{app} 발표 허용";
+    DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE = "Cửa sổ {app} sẽ vào danh sách chiếu được (chưa chiếu ngay). ShareStage nhớ lựa chọn này cho tới khi bạn bấm Ẩn." | "The {app} window moves to the windows you can present (not presented yet). ShareStage remembers this until you choose Hide." | "{app} 窗口将移入可演示列表（暂不演示）。ShareStage 会记住此选择，直到你点“隐藏”。" | "{app} のウィンドウは表示できる一覧に移ります (すぐには表示しません)。「隠す」を押すまで ShareStage はこの選択を記憶します。" | "{app} 창이 발표 가능한 목록으로 이동합니다(바로 발표하지는 않음). 숨기기를 누를 때까지 ShareStage가 이 선택을 기억합니다.";
+    DIALOG_UNLOCK_PRIMARY = "Mở khóa" | "Unlock" | "解锁" | "ロック解除" | "잠금 해제";
+    DIALOG_CANCEL = "Huỷ" | "Cancel" | "取消" | "キャンセル" | "취소";
+    DIALOG_CLOSE_TEAMS_TITLE = "Đóng cửa sổ chia sẻ Meet?" | "Close the Meet sharing window?" | "关闭 Meet 共享窗口？" | "Meet の共有ウィンドウを閉じますか?" | "Meet 공유 창을 닫을까요?";
+    DIALOG_CLOSE_TEAMS_BODY = "Nếu đang chia sẻ cửa sổ này trong Google Meet hoặc Teams, cuộc họp sẽ mất hình cho tới khi bạn bật lại." | "If this window is being shared in Google Meet or Teams, the meeting loses the picture until you turn it back on." | "如果正在 Google Meet 或 Teams 中共享此窗口，会议将失去画面，直到你重新开启。" | "このウィンドウを Google Meet や Teams で共有中の場合、再びオンにするまで会議の映像が途切れます。" | "이 창을 Google Meet나 Teams에서 공유 중이라면 다시 켤 때까지 회의 화면이 끊깁니다.";
+    DIALOG_CLOSE_TEAMS_PRIMARY = "Đóng cửa sổ" | "Close window" | "关闭窗口" | "ウィンドウを閉じる" | "창 닫기";
 
     // System Tray & Acrylic Context Menu
-    TRAY_TOOLTIP = "ShareStage — Trình chiếu riêng tư" | "ShareStage — Private presenting";
-    MENU_SHOW_PILL = "Hiện thanh nổi" | "Show the floating bar";
-    MENU_HIDE_PILL = "Ẩn thanh nổi" | "Hide the floating bar";
-    MENU_PIN_PILL = "Ghim thanh nổi trên cùng" | "Keep the floating bar on top";
-    MENU_UNPIN_PILL = "Bỏ ghim thanh nổi" | "Unpin the floating bar";
-    MENU_OPEN_CONTROL_CENTER = "Mở bảng điều khiển" | "Open Control Center";
-    MENU_OPEN_SWITCHER = "Đổi cửa sổ nhanh" | "Quick switch window";
-    MENU_FREEZE = "Đóng băng màn chiếu" | "Freeze the presentation";
-    MENU_UNFREEZE = "Tiếp tục trình chiếu" | "Resume presenting";
-    MENU_CURTAIN = "Bật màn che riêng tư" | "Turn on the privacy curtain";
-    MENU_CURTAIN_OFF = "Tắt màn che riêng tư" | "Turn off the privacy curtain";
-    MENU_TOGGLE_HDMI = "Bật hoặc tắt HDMI" | "Turn HDMI on or off";
-    MENU_TOGGLE_TEAMS = "Mở hoặc ẩn cửa sổ Meet" | "Open or hide the Meet window";
-    MENU_EXIT = "Thoát" | "Exit";
+    TRAY_TOOLTIP = "ShareStage — Trình chiếu riêng tư" | "ShareStage — Private presenting" | "ShareStage — 私密演示" | "ShareStage — プライベートな画面共有" | "ShareStage — 비공개 발표";
+    MENU_SHOW_PILL = "Hiện thanh nổi" | "Show the floating bar" | "显示浮动栏" | "フローティングバーを表示" | "플로팅 바 표시";
+    MENU_HIDE_PILL = "Ẩn thanh nổi" | "Hide the floating bar" | "隐藏浮动栏" | "フローティングバーを隠す" | "플로팅 바 숨기기";
+    MENU_PIN_PILL = "Ghim thanh nổi trên cùng" | "Keep the floating bar on top" | "浮动栏置顶" | "フローティングバーを最前面に固定" | "플로팅 바 항상 위";
+    MENU_UNPIN_PILL = "Bỏ ghim thanh nổi" | "Unpin the floating bar" | "取消浮动栏置顶" | "フローティングバーの固定を解除" | "플로팅 바 고정 해제";
+    MENU_OPEN_CONTROL_CENTER = "Mở bảng điều khiển" | "Open Control Center" | "打开控制中心" | "コントロールセンターを開く" | "제어 센터 열기";
+    MENU_OPEN_SWITCHER = "Đổi cửa sổ nhanh" | "Quick switch window" | "快速切换窗口" | "ウィンドウをすばやく切り替え" | "빠른 창 전환";
+    MENU_FREEZE = "Đóng băng màn chiếu" | "Freeze the presentation" | "冻结演示" | "表示を一時停止" | "발표 화면 고정";
+    MENU_UNFREEZE = "Tiếp tục trình chiếu" | "Resume presenting" | "继续演示" | "表示を再開" | "발표 재개";
+    MENU_CURTAIN = "Bật màn che riêng tư" | "Turn on the privacy curtain" | "开启隐私幕布" | "プライバシーカーテンをオン" | "가림 화면 켜기";
+    MENU_CURTAIN_OFF = "Tắt màn che riêng tư" | "Turn off the privacy curtain" | "关闭隐私幕布" | "プライバシーカーテンをオフ" | "가림 화면 끄기";
+    MENU_TOGGLE_HDMI = "Bật hoặc tắt HDMI" | "Turn HDMI on or off" | "开启或关闭 HDMI" | "HDMI のオン・オフ" | "HDMI 켜기/끄기";
+    MENU_TOGGLE_TEAMS = "Mở hoặc ẩn cửa sổ Meet" | "Open or hide the Meet window" | "打开或隐藏 Meet 窗口" | "Meet ウィンドウの表示・非表示" | "Meet 창 열기/숨기기";
+    MENU_EXIT = "Thoát" | "Exit" | "退出" | "終了" | "종료";
 
     // Notices & Error States
-    ERR_ELEVATED_WINDOW = "Cửa sổ này đang chạy quyền Quản trị. Mở lại ShareStage với quyền Quản trị để chiếu" | "This window runs as administrator. Reopen ShareStage as administrator to present it";
-    ERR_GPU_RECOVERY_FAILED = "Không thể khôi phục bộ kết xuất đồ họa. Hãy thử đóng và mở lại ứng dụng" | "The graphics renderer could not recover. Try closing and reopening the app";
+    ERR_ELEVATED_WINDOW = "Cửa sổ này đang chạy quyền Quản trị. Mở lại ShareStage với quyền Quản trị để chiếu" | "This window runs as administrator. Reopen ShareStage as administrator to present it" | "此窗口以管理员身份运行。请以管理员身份重新打开 ShareStage 进行演示" | "このウィンドウは管理者権限で実行中です。表示するには ShareStage を管理者として再起動してください" | "이 창은 관리자 권한으로 실행 중입니다. 발표하려면 ShareStage를 관리자 권한으로 다시 여세요";
+    ERR_GPU_RECOVERY_FAILED = "Không thể khôi phục bộ kết xuất đồ họa. Hãy thử đóng và mở lại ứng dụng" | "The graphics renderer could not recover. Try closing and reopening the app" | "图形渲染器无法恢复。请尝试关闭后重新打开应用" | "グラフィックスの描画を復旧できませんでした。アプリを閉じて開き直してください" | "그래픽 렌더러를 복구하지 못했습니다. 앱을 닫았다가 다시 열어 보세요";
 
     // Settings: language & notices
-    SETTINGS_LANGUAGE_TITLE = "Ngôn ngữ" | "Language";
-    SETTINGS_LANGUAGE_DESC = "Mặc định theo ngôn ngữ hiển thị của Windows" | "Follows your Windows display language by default";
-    LANGUAGE_AUTO = "Tự động" | "Automatic";
-    LANGUAGE_VI = "Tiếng Việt" | "Tiếng Việt";
-    LANGUAGE_EN = "English" | "English";
-    SETTINGS_OPEN_BUTTON = "Mở" | "Open";
-    NOTICE_CONFIG_INVALID = "config.toml lỗi cú pháp — đang dùng mặc định" | "config.toml has a syntax error — using defaults";
-    NOTICE_REGEX_SKIPPED = "Một số regex riêng tư bị bỏ qua do lỗi cú pháp" | "Some privacy regexes were skipped because of syntax errors";
-    NOTICE_HOTKEY_INVALID = "Phím tắt không hợp lệ" | "Invalid shortcut";
+    SETTINGS_LANGUAGE_TITLE = "Ngôn ngữ" | "Language" | "语言" | "言語" | "언어";
+    SETTINGS_LANGUAGE_DESC = "Mặc định theo ngôn ngữ hiển thị của Windows" | "Follows your Windows display language by default" | "默认跟随 Windows 显示语言" | "既定では Windows の表示言語に合わせます" | "기본적으로 Windows 표시 언어를 따릅니다";
+    LANGUAGE_AUTO = "Tự động" | "Automatic" | "自动" | "自動" | "자동";
+    SETTINGS_OPEN_BUTTON = "Mở" | "Open" | "打开" | "開く" | "열기";
+    NOTICE_CONFIG_INVALID = "config.toml lỗi cú pháp — đang dùng mặc định" | "config.toml has a syntax error — using defaults" | "config.toml 存在语法错误 — 正在使用默认设置" | "config.toml に構文エラーがあります — 既定値を使用中" | "config.toml에 구문 오류가 있어 기본값을 사용 중";
+    NOTICE_REGEX_SKIPPED = "Một số regex riêng tư bị bỏ qua do lỗi cú pháp" | "Some privacy regexes were skipped because of syntax errors" | "部分隐私正则因语法错误被跳过" | "一部のプライバシー正規表現は構文エラーのため無視されました" | "일부 개인정보 정규식이 구문 오류로 건너뛰어졌습니다";
+    NOTICE_HOTKEY_INVALID = "Phím tắt không hợp lệ" | "Invalid shortcut" | "快捷键无效" | "無効なショートカット" | "잘못된 단축키";
 }
 
 /// Returns every UI string in both languages, for automated copy checks.
 pub fn all_static_strings() -> Vec<&'static str> {
-    ALL_TEXTS.iter().flat_map(|t| [t.vi, t.en]).collect()
+    ALL_TEXTS
+        .iter()
+        .flat_map(|t| Lang::ALL.map(|l| t.in_lang(l)))
+        .collect()
 }
 
 /// The curtain message to show for a stored `message`: the untouched default (stored in
@@ -316,13 +377,14 @@ pub fn curtain_message(message: &str) -> &str {
     }
 }
 
-/// The curtain message to store for what the user typed: a default message in either
+/// The curtain message to store for what the user typed: a default message in any
 /// language is stored as the (Vietnamese) default, so it keeps following the UI language.
 pub fn curtain_message_to_store(typed: &str) -> String {
     let typed = typed.trim();
     if typed.is_empty()
-        || typed == DISPLAY_CURTAIN_DEFAULT_MSG.vi
-        || typed == DISPLAY_CURTAIN_DEFAULT_MSG.en
+        || Lang::ALL
+            .into_iter()
+            .any(|l| typed == DISPLAY_CURTAIN_DEFAULT_MSG.in_lang(l))
     {
         DISPLAY_CURTAIN_DEFAULT_MSG.vi.to_string()
     } else {
@@ -387,20 +449,51 @@ mod tests {
         assert!(!all.is_empty());
         for s in all {
             assert!(
-                !s.contains('!'),
+                !s.contains('!') && !s.contains('！'),
                 "UI string must not use exclamation mark: {s}"
             );
         }
     }
 
     #[test]
-    fn windows_language_ids_map_to_vietnamese_or_english() {
+    fn windows_language_ids_map_to_ui_languages() {
         assert_eq!(lang_for_langid(0x042A), Lang::Vi); // vi-VN
         assert_eq!(lang_for_langid(0x0409), Lang::En); // en-US
         assert_eq!(lang_for_langid(0x0809), Lang::En); // en-GB
-        assert_eq!(lang_for_langid(0x0411), Lang::En); // ja-JP falls back to English
-        assert_eq!(resolve_language("vi"), Lang::Vi);
-        assert_eq!(resolve_language("en"), Lang::En);
+        assert_eq!(lang_for_langid(0x0804), Lang::Zh); // zh-CN
+        assert_eq!(lang_for_langid(0x0404), Lang::Zh); // zh-TW
+        assert_eq!(lang_for_langid(0x0411), Lang::Ja); // ja-JP
+        assert_eq!(lang_for_langid(0x0412), Lang::Ko); // ko-KR
+        assert_eq!(lang_for_langid(0x040C), Lang::En); // fr-FR falls back to English
+        for lang in Lang::ALL {
+            assert_eq!(resolve_language(lang.code()), lang);
+            assert_eq!(Lang::from_code(lang.code()), Some(lang));
+        }
+        assert_eq!(language_setting_label("ja"), "日本語");
+    }
+
+    #[test]
+    fn every_language_has_every_string_with_the_same_placeholders() {
+        let placeholders = |s: &str| {
+            let mut v: Vec<String> = s
+                .split('{')
+                .skip(1)
+                .filter_map(|r| r.split_once('}').map(|(p, _)| p.to_string()))
+                .collect();
+            v.sort();
+            v
+        };
+        for text in ALL_TEXTS {
+            let want = placeholders(text.en);
+            for lang in Lang::ALL {
+                let s = text.in_lang(lang);
+                assert!(!s.is_empty(), "missing {lang:?} for {:?}", text.en);
+                assert_eq!(placeholders(s), want, "{lang:?}: {s:?}");
+            }
+        }
+        assert_eq!(NAV_SETTINGS.in_lang(Lang::Zh), "设置");
+        assert_eq!(NAV_SETTINGS.in_lang(Lang::Ja), "設定");
+        assert_eq!(NAV_SETTINGS.in_lang(Lang::Ko), "설정");
     }
 
     #[test]
@@ -409,9 +502,6 @@ mod tests {
             "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ";
         for text in ALL_TEXTS {
             assert!(!text.en.is_empty(), "missing English for {:?}", text.vi);
-            if std::ptr::eq(*text, &LANGUAGE_VI) {
-                continue; // the language's own name stays in Vietnamese
-            }
             assert!(
                 !text
                     .en

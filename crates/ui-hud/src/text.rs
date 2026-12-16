@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::strings::Lang;
 use core_domain::RectF;
 use tiny_skia::PixmapMut;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -173,8 +174,8 @@ struct Engine {
     family_display: HSTRING,
     family_icons: Option<HSTRING>,
     scratch: Option<ScratchDib>,
-    formats: HashMap<(FontFace, u32), IDWriteTextFormat>,
-    runs: HashMap<(FontFace, u32, String), Rc<CachedRun>>,
+    formats: HashMap<(FontFace, u32, Lang), IDWriteTextFormat>,
+    runs: HashMap<(FontFace, u32, Lang, String), Rc<CachedRun>>,
     glyphs: HashMap<(u32, char), Rc<CachedGlyph>>,
 }
 
@@ -303,7 +304,10 @@ impl Engine {
             return None;
         }
         let sk = size_key(size);
-        if let Some(fmt) = self.formats.get(&(face, sk)) {
+        // The UI language picks the locale, so Chinese, Japanese and Korean text falls back to
+        // each language's own font (Microsoft YaHei, Yu Gothic, Malgun Gothic).
+        let lang = crate::strings::language();
+        if let Some(fmt) = self.formats.get(&(face, sk, lang)) {
             return Some(fmt.clone());
         }
         let (family, weight): (&HSTRING, DWRITE_FONT_WEIGHT) = match face {
@@ -323,7 +327,7 @@ impl Engine {
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     actual_size,
-                    w!(""),
+                    &HSTRING::from(lang.locale()),
                 )
                 .ok()?;
             let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -332,7 +336,7 @@ impl Engine {
         if self.formats.len() >= MAX_FORMATS {
             self.formats.clear();
         }
-        self.formats.insert((face, sk), fmt.clone());
+        self.formats.insert((face, sk, lang), fmt.clone());
         Some(fmt)
     }
 
@@ -452,7 +456,10 @@ impl Engine {
             return 0.0;
         }
         let sk = size_key(size);
-        if let Some(hit) = self.runs.get(&(face, sk, text.to_string())) {
+        if let Some(hit) = self
+            .runs
+            .get(&(face, sk, crate::strings::language(), text.to_string()))
+        {
             return hit.advance;
         }
         self.layout_for(face, size, text)
@@ -470,7 +477,7 @@ impl Engine {
             return None;
         }
         let sk = size_key(size);
-        let key = (face, sk, text.to_string());
+        let key = (face, sk, crate::strings::language(), text.to_string());
         if let Some(hit) = self.runs.get(&key) {
             return Some(Rc::clone(hit));
         }

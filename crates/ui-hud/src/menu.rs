@@ -60,6 +60,8 @@ pub enum MenuAction {
     ToggleHdmi,
     ToggleTeams,
     Exit,
+    /// A pick from the language list: a language, or `None` to follow Windows.
+    SetLanguage(Option<crate::strings::Lang>),
 }
 
 /// Single row entry in [`AcrylicMenu`].

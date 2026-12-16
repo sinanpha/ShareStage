@@ -615,7 +615,8 @@ impl ShareStageRuntime {
                 UiCommand::MinimizeWindow => {
                     self.persist_pill_position_if_changed();
                 }
-                UiCommand::MaximizeOrRestore => {}
+                // The window layer shows these lists itself.
+                UiCommand::MaximizeOrRestore | UiCommand::OpenLanguageMenu(_) => {}
                 UiCommand::OpenSwitcher => {
                     self.hud.open_switcher();
                     self.request_window_list_refresh();
@@ -2678,7 +2679,8 @@ fn slot_render_source<'a>(
 fn map_curtain_style(raw: &str) -> CurtainStyle {
     match raw {
         "pure_black" | "solid_black" => CurtainStyle::PureBlack,
-        _ => CurtainStyle::SlateText,
+        "slate_text" => CurtainStyle::SlateText,
+        _ => CurtainStyle::SoftGray,
     }
 }
 
@@ -3152,6 +3154,8 @@ mod tests {
         assert_eq!(map_curtain_style("pure_black"), CurtainStyle::PureBlack);
         assert_eq!(map_curtain_style("solid_black"), CurtainStyle::PureBlack);
         assert_eq!(map_curtain_style("slate_text"), CurtainStyle::SlateText);
+        assert_eq!(map_curtain_style("soft_gray"), CurtainStyle::SoftGray);
+        assert_eq!(map_curtain_style(""), CurtainStyle::SoftGray);
         assert_eq!(parse_fixed_teams_resolution("native"), None);
         assert_eq!(
             parse_fixed_teams_resolution("1920x1080"),

@@ -168,6 +168,8 @@ pub enum UiCommand {
     },
     ReloadRealState,
     RestoreMinimizedWindow(WindowId),
+    /// Show the language list next to this control.
+    OpenLanguageMenu(Target),
 }
 
 /// Interactive hit-test target across all ShareStage HUD surfaces.
@@ -179,16 +181,17 @@ pub enum Target {
     NavToggle,
     NavItem(ControlCenterTab),
     NavExit,
-    /// Quick language switch in the navigation footer.
-    NavLanguageVi,
-    NavLanguageEn,
+    /// Navigation footer item naming the current language; opens the language list.
+    NavLanguage,
     /// Switcher footer: open Shortcuts with the "open the switcher" row recording a new key.
     SwitcherChangeShortcut,
     PillStatusDot,
     PillFreeze,
     PillCurtain,
-    PillHdmi,
-    PillTeams,
+    /// Switcher top row: HDMI projector on/off.
+    SwitcherHdmi,
+    /// Switcher top row: Meet window on/off.
+    SwitcherTeams,
     PillPin,
     PillSettings,
     /// "—": minimizes the bar or the expanded window to the taskbar.
@@ -218,6 +221,8 @@ pub enum Target {
     DisplayCycleTeamsRes,
     DisplayToggleHdmiTopmost,
     DisplayCycleCurtainStyle,
+    /// Display: cycle the floating bar opacity (100 → 85 → 70 → 55 %).
+    DisplayCyclePillOpacity,
     DisplayCurtainMsgInput,
     DisplayCurtainMsgSave,
     SettingsToggleAutostart,
@@ -1061,6 +1066,15 @@ impl UiModel {
     }
 
     /// Emits a `SaveConfig` command toggling whether the Floating Pill stays pinned on top.
+    /// Saves a pick from the language list: a language, or `None` to follow Windows.
+    pub fn set_language_setting(&mut self, lang: Option<strings::Lang>) -> Vec<UiCommand> {
+        let code = lang.map_or("auto", strings::Lang::code);
+        if self.config.general.language == code {
+            return Vec::new();
+        }
+        self.save_config_with(|cfg| cfg.general.language = code.to_string())
+    }
+
     pub fn toggle_pill_pinned(&mut self) -> Vec<UiCommand> {
         self.save_config_with(|cfg| {
             cfg.general.pill_pinned = !cfg.general.pill_pinned;
@@ -1106,12 +1120,7 @@ impl UiModel {
                 self.recorder.action_id = Some("quick_switcher".to_string());
                 vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
             }
-            Target::NavLanguageVi => self.save_config_with(|cfg| {
-                cfg.general.language = "vi".to_string();
-            }),
-            Target::NavLanguageEn => self.save_config_with(|cfg| {
-                cfg.general.language = "en".to_string();
-            }),
+            Target::NavLanguage => vec![UiCommand::OpenLanguageMenu(target)],
 
             Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
             Target::PillSettings => vec![UiCommand::ToggleExpanded],
@@ -1123,8 +1132,8 @@ impl UiModel {
             Target::PillCurtain | Target::PresentCurtain => {
                 vec![UiCommand::Stage(StageEvent::ToggleCurtain)]
             }
-            Target::PillHdmi | Target::PresentToggleHdmi => vec![UiCommand::ToggleHdmi],
-            Target::PillTeams | Target::PresentToggleTeams => vec![UiCommand::ToggleTeams],
+            Target::SwitcherHdmi | Target::PresentToggleHdmi => vec![UiCommand::ToggleHdmi],
+            Target::SwitcherTeams | Target::PresentToggleTeams => vec![UiCommand::ToggleTeams],
             Target::PresentTuckTeams => vec![UiCommand::TuckTeams],
             Target::PillResumeShield | Target::PresentResumeShield => {
                 vec![UiCommand::Stage(StageEvent::RequestResume {
@@ -1237,15 +1246,17 @@ impl UiModel {
                 self.hdmi_topmost = !self.hdmi_topmost;
                 vec![UiCommand::SetHdmiTopmost(self.hdmi_topmost)]
             }
+            Target::DisplayCyclePillOpacity => self.save_config_with(|cfg| {
+                cfg.general.pill_opacity = next_pill_opacity(cfg.general.pill_opacity);
+            }),
             Target::DisplayCycleCurtainStyle => self.save_config_with(|cfg| {
-                cfg.stage.curtain_style = if matches!(
-                    cfg.stage.curtain_style.as_str(),
-                    "pure_black" | "solid_black"
-                ) {
-                    "slate_text".to_string()
-                } else {
-                    "pure_black".to_string()
-                };
+                // Soft gray → slate with the message → pure black → soft gray.
+                cfg.stage.curtain_style = match cfg.stage.curtain_style.as_str() {
+                    "slate_text" => "pure_black",
+                    "pure_black" | "solid_black" => "soft_gray",
+                    _ => "slate_text",
+                }
+                .to_string();
             }),
             Target::DisplayCurtainMsgInput => {
                 self.curtain_msg_input.focused = true;
@@ -1266,9 +1277,7 @@ impl UiModel {
             Target::SettingsToggleAutoHdmi => self.save_config_with(|cfg| {
                 cfg.general.auto_attach_hdmi = !cfg.general.auto_attach_hdmi;
             }),
-            Target::SettingsLanguage => self.save_config_with(|cfg| {
-                cfg.general.language = next_language_setting(&cfg.general.language).to_string();
-            }),
+            Target::SettingsLanguage => vec![UiCommand::OpenLanguageMenu(target)],
             Target::SettingsOpenConfig => vec![UiCommand::OpenConfigFile],
             Target::SettingsOpenLogs => vec![UiCommand::OpenLogsDir],
 
@@ -1388,21 +1397,13 @@ impl UiModel {
     }
 }
 
-/// The next choice of the Settings language button: Automatic → Tiếng Việt → English → …
-pub fn next_language_setting(current: &str) -> &'static str {
+/// The floating bar opacity after a click on its button: 100 → 85 → 70 → 55 → 100 %.
+pub fn next_pill_opacity(current: u8) -> u8 {
     match current {
-        "vi" => "en",
-        "en" => "auto",
-        _ => "vi",
-    }
-}
-
-/// The label of a config `language` value on the Settings language button.
-pub fn language_setting_label(setting: &str) -> &'static str {
-    match setting {
-        "vi" => strings::LANGUAGE_VI.get(),
-        "en" => strings::LANGUAGE_EN.get(),
-        _ => strings::LANGUAGE_AUTO.get(),
+        86..=u8::MAX => 85,
+        71..=85 => 70,
+        56..=70 => 55,
+        _ => 100,
     }
 }
 
@@ -1970,6 +1971,7 @@ mod tests {
     #[test]
     fn curtain_style_cycles_with_canonical_pure_black_and_solid_black_alias() {
         let mut m = UiModel::new_for_test();
+        assert_eq!(m.config.stage.curtain_style, "soft_gray");
         m.tab = ControlCenterTab::Display;
         let rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
         let btn = rects
@@ -1982,21 +1984,21 @@ mod tests {
         let cmds = m.handle(UiEvent::MouseUp(btn.x + 4.0, btn.y + 4.0), &rects);
         match cmds.as_slice() {
             [UiCommand::SaveConfig(cfg)] => {
-                assert_eq!(cfg.stage.curtain_style, "pure_black");
+                assert_eq!(cfg.stage.curtain_style, "slate_text");
             }
-            other => panic!("expected SaveConfig with pure_black, got {other:?}"),
+            other => panic!("expected SaveConfig with slate_text, got {other:?}"),
         }
 
-        // Backward-compatible alias "solid_black" cycles back to "slate_text".
+        // Backward-compatible alias "solid_black" cycles on to the default soft gray.
         m.busy_keys.clear();
         m.config.stage.curtain_style = "solid_black".to_string();
         m.handle(UiEvent::MouseDown(btn.x + 4.0, btn.y + 4.0), &rects);
         let cmds2 = m.handle(UiEvent::MouseUp(btn.x + 4.0, btn.y + 4.0), &rects);
         match cmds2.as_slice() {
             [UiCommand::SaveConfig(cfg)] => {
-                assert_eq!(cfg.stage.curtain_style, "slate_text");
+                assert_eq!(cfg.stage.curtain_style, "soft_gray");
             }
-            other => panic!("expected SaveConfig with slate_text, got {other:?}"),
+            other => panic!("expected SaveConfig with soft_gray, got {other:?}"),
         }
     }
 
@@ -2161,36 +2163,54 @@ mod tests {
     }
 
     #[test]
-    fn quick_language_buttons_save_vietnamese_or_english() {
-        for (target, want) in [(Target::NavLanguageEn, "en"), (Target::NavLanguageVi, "vi")] {
-            let mut m = UiModel::new_for_test();
-            match m.activate_target(target).as_slice() {
-                [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.language, want),
-                other => panic!("expected SaveConfig, got {other:?}"),
-            }
+    fn language_items_open_the_language_list_and_a_pick_saves_it() {
+        let mut m = UiModel::new_for_test();
+        assert_eq!(
+            m.activate_target(Target::NavLanguage),
+            vec![UiCommand::OpenLanguageMenu(Target::NavLanguage)]
+        );
+        assert_eq!(
+            m.activate_target(Target::SettingsLanguage),
+            vec![UiCommand::OpenLanguageMenu(Target::SettingsLanguage)]
+        );
+        match m.set_language_setting(Some(strings::Lang::Ja)).as_slice() {
+            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.language, "ja"),
+            other => panic!("expected SaveConfig, got {other:?}"),
         }
-        // Both buttons sit in the navigation footer, above Settings.
+        m.busy_keys.clear();
+        assert!(m.set_language_setting(None).is_empty(), "already automatic");
+        m.config.general.language = "ja".to_string();
+        match m.set_language_setting(None).as_slice() {
+            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.language, "auto"),
+            other => panic!("expected SaveConfig, got {other:?}"),
+        }
+
+        // The quick item is a navigation item like the others, just above Settings.
         let m = UiModel::new_for_test();
         let rects = compute_control_center_layout(&m, 627.0, 640.0, 1.0);
         let find = |t: Target| rects.iter().find(|r| r.target == t).map(|r| r.rect);
-        let vi = find(Target::NavLanguageVi).expect("VI");
-        let en = find(Target::NavLanguageEn).expect("EN");
+        let lang = find(Target::NavLanguage).expect("language item");
         let settings = find(Target::NavItem(ControlCenterTab::Settings)).unwrap();
-        assert!(vi.x + vi.width <= en.x && en.y + en.height < settings.y);
+        assert_eq!(
+            (lang.x, lang.width, lang.height),
+            (settings.x, settings.width, settings.height)
+        );
+        assert!(lang.y + lang.height < settings.y);
     }
 
     #[test]
-    fn language_button_cycles_automatic_vietnamese_english() {
-        assert_eq!(next_language_setting("auto"), "vi");
-        assert_eq!(next_language_setting("vi"), "en");
-        assert_eq!(next_language_setting("en"), "auto");
-        assert_eq!(next_language_setting("garbage"), "vi");
-
+    fn bar_opacity_defaults_to_85_and_cycles() {
         let mut m = UiModel::new_for_test();
-        assert_eq!(m.config.general.language, "auto");
-        let cmds = m.activate_target(Target::SettingsLanguage);
-        match cmds.as_slice() {
-            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.language, "vi"),
+        assert_eq!(m.config.general.pill_opacity, 85);
+        assert_eq!(
+            [100, 85, 70, 55, 30].map(next_pill_opacity),
+            [85, 70, 55, 100, 100]
+        );
+        match m
+            .activate_target(Target::DisplayCyclePillOpacity)
+            .as_slice()
+        {
+            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.pill_opacity, 70),
             other => panic!("expected SaveConfig, got {other:?}"),
         }
     }

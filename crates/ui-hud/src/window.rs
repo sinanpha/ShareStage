@@ -5,11 +5,11 @@ use std::rc::Rc;
 
 use core_domain::{StageEvent, StageState, WindowId};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, HDC,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow,
+    ScreenToClient, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
@@ -26,18 +26,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
     GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, PostMessageW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDPREV, HICON, HTCAPTION, HTCLIENT,
-    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL, MA_NOACTIVATE, MINMAXINFO,
-    NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED,
-    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE,
-    WM_SYSCHAR, WM_SYSKEYDOWN, WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_APPWINDOW,
+    IsWindowVisible, IsZoomed, PostMessageW, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
+    GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDPREV, HICON, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOP,
+    HWND_TOPMOST, ICON_BIG, ICON_SMALL, LWA_ALPHA, MA_NOACTIVATE, MINMAXINFO, NCCALCSIZE_PARAMS,
+    SIZE_MAXIMIZED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE,
+    SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP,
+    WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN,
+    WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX,
     WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
 };
@@ -170,6 +171,7 @@ struct PostActions {
     set_capture: Option<HWND>,
     release_capture: bool,
     track_leave: Option<HWND>,
+    open_language_menu: Option<Target>,
 }
 
 impl PostActions {
@@ -183,6 +185,7 @@ impl PostActions {
                 UiCommand::CloseSwitcher => self.close_switcher = true,
                 UiCommand::OpenControlCenter => self.open_control_center = true,
                 UiCommand::ToggleExpanded => self.toggle_expanded = true,
+                UiCommand::OpenLanguageMenu(target) => self.open_language_menu = Some(*target),
                 _ => {}
             }
         }
@@ -388,6 +391,12 @@ impl HudShared {
                 }
                 MenuAction::Exit => {
                     self.pending_commands.push(UiCommand::ExitApp);
+                }
+                MenuAction::SetLanguage(lang) => {
+                    let cmds = self.model.set_language_setting(lang);
+                    post.invalidate_cc = true;
+                    post.apply_commands(&cmds);
+                    self.pending_commands.extend(cmds);
                 }
             }
         }
@@ -1449,14 +1458,20 @@ fn sync_cc_width(storage: &Rc<HudStorage>) {
 
 fn sync_pill_size(storage: &Rc<HudStorage>) {
     sync_cc_width(storage);
-    let (hwnd, target_w, target_h) = {
+    let (hwnd, target_w, target_h, opacity) = {
         let s = unsafe { &*storage.inner.get() };
         let (w, h, _) = compute_pill_layout(&s.model, s.pill.scale);
-        (s.pill.hwnd, w.round() as i32, h.round() as i32)
+        (
+            s.pill.hwnd,
+            w.round() as i32,
+            h.round() as i32,
+            s.model.config.general.pill_opacity,
+        )
     };
     if hwnd.is_invalid() {
         return;
     }
+    apply_window_opacity(hwnd, opacity);
     let (cur_w, cur_h) = client_size_i32(hwnd);
     if cur_w != target_w || cur_h != target_h {
         unsafe {
@@ -1470,6 +1485,30 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+    }
+}
+
+/// The window alpha for an opacity setting in percent (kept between 30 % and fully opaque).
+fn opacity_alpha(percent: u8) -> u8 {
+    (u32::from(percent.clamp(30, 100)) * 255 / 100) as u8
+}
+
+/// Makes `hwnd` see-through at `percent` opacity (a layered window), or opaque again at 100 %.
+fn apply_window_opacity(hwnd: HWND, percent: u8) {
+    let alpha = opacity_alpha(percent);
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let layered = ex & WS_EX_LAYERED.0 != 0;
+        if alpha == 255 {
+            if layered {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_LAYERED.0) as i32);
+            }
+            return;
+        }
+        if !layered {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0) as i32);
+        }
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
     }
 }
 
@@ -1661,6 +1700,77 @@ fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
     }
 }
 
+/// Shows the language list under `target` (a control of the expanded window): "Automatic"
+/// and every UI language by its own name, with a check on the current setting.
+fn show_language_menu(storage: &Rc<HudStorage>, target: Target) {
+    let prev_menu = storage.with_mut(|s| s.active_menu.take()).flatten();
+    drop(prev_menu);
+    let Some((cc_hwnd, anchor, theme, exclude, setting, queue_rc)) = storage
+        .with_mut(|s| {
+            let rect = s
+                .layout_rects_for_hwnd(SurfaceKind::ControlCenter)
+                .into_iter()
+                .find(|r| r.target == target)?
+                .rect;
+            Some((
+                s.cc.hwnd,
+                rect,
+                s.theme,
+                s.model.config.privacy.hide_hud_from_capture,
+                s.model.config.general.language.clone(),
+                Rc::clone(&s.queued_menu_actions),
+            ))
+        })
+        .flatten()
+    else {
+        return;
+    };
+    if cc_hwnd.is_invalid() {
+        return;
+    }
+    let mut pt = POINT {
+        x: anchor.x.round() as i32,
+        y: (anchor.y + anchor.height).round() as i32 + 2,
+    };
+    unsafe {
+        let _ = ClientToScreen(cc_hwnd, &mut pt);
+    }
+    let (_, scale) = monitor_work_and_scale_at(pt);
+
+    const GLYPH_CHECK: char = '\u{E73E}';
+    let current = crate::strings::Lang::from_code(&setting);
+    let choices = std::iter::once(None).chain(crate::strings::Lang::ALL.into_iter().map(Some));
+    let items: Vec<MenuItem> = choices
+        .map(|choice| MenuItem {
+            id: MenuAction::SetLanguage(choice),
+            icon: if choice == current { GLYPH_CHECK } else { ' ' },
+            label: match choice {
+                Some(lang) => lang.native_name(),
+                None => crate::strings::LANGUAGE_AUTO.get(),
+            },
+            enabled: true,
+        })
+        .collect();
+
+    let target_hwnd = cc_hwnd.0 as isize;
+    let on_select: Box<dyn FnOnce(MenuAction)> = Box::new(move |action| {
+        queue_rc.borrow_mut().push_back(action);
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(target_hwnd as *mut c_void)),
+                WM_APP_MENU_ACTION,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    });
+    if let Ok(menu) = AcrylicMenu::show_at_with_capture(
+        cc_hwnd, pt.x, pt.y, items, theme, scale, exclude, on_select,
+    ) {
+        storage.with_mut(|s| s.active_menu = Some(menu));
+    }
+}
+
 fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
     if let Some(hwnd) = post.track_leave {
         let mut tme = TRACKMOUSEEVENT {
@@ -1717,6 +1827,9 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
 
     if post.open_switcher {
         open_switcher_window(storage);
+    }
+    if let Some(target) = post.open_language_menu {
+        show_language_menu(storage, target);
     }
     if post.close_switcher {
         close_switcher_window(storage);
@@ -2542,6 +2655,13 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_opacity_percent_maps_to_window_alpha() {
+        assert_eq!(opacity_alpha(100), 255);
+        assert_eq!(opacity_alpha(85), 216);
+        assert_eq!(opacity_alpha(10), 76); // never fainter than 30 %
+    }
 
     #[cfg(feature = "win-integration")]
     #[test]

@@ -29,6 +29,8 @@ pub struct GeneralConfig {
     pub teams_stage_resolution: String,
     pub pill_position: [i32; 2],
     pub pill_pinned: bool,
+    /// Opacity of the floating bar in percent (the expanded window stays opaque).
+    pub pill_opacity: u8,
     /// UI language: `"auto"` (the Windows display language), `"vi"` or `"en"`.
     pub language: String,
 }
@@ -42,6 +44,7 @@ impl Default for GeneralConfig {
             teams_stage_resolution: "native".to_string(),
             pill_position: [760, 12],
             pill_pinned: true,
+            pill_opacity: 85,
             language: "auto".to_string(),
         }
     }
@@ -64,7 +67,7 @@ impl Default for StageConfig {
             default_split_ratio: 0.5,
             show_cursor_when_live: true,
             smart_cursor_privacy: true,
-            curtain_style: "slate_text".to_string(),
+            curtain_style: "soft_gray".to_string(),
             curtain_message: "Đang chuẩn bị nội dung trình chiếu".to_string(),
         }
     }

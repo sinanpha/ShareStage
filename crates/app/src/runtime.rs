@@ -2488,30 +2488,8 @@ impl ShareStageRuntime {
         let is_curtain = matches!(state, StageState::Curtain { .. });
         let has_secondary_monitor = self.monitors.iter().any(|m| !m.is_primary);
         let hdmi_enabled = self.hud.model().hdmi_enabled;
-        let pill_visible = self.hud.is_shown();
-        let pill_pinned = self.config.general.pill_pinned;
 
         vec![
-            MenuItem {
-                id: MenuAction::TogglePill,
-                icon: '\u{E8A1}',
-                label: if pill_visible {
-                    strings::MENU_HIDE_PILL.get()
-                } else {
-                    strings::MENU_SHOW_PILL.get()
-                },
-                enabled: true,
-            },
-            MenuItem {
-                id: MenuAction::TogglePinPill,
-                icon: if pill_pinned { '\u{E77A}' } else { '\u{E718}' },
-                label: if pill_pinned {
-                    strings::MENU_UNPIN_PILL.get()
-                } else {
-                    strings::MENU_PIN_PILL.get()
-                },
-                enabled: true,
-            },
             MenuItem {
                 id: MenuAction::OpenSwitcher,
                 icon: '\u{E721}',

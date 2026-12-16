@@ -12,7 +12,7 @@ use crate::gfx::{
 };
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
-    LayoutRect, NAV_TOP, PILL_GRIP_W, PILL_GRIP_X, PILL_HEIGHT, TITLEBAR_HEIGHT,
+    LayoutRect, NAV_LANG_X, NAV_TOP, PILL_GRIP_W, PILL_GRIP_X, PILL_HEIGHT, TITLEBAR_HEIGHT,
 };
 use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
 use crate::strings;
@@ -55,6 +55,7 @@ const STATUS_FROZEN: Rgba = [252, 185, 0, 255];
 
 const GLYPH_MINIMIZE: char = '\u{E921}';
 const GLYPH_CLOSE: char = '\u{E8BB}';
+const GLYPH_GLOBE: char = '\u{E774}';
 const GLYPH_PRESENT: char = '\u{E7F4}';
 const GLYPH_PRIVACY: char = '\u{EA18}';
 const GLYPH_SETTINGS: char = '\u{E713}';
@@ -955,6 +956,32 @@ fn paint_navigation_view(
             model.tab == ControlCenterTab::Settings,
         );
     }
+    // Quick language switch: globe, then VI | EN (the shown language is highlighted).
+    if let Some(vi_r) = find_rect(rects, Target::NavLanguageVi) {
+        draw_glyph_centered(
+            pm,
+            cx.fs(14.0),
+            GLYPH_GLOBE,
+            cx.px(NAV_MARGIN + (NAV_LANG_X - NAV_MARGIN) * 0.5),
+            vi_r.y + vi_r.height * 0.5,
+            cx.pal.text2,
+        );
+        let english = strings::language() == strings::Lang::En;
+        for (target, label, on) in [
+            (Target::NavLanguageVi, "VI", !english),
+            (Target::NavLanguageEn, "EN", english),
+        ] {
+            if let Some(r) = find_rect(rects, target) {
+                let kind = if on {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                };
+                draw_button(pm, cx, r, label, kind, target);
+            }
+        }
+    }
+
     if let Some(exit_r) = find_rect(rects, Target::NavExit) {
         draw_nav_item(
             pm,
@@ -1653,39 +1680,12 @@ fn paint_tab_hotkeys(
         );
         let (title, chord) = hotkey_meta(model, action_id);
 
-        let chord_fs = cx.fs(FS_CAPTION);
-        let chord_text = if is_recording { "…" } else { chord };
-        let chord_w = (text_width(FontFace::SemiBold, chord_fs, chord_text) + cx.px(20.0))
-            .clamp(cx.px(56.0), cx.px(160.0));
-        let chord_h = cx.px(26.0);
-        let chord_r = RectF {
-            x: btn_r.x - cx.px(10.0) - chord_w,
-            y: card_r.y + ((card_r.height - chord_h) * 0.5).round(),
-            width: chord_w,
-            height: chord_h,
-        };
-        fill_rounded_rect(pm, chord_r, RADIUS_CONTROL * cx.scale, cx.pal.control);
-        stroke_rounded_rect_inset(
-            pm,
-            chord_r,
-            RADIUS_CONTROL * cx.scale,
-            cx.pal.control_stroke,
-        );
-        draw_text_centered(
-            pm,
-            FontFace::SemiBold,
-            chord_fs,
-            chord_text,
-            chord_r,
-            if is_recording { cx.accent } else { cx.pal.text },
-        );
-
-        let conflict_buf;
+        // The shortcut itself is the button (click to change it), which leaves the label room
+        // to show in full. A conflict shows as a short line; the system's reason is in the log.
         let desc_owned = if is_recording {
             Some((strings::HOTKEYS_RECORDING_PROMPT.get(), cx.accent))
-        } else if let Some(msg) = conflict {
-            conflict_buf = format!("{}: {msg}", strings::HOTKEYS_CONFLICT_PREFIX.get());
-            Some((conflict_buf.as_str(), cx.pal.critical))
+        } else if conflict.is_some() {
+            Some((strings::HOTKEYS_CONFLICT_PREFIX.get(), cx.pal.critical))
         } else {
             None
         };
@@ -1695,7 +1695,7 @@ fn paint_tab_hotkeys(
             cx,
             card_text_x,
             card_r.y + card_r.height * 0.5,
-            (chord_r.x - cx.px(12.0) - card_text_x).max(20.0),
+            (btn_r.x - cx.px(12.0) - card_text_x).max(20.0),
             title,
             desc_owned,
         );
@@ -1703,7 +1703,7 @@ fn paint_tab_hotkeys(
         let (btn_kind, btn_label) = if is_recording {
             (ButtonKind::Primary, strings::CANCEL.get())
         } else {
-            (ButtonKind::Secondary, strings::HOTKEYS_CHANGE_BUTTON.get())
+            (ButtonKind::Secondary, chord)
         };
         draw_button(pm, cx, btn_r, btn_label, btn_kind, Target::HotkeyRow(idx));
         y += card_h + SIBLING_GAP;
@@ -2748,20 +2748,38 @@ fn paint_quick_switcher_inner(
         width: (pm_w - cx.px(pad * 2.0)).max(20.0),
         height: foot_h,
     };
+    // Key hints on the left, the shortcut button (click to change it) on the right.
+    let shortcut_r = find_rect(rects, Target::SwitcherChangeShortcut);
+    let hint_w = match shortcut_r {
+        Some(r) => (r.x - cx.px(12.0) - foot_r.x).max(20.0),
+        None => foot_r.width,
+    };
     let fitted_hint = fit_text(
         FontFace::Regular,
         cx.fs(FS_CAPTION),
         strings::SWITCHER_FOOTER_HINT.get(),
-        foot_r.width,
+        hint_w,
     );
-    draw_text_centered(
+    text_mid(
         pm,
         FontFace::Regular,
         cx.fs(FS_CAPTION),
+        foot_r.x,
+        foot_r.y + foot_r.height * 0.5,
         &fitted_hint,
-        foot_r,
         cx.pal.text2,
     );
+    if let Some(r) = shortcut_r {
+        let label = strings::switcher_shortcut(&model.config.hotkeys.quick_switcher);
+        draw_button(
+            pm,
+            &cx,
+            r,
+            &label,
+            ButtonKind::Secondary,
+            Target::SwitcherChangeShortcut,
+        );
+    }
 }
 
 #[cfg(test)]

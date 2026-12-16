@@ -179,6 +179,11 @@ pub enum Target {
     NavToggle,
     NavItem(ControlCenterTab),
     NavExit,
+    /// Quick language switch in the navigation footer.
+    NavLanguageVi,
+    NavLanguageEn,
+    /// Switcher footer: open Shortcuts with the "open the switcher" row recording a new key.
+    SwitcherChangeShortcut,
     PillStatusDot,
     PillFreeze,
     PillCurtain,
@@ -1095,6 +1100,18 @@ impl UiModel {
                 Vec::new()
             }
             Target::NavExit => vec![UiCommand::ExitApp],
+            Target::SwitcherChangeShortcut => {
+                self.tab = ControlCenterTab::Hotkeys;
+                self.scroll_y = 0.0;
+                self.recorder.action_id = Some("quick_switcher".to_string());
+                vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
+            }
+            Target::NavLanguageVi => self.save_config_with(|cfg| {
+                cfg.general.language = "vi".to_string();
+            }),
+            Target::NavLanguageEn => self.save_config_with(|cfg| {
+                cfg.general.language = "en".to_string();
+            }),
 
             Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
             Target::PillSettings => vec![UiCommand::ToggleExpanded],
@@ -2129,6 +2146,37 @@ mod tests {
             .iter()
             .position(|e| e.info.id == WindowId(103))
             .expect("unlocked Zalo in the safe list")
+    }
+
+    #[test]
+    fn switcher_shortcut_button_opens_shortcuts_ready_to_record() {
+        let mut m = UiModel::new_for_test();
+        let cmds = m.activate_target(Target::SwitcherChangeShortcut);
+        assert_eq!(
+            cmds,
+            vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
+        );
+        assert_eq!(m.tab, ControlCenterTab::Hotkeys);
+        assert_eq!(m.recorder.action_id.as_deref(), Some("quick_switcher"));
+    }
+
+    #[test]
+    fn quick_language_buttons_save_vietnamese_or_english() {
+        for (target, want) in [(Target::NavLanguageEn, "en"), (Target::NavLanguageVi, "vi")] {
+            let mut m = UiModel::new_for_test();
+            match m.activate_target(target).as_slice() {
+                [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.language, want),
+                other => panic!("expected SaveConfig, got {other:?}"),
+            }
+        }
+        // Both buttons sit in the navigation footer, above Settings.
+        let m = UiModel::new_for_test();
+        let rects = compute_control_center_layout(&m, 627.0, 640.0, 1.0);
+        let find = |t: Target| rects.iter().find(|r| r.target == t).map(|r| r.rect);
+        let vi = find(Target::NavLanguageVi).expect("VI");
+        let en = find(Target::NavLanguageEn).expect("EN");
+        let settings = find(Target::NavItem(ControlCenterTab::Settings)).unwrap();
+        assert!(vi.x + vi.width <= en.x && en.y + en.height < settings.y);
     }
 
     #[test]

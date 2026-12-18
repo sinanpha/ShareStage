@@ -1,8 +1,11 @@
+pub mod encoder;
 pub mod gate;
 pub mod geometry;
 pub mod mixer;
 pub mod naming;
+mod video_proc;
 
+pub use encoder::{MfEncoder, VideoEncoderConfig};
 pub use gate::RecordGate;
 pub use geometry::{compute_record_canvas, fit_frame_in_canvas, select_video_bitrate};
 pub use mixer::{mix_stereo_i16, AudioRingBuffer};

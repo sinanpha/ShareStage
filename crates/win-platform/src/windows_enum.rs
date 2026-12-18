@@ -13,10 +13,10 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowLongW, GetWindowPlacement, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, WINDOWPLACEMENT,
-    WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetWindowLongW, GetWindowPlacement,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE,
+    WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
 };
 
 struct OwnedHandle(HANDLE);
@@ -263,6 +263,64 @@ pub fn restore_window(id: WindowId) {
     }
 }
 
+struct UwpChildPidSearch {
+    host_pid: u32,
+    core_window_pid: Option<u32>,
+    fallback_pid: Option<u32>,
+}
+
+unsafe extern "system" fn find_uwp_child_pid_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if lparam.0 == 0 {
+        return BOOL(0);
+    }
+    let state = &mut *(lparam.0 as *mut UwpChildPidSearch);
+    let mut child_pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut child_pid));
+    if child_pid != 0 {
+        if read_window_class(hwnd) == "Windows.UI.Core.CoreWindow" {
+            state.core_window_pid = Some(child_pid);
+            return BOOL(0);
+        }
+        if child_pid != state.host_pid && state.fallback_pid.is_none() {
+            state.fallback_pid = Some(child_pid);
+        }
+    }
+    BOOL(1)
+}
+
+/// Returns the owning process ID for `id`, resolving hosted UWP `ApplicationFrameWindow`
+/// instances to their child `CoreWindow` (or non-host child) process ID when present.
+pub fn get_window_pid(id: WindowId) -> Option<u32> {
+    let hwnd = window_id_to_hwnd(id)?;
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return None;
+    }
+
+    if read_window_class(hwnd) == "ApplicationFrameWindow" {
+        let mut search = UwpChildPidSearch {
+            host_pid: pid,
+            core_window_pid: None,
+            fallback_pid: None,
+        };
+        let _ = unsafe {
+            EnumChildWindows(
+                Some(hwnd),
+                Some(find_uwp_child_pid_proc),
+                LPARAM(&raw mut search as isize),
+            )
+        };
+        if let Some(child_pid) = search.core_window_pid.or(search.fallback_pid) {
+            return Some(child_pid);
+        }
+    }
+
+    Some(pid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +330,18 @@ mod tests {
         assert_eq!(get_window_title(WindowId(0)), None);
         assert!(!is_window_minimized(WindowId(0)));
         restore_window(WindowId(0));
+    }
+
+    #[test]
+    fn get_window_pid_returns_none_for_null_window() {
+        assert_eq!(get_window_pid(WindowId(0)), None);
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn get_window_pid_resolves_current_process_for_synthetic_window() {
+        let win = crate::hooks::test_support::SyntheticWindow::new("Pid Test");
+        assert_eq!(get_window_pid(win.window_id()), Some(std::process::id()));
     }
 
     #[cfg(feature = "win-integration")]

@@ -18,33 +18,41 @@ const HOOK_RANGES: [(u32, u32); 4] = [
     (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
 ];
 
-/// Lock-free filter for the up-to-2 tracked stage HWNDs checked inside `win_event_proc`.
+/// Lock-free filter for the up-to-2 tracked stage HWNDs and 1 recorded HWND checked inside
+/// `win_event_proc`.
 #[derive(Debug, Clone, Default)]
 pub struct TrackedHwndFilter {
-    slots: Arc<[AtomicU64; 2]>,
+    slots: Arc<[AtomicU64; 3]>,
 }
 
 impl TrackedHwndFilter {
-    /// Creates an empty filter matching no windows until `set_slots` is called.
+    /// Creates an empty filter matching no windows until `set_slots` or `set_record_slot` is called.
     pub fn new() -> Self {
         Self {
-            slots: Arc::new([AtomicU64::new(0), AtomicU64::new(0)]),
+            slots: Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]),
         }
     }
 
     /// Updates the tracked primary (`a`) and secondary (`b`) stage window handles atomically per slot.
+    /// Leaves the independent recording slot untouched.
     pub fn set_slots(&self, a: Option<WindowId>, b: Option<WindowId>) {
         self.slots[0].store(a.map_or(0, |id| id.0), Ordering::Release);
         self.slots[1].store(b.map_or(0, |id| id.0), Ordering::Release);
     }
 
-    /// Returns `true` when `hwnd` is non-zero and matches either tracked slot.
+    /// Updates the tracked recording window handle atomically without touching stage slots.
+    pub fn set_record_slot(&self, record: Option<WindowId>) {
+        self.slots[2].store(record.map_or(0, |id| id.0), Ordering::Release);
+    }
+
+    /// Returns `true` when `hwnd` is non-zero and matches any tracked stage or recording slot.
     pub fn contains(&self, hwnd: u64) -> bool {
         if hwnd == 0 {
             return false;
         }
         self.slots[0].load(Ordering::Acquire) == hwnd
             || self.slots[1].load(Ordering::Acquire) == hwnd
+            || self.slots[2].load(Ordering::Acquire) == hwnd
     }
 }
 
@@ -464,6 +472,28 @@ mod tests {
             None,
             WinHookEvent::NameChanged(WindowId(999))
         ));
+    }
+
+    #[test]
+    fn tracked_hwnd_filter_tracks_record_slot_independently_of_stage_slots() {
+        let filter = TrackedHwndFilter::new();
+        filter.set_slots(Some(WindowId(101)), Some(WindowId(202)));
+        filter.set_record_slot(Some(WindowId(303)));
+
+        assert!(filter.contains(101));
+        assert!(filter.contains(202));
+        assert!(filter.contains(303));
+        assert!(!filter.contains(404));
+
+        filter.set_slots(None, None);
+        assert!(!filter.contains(101));
+        assert!(!filter.contains(202));
+        assert!(filter.contains(303));
+
+        filter.set_slots(Some(WindowId(101)), None);
+        filter.set_record_slot(None);
+        assert!(filter.contains(101));
+        assert!(!filter.contains(303));
     }
 
     #[cfg(feature = "win-integration")]

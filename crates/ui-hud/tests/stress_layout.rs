@@ -1,11 +1,17 @@
 //! Odd inputs against layout and paint: many windows, strange titles, every common DPI.
 
-use core_domain::{PrivacyDecision, RuleId, WindowId, WindowInfo};
+use std::path::PathBuf;
+
+use core_domain::{
+    LiveLayout, PrivacyDecision, RuleId, SlotFeed, SlotId, SlotState, StageState, WindowId,
+    WindowInfo,
+};
 use tiny_skia::Pixmap;
 use ui_hud::{
     compute_control_center_layout, compute_pill_layout, compute_switcher_layout,
-    paint_control_center, paint_floating_pill, paint_quick_switcher, ControlCenterTab, LayoutRect,
-    PickerWindowEntry, Theme, UiModel,
+    layout::control_center_logical_width, paint_control_center, paint_floating_pill,
+    paint_quick_switcher, strings, ControlCenterTab, LayoutRect, PickerWindowEntry, RecordUiStatus,
+    SwitcherMode, Theme, UiModel,
 };
 
 const SCALES: [f32; 4] = [1.0, 1.25, 1.75, 3.0];
@@ -61,7 +67,7 @@ fn crowded_model(n: usize) -> UiModel {
     m
 }
 
-fn check_rects(what: &str, rects: &[LayoutRect], w: f32, h: f32) {
+fn check_rects_into(what: &str, rects: &[LayoutRect], w: f32, h: f32, out: &mut Vec<String>) {
     for r in rects {
         let b = r.rect;
         assert!(
@@ -90,10 +96,14 @@ fn check_rects(what: &str, rects: &[LayoutRect], w: f32, h: f32) {
             let overlap_w = (p.x + p.width).min(q.x + q.width) - p.x.max(q.x);
             let overlap_h = (p.y + p.height).min(q.y + q.height) - p.y.max(q.y);
             if overlap_w > 1.0 && overlap_h > 1.0 {
-                overlaps().push(format!("{what}: {:?} overlaps {:?}", a.target, b.target));
+                out.push(format!("{what}: {:?} overlaps {:?}", a.target, b.target));
             }
         }
     }
+}
+
+fn check_rects(what: &str, rects: &[LayoutRect], w: f32, h: f32) {
+    check_rects_into(what, rects, w, h, &mut overlaps());
 }
 
 fn overlaps() -> std::sync::MutexGuard<'static, Vec<String>> {
@@ -137,4 +147,202 @@ fn many_odd_windows_at_every_dpi_lay_out_inside_and_paint() {
     o.sort();
     o.dedup();
     assert!(o.is_empty(), "controls overlap:\n{}", o.join("\n"));
+}
+
+#[test]
+fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_at_all_dpis_and_languages(
+) {
+    let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+    let mut local_overlaps = Vec::new();
+    let mut truncations = Vec::new();
+    ui_hud::text::record_truncations();
+
+    for lang in strings::Lang::ALL {
+        strings::set_language(lang);
+        for n in [0usize, 10, 80] {
+            for &scale in &SCALES {
+                // Switcher in Record mode across Idle, Recording, AutoPausedPrivacy, Finalizing.
+                for (status_name, status) in [
+                    ("idle", RecordUiStatus::Idle),
+                    (
+                        "recording",
+                        RecordUiStatus::Recording {
+                            hwnd: WindowId(1001),
+                            title: odd_titles()[1].clone(),
+                            elapsed_ms: 3_725_000,
+                        },
+                    ),
+                    (
+                        "paused",
+                        RecordUiStatus::AutoPausedPrivacy {
+                            hwnd: WindowId(1001),
+                            title: odd_titles()[8].clone(),
+                            elapsed_ms: 125_000,
+                            rule_label: "zalo.exe".to_string(),
+                        },
+                    ),
+                    ("finalizing", RecordUiStatus::Finalizing),
+                ] {
+                    let mut m = crowded_model(n);
+                    m.switcher_mode = SwitcherMode::Record;
+                    m.record_status = status.clone();
+                    m.config.recording.capture_mic = n % 2 == 0;
+
+                    let (sw, sh, srects) = compute_switcher_layout(&m, scale);
+                    assert!(
+                        srects
+                            .iter()
+                            .any(|r| r.target == ui_hud::Target::SwitcherBackToPresent),
+                        "Record switcher missing SwitcherBackToPresent ({lang:?} n={n} x{scale})"
+                    );
+                    assert!(
+                        srects
+                            .iter()
+                            .any(|r| r.target == ui_hud::Target::SwitcherToggleMic),
+                        "Record switcher missing SwitcherToggleMic ({lang:?} n={n} x{scale})"
+                    );
+                    check_rects_into(
+                        &format!("sw-record {lang:?} {status_name} n={n} x{scale}"),
+                        &srects,
+                        sw,
+                        sh,
+                        &mut local_overlaps,
+                    );
+                    if n == 80 || (n == 0 && (scale == 1.0 || scale == 3.0)) {
+                        let mut pm = Pixmap::new(sw.ceil() as u32, sh.ceil() as u32)
+                            .expect("sw record pixmap");
+                        paint_quick_switcher(&mut pm.as_mut(), &m, &srects, &theme, true, scale);
+                    }
+
+                    // Also test Present mode header with active recording badge.
+                    m.switcher_mode = SwitcherMode::Present;
+                    let (psw, psh, prects) = compute_switcher_layout(&m, scale);
+                    assert!(
+                        prects
+                            .iter()
+                            .any(|r| r.target == ui_hud::Target::SwitcherOpenRecord),
+                        "Present switcher missing SwitcherOpenRecord ({lang:?} n={n} x{scale})"
+                    );
+                    check_rects_into(
+                        &format!("sw-present {lang:?} {status_name} n={n} x{scale}"),
+                        &prects,
+                        psw,
+                        psh,
+                        &mut local_overlaps,
+                    );
+                    if n == 80 && (status_name == "recording" || status_name == "paused") {
+                        let mut ppm = Pixmap::new(psw.ceil() as u32, psh.ceil() as u32)
+                            .expect("sw present pixmap");
+                        paint_quick_switcher(&mut ppm.as_mut(), &m, &prects, &theme, true, scale);
+                    }
+                }
+
+                // Combined StageState::AutoShielded + RecordUiStatus::{Recording, AutoPausedPrivacy, Saved}
+                // on both compact Floating Pill and expanded Control Center.
+                for (status_name, status) in [
+                    (
+                        "recording",
+                        RecordUiStatus::Recording {
+                            hwnd: WindowId(1001),
+                            title: odd_titles()[1].clone(),
+                            elapsed_ms: 3_725_000,
+                        },
+                    ),
+                    (
+                        "paused",
+                        RecordUiStatus::AutoPausedPrivacy {
+                            hwnd: WindowId(1001),
+                            title: odd_titles()[8].clone(),
+                            elapsed_ms: 125_000,
+                            rule_label: "zalo.exe".to_string(),
+                        },
+                    ),
+                    (
+                        "saved",
+                        RecordUiStatus::Saved {
+                            path: PathBuf::from(r"C:\Users\Demo\Videos\ShareStage\demo.mp4"),
+                        },
+                    ),
+                ] {
+                    let mut m = crowded_model(n);
+                    m.stage_state = StageState::AutoShielded {
+                        previous: LiveLayout::Single(SlotState {
+                            hwnd: WindowId(1001),
+                            process_name: "chrome.exe".to_string(),
+                            title: "Gmail".to_string(),
+                            feed: SlotFeed::Live,
+                        }),
+                        slot: SlotId::A,
+                        rule_id: RuleId::TitleRegex(0),
+                        rule_label: "Gmail".to_string(),
+                    };
+                    m.record_status = status;
+
+                    let (pw, ph, prects) = compute_pill_layout(&m, scale);
+                    check_rects_into(
+                        &format!("pill-shield {lang:?} {status_name} n={n} x{scale}"),
+                        &prects,
+                        pw,
+                        ph,
+                        &mut local_overlaps,
+                    );
+                    if n == 80 {
+                        let mut ppm =
+                            Pixmap::new(pw.ceil() as u32, ph.ceil() as u32).expect("pill pixmap");
+                        paint_floating_pill(&mut ppm.as_mut(), &m, &prects, &theme, true, scale);
+                    }
+
+                    for tab in [
+                        ControlCenterTab::Present,
+                        ControlCenterTab::Privacy,
+                        ControlCenterTab::Hotkeys,
+                        ControlCenterTab::Display,
+                        ControlCenterTab::Settings,
+                    ] {
+                        m.tab = tab;
+                        let w = (control_center_logical_width(&m) * scale).round();
+                        let h = (640.0 * scale).round();
+                        let rects = compute_control_center_layout(&m, w, h, scale);
+                        check_rects_into(
+                            &format!("cc-shield {lang:?} {tab:?} {status_name} n={n} x{scale}"),
+                            &rects,
+                            w,
+                            h,
+                            &mut local_overlaps,
+                        );
+                        let paint_this_cc = n == 80
+                            && ((status_name == "recording" && (scale == 1.0 || scale == 3.0))
+                                || (matches!(
+                                    tab,
+                                    ControlCenterTab::Present | ControlCenterTab::Settings
+                                ) && scale == 1.75));
+                        if paint_this_cc {
+                            let mut cpm = Pixmap::new(w as u32, h as u32).expect("cc pixmap");
+                            paint_control_center(
+                                &mut cpm.as_mut(),
+                                &m,
+                                &rects,
+                                &theme,
+                                None,
+                                true,
+                                scale,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    strings::set_language(strings::Lang::Vi);
+    truncations.extend(ui_hud::text::take_truncations());
+    let _ = truncations;
+
+    local_overlaps.sort();
+    local_overlaps.dedup();
+    assert!(
+        local_overlaps.is_empty(),
+        "controls overlap:\n{}",
+        local_overlaps.join("\n")
+    );
 }

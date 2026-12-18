@@ -7,7 +7,8 @@ use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 use ui_hud::{
     compute_control_center_layout, compute_pill_layout, compute_pip_layout,
     compute_switcher_layout, paint_control_center, paint_floating_pill, paint_pip_flyout,
-    paint_quick_switcher, ControlCenterTab, DialogState, PipFrameRef, Theme, UiModel,
+    paint_quick_switcher, ControlCenterTab, DialogState, PipFrameRef, RecordUiStatus, SwitcherMode,
+    Theme, UiModel,
 };
 
 const DARK_ACCENT: [u8; 4] = [0x4C, 0xC2, 0xFF, 0xFF];
@@ -250,6 +251,74 @@ fn dump_png() {
                     &out,
                 );
             }
+            {
+                let mut m = populated_model();
+                m.record_status = RecordUiStatus::Recording {
+                    hwnd: WindowId(101),
+                    title: sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel"),
+                    elapsed_ms: 205_000,
+                };
+                let (pw, ph, rects) = compute_pill_layout(&m, scale);
+                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
+                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("pill_recording-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+            {
+                let mut m = populated_model();
+                m.record_status = RecordUiStatus::AutoPausedPrivacy {
+                    hwnd: WindowId(101),
+                    title: sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel"),
+                    elapsed_ms: 205_000,
+                    rule_label: "zalo.exe".to_string(),
+                };
+                let (pw, ph, rects) = compute_pill_layout(&m, scale);
+                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
+                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("pill_record_paused-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+            {
+                let mut m = populated_model();
+                m.record_status = RecordUiStatus::Saved {
+                    path: std::path::PathBuf::from(r"C:\Users\Demo\Videos\ShareStage\demo.mp4"),
+                };
+                let (pw, ph, rects) = compute_pill_layout(&m, scale);
+                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
+                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("pill_record_saved-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+
+                // Also dump Control Center header with Saved chip.
+                let cc_rec_w =
+                    (ui_hud::layout::control_center_logical_width(&m) * scale).round() as u32;
+                let cc_rects =
+                    compute_control_center_layout(&m, cc_rec_w as f32, cc_h as f32, scale);
+                let mut cc_fg = Pixmap::new(cc_rec_w, cc_h).unwrap();
+                paint_control_center(
+                    &mut cc_fg.as_mut(),
+                    &m,
+                    &cc_rects,
+                    &theme,
+                    Some(pip),
+                    true,
+                    scale,
+                );
+                let cc_out = composite_over_fallback(&cc_fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("cc_record_saved-{theme_name}-{scale_name}.png")),
+                    &cc_out,
+                );
+            }
 
             // Live PiP Flyout.
             {
@@ -313,6 +382,39 @@ fn dump_png() {
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("switcher_unlocked-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+            {
+                let mut m = populated_model();
+                m.switcher_mode = SwitcherMode::Record;
+                m.config.privacy.switcher_show_blocked = true;
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("switcher_record-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+            {
+                let mut m = populated_model();
+                m.switcher_mode = SwitcherMode::Record;
+                m.config.recording.capture_mic = true;
+                m.record_status = RecordUiStatus::Recording {
+                    hwnd: WindowId(101),
+                    title: sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel"),
+                    elapsed_ms: 83_000,
+                };
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!(
+                        "switcher_record_active-{theme_name}-{scale_name}.png"
+                    )),
                     &out,
                 );
             }

@@ -1,6 +1,8 @@
 use core_domain::{RectF, SlotFeed, SplitRatio, StageState};
 
-use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
+use crate::model::{
+    ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
+};
 
 /// Height of the Control Center header, which is the floating bar's control row.
 pub const TITLEBAR_HEIGHT: f32 = PILL_HEIGHT;
@@ -84,11 +86,23 @@ pub fn nav_logical_width(_model: &UiModel, _logical_w: f32) -> f32 {
 }
 
 /// Width of the switcher footer's shortcut button.
-pub const SWITCHER_SHORTCUT_W: f32 = 190.0;
+pub const SWITCHER_SHORTCUT_W: f32 = 212.0;
 /// Height of the Quick Switcher's top row (output status, explanation, HDMI/Meet toggles).
 pub const SWITCHER_OUTPUT_ROW_H: f32 = 40.0;
 /// Width of each HDMI/Meet toggle in the Quick Switcher.
-pub const SWITCHER_OUTPUT_W: f32 = 72.0;
+pub const SWITCHER_OUTPUT_W: f32 = 68.0;
+/// Width of the `[● Record]` header toggle in the Present tab of the Quick Switcher.
+pub const SWITCHER_RECORD_HEADER_BTN_W: f32 = 84.0;
+/// Width of the `[← Present]` back button in the Record tab of the Quick Switcher.
+pub const SWITCHER_BACK_W: f32 = 108.0;
+/// Width of the `[Mic: Off/On]` toggle in the Record tab of the Quick Switcher.
+pub const SWITCHER_MIC_W: f32 = 112.0;
+/// Width of the `[Stop]` header button in the Record tab of the Quick Switcher.
+pub const SWITCHER_STOP_HEADER_W: f32 = 68.0;
+/// Width of the per-row `[● Record]` / `[Stop]` action button in the Record tab.
+pub const SWITCHER_RECORD_ROW_BTN_W: f32 = 78.0;
+/// Width of each button (`[Change]` and `[Open]`) on the Recording folder Settings card.
+pub const SETTINGS_RECORD_BTN_W: f32 = 84.0;
 
 /// Logical y of the first navigation item (level with the page title).
 pub const NAV_TOP: f32 = TITLEBAR_HEIGHT + 16.0;
@@ -253,6 +267,7 @@ pub fn compute_control_center_max_scroll(model: &UiModel, w: f32, h: f32, scale:
         }
         ControlCenterTab::Settings => {
             y += (CARD_HEIGHT_DESC + SIBLING_GAP)
+                + (CARD_HEIGHT_DESC + GROUP_GAP)
                 + (CARD_HEIGHT_DESC + GROUP_GAP)
                 + (CARD_HEIGHT_DESC + GROUP_GAP)
                 + (CARD_HEIGHT_DESC + SIBLING_GAP)
@@ -691,6 +706,32 @@ pub fn compute_control_center_layout(
             );
             y += CARD_HEIGHT_DESC + GROUP_GAP;
 
+            let rec_btn_w = SETTINGS_RECORD_BTN_W;
+            let rec_open_x = content_x + content_w - CARD_PADDING - rec_btn_w;
+            let rec_change_x = rec_open_x - 8.0 - rec_btn_w;
+            let rec_btn_y = y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5;
+            ctx.push(
+                Target::SettingsChangeRecordDir,
+                RectF {
+                    x: rec_change_x,
+                    y: rec_btn_y,
+                    width: rec_btn_w,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+            ctx.push(
+                Target::SettingsOpenRecordDir,
+                RectF {
+                    x: rec_open_x,
+                    y: rec_btn_y,
+                    width: rec_btn_w,
+                    height: BUTTON_HEIGHT,
+                },
+                true,
+            );
+            y += CARD_HEIGHT_DESC + GROUP_GAP;
+
             ctx.push(
                 Target::SettingsOpenConfig,
                 RectF {
@@ -749,6 +790,9 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
         freeze_w: f32,
         curtain_w: f32,
         extra_w: f32,
+        rec_chip_w: f32,
+        rec_stop_w: f32,
+        rec_saved_w: f32,
         gap: f32,
         divider_gap: f32,
         icon_y: f32,
@@ -764,6 +808,9 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
             freeze_w: 28.0,
             curtain_w: 28.0,
             extra_w: 74.0,
+            rec_chip_w: 74.0,
+            rec_stop_w: 28.0,
+            rec_saved_w: 56.0,
             gap: 3.0,
             divider_gap: 6.0,
             icon_y: 5.0,
@@ -779,6 +826,9 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
             freeze_w: 84.0,
             curtain_w: 50.0,
             extra_w: 74.0,
+            rec_chip_w: 88.0,
+            rec_stop_w: 32.0,
+            rec_saved_w: 136.0,
             gap: 4.0,
             divider_gap: 7.0,
             icon_y: 6.0,
@@ -827,6 +877,34 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
         x += r.extra_w + r.gap;
     }
 
+    match &model.record_status {
+        RecordUiStatus::Idle => {}
+        RecordUiStatus::Recording { .. }
+        | RecordUiStatus::AutoPausedPrivacy { .. }
+        | RecordUiStatus::Finalizing => {
+            rects.push(LayoutRect {
+                target: Target::PillRecordChip,
+                rect: snap_rect(x, r.btn_y, r.rec_chip_w, r.btn_h, scale),
+                focusable: true,
+            });
+            x += r.rec_chip_w + r.gap;
+            rects.push(LayoutRect {
+                target: Target::PillRecordStop,
+                rect: snap_rect(x, r.btn_y, r.rec_stop_w, r.btn_h, scale),
+                focusable: !matches!(model.record_status, RecordUiStatus::Finalizing),
+            });
+            x += r.rec_stop_w + r.gap;
+        }
+        RecordUiStatus::Saved { .. } => {
+            rects.push(LayoutRect {
+                target: Target::PillRecordSavedOpen,
+                rect: snap_rect(x, r.btn_y, r.rec_saved_w, r.btn_h, scale),
+                focusable: true,
+            });
+            x += r.rec_saved_w + r.gap;
+        }
+    }
+
     x += r.divider_gap; // Room for the divider before the window buttons.
 
     for target in [
@@ -863,7 +941,7 @@ pub fn pill_opacity_slider_rect(content_x: f32, content_w: f32, y: f32) -> RectF
 /// Computes `(width_px, height_px, rects)` for the Spotlight Quick Switcher at DPI `scale`.
 pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
     let scale = normalize_scale(scale);
-    let logical_w = 680.0;
+    let logical_w = 760.0;
     let pad = 16.0;
 
     let safe = model.filtered_safe_windows();
@@ -875,28 +953,61 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         0
     };
 
-    let mut rects = Vec::with_capacity(2 + safe_count * 4 + blocked_visible);
+    let mut rects = Vec::with_capacity(4 + safe_count * 4 + blocked_visible);
     let mut y = 12.0;
 
-    // Top row: what is being presented to (status and a short explanation on the left), with
-    // the HDMI and Meet output toggles on the right.
-    let teams_w = SWITCHER_OUTPUT_W;
-    let hdmi_w = SWITCHER_OUTPUT_W;
-    let teams_x = logical_w - pad - teams_w;
-    let hdmi_x = teams_x - 8.0 - hdmi_w;
-    // Pushed after the list, so Tab from the search box still goes to the windows first.
-    let output_toggles = [
-        LayoutRect {
-            target: Target::SwitcherHdmi,
-            rect: snap_rect(hdmi_x, y + 4.0, hdmi_w, 32.0, scale),
-            focusable: true,
-        },
-        LayoutRect {
-            target: Target::SwitcherTeams,
-            rect: snap_rect(teams_x, y + 4.0, teams_w, 32.0, scale),
-            focusable: true,
-        },
-    ];
+    // Top row: mode-specific status/actions on left and right; pushed after the window list so
+    // Tab from the search box still goes to the windows first.
+    let mut header_controls = Vec::with_capacity(3);
+    match model.switcher_mode {
+        SwitcherMode::Present => {
+            let rec_w = SWITCHER_RECORD_HEADER_BTN_W;
+            let teams_w = SWITCHER_OUTPUT_W;
+            let hdmi_w = SWITCHER_OUTPUT_W;
+            let rec_x = logical_w - pad - rec_w;
+            let teams_x = rec_x - 6.0 - teams_w;
+            let hdmi_x = teams_x - 6.0 - hdmi_w;
+            header_controls.push(LayoutRect {
+                target: Target::SwitcherHdmi,
+                rect: snap_rect(hdmi_x, y + 4.0, hdmi_w, 32.0, scale),
+                focusable: true,
+            });
+            header_controls.push(LayoutRect {
+                target: Target::SwitcherTeams,
+                rect: snap_rect(teams_x, y + 4.0, teams_w, 32.0, scale),
+                focusable: true,
+            });
+            header_controls.push(LayoutRect {
+                target: Target::SwitcherOpenRecord,
+                rect: snap_rect(rec_x, y + 4.0, rec_w, 32.0, scale),
+                focusable: true,
+            });
+        }
+        SwitcherMode::Record => {
+            header_controls.push(LayoutRect {
+                target: Target::SwitcherBackToPresent,
+                rect: snap_rect(pad, y + 4.0, SWITCHER_BACK_W, 32.0, scale),
+                focusable: true,
+            });
+            let mic_x = logical_w - pad - SWITCHER_MIC_W;
+            if matches!(
+                model.record_status,
+                RecordUiStatus::Recording { .. } | RecordUiStatus::AutoPausedPrivacy { .. }
+            ) {
+                let stop_x = mic_x - 6.0 - SWITCHER_STOP_HEADER_W;
+                header_controls.push(LayoutRect {
+                    target: Target::SwitcherHeaderStopRecord,
+                    rect: snap_rect(stop_x, y + 4.0, SWITCHER_STOP_HEADER_W, 32.0, scale),
+                    focusable: true,
+                });
+            }
+            header_controls.push(LayoutRect {
+                target: Target::SwitcherToggleMic,
+                rect: snap_rect(mic_x, y + 4.0, SWITCHER_MIC_W, 32.0, scale),
+                focusable: !model.record_status.is_active(),
+            });
+        }
+    }
     y += SWITCHER_OUTPUT_ROW_H + 10.0;
 
     // Then the search box across the full width.
@@ -910,12 +1021,14 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     if safe_count == 0 {
         y += 44.0;
     } else {
-        let split_w = 48.0;
-        let split_x = logical_w - pad - split_w;
+        let action_w = match model.switcher_mode {
+            SwitcherMode::Present => 48.0,
+            SwitcherMode::Record => SWITCHER_RECORD_ROW_BTN_W,
+        };
+        let action_x = logical_w - pad - action_w;
         let pin_w = BUTTON_HEIGHT;
-        let pin_x = split_x - 8.0 - pin_w;
-        // Same width as "+2": the short label needs no more, and the row keeps its room.
-        let hide_w = split_w;
+        let pin_x = action_x - 8.0 - pin_w;
+        let hide_w = 48.0;
         let hide_x = pin_x - 8.0 - hide_w;
         let row_w = hide_x - pad - 8.0;
         let divider_after = model.pinned_divider_after();
@@ -935,9 +1048,13 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
                 rect: snap_rect(pin_x, y + 4.0, pin_w, BUTTON_HEIGHT, scale),
                 focusable: true,
             });
+            let row_action = match model.switcher_mode {
+                SwitcherMode::Present => Target::SwitcherSplitSafe(i),
+                SwitcherMode::Record => Target::SwitcherRecordSafe(i),
+            };
             rects.push(LayoutRect {
-                target: Target::SwitcherSplitSafe(i),
-                rect: snap_rect(split_x, y + 4.0, split_w, BUTTON_HEIGHT, scale),
+                target: row_action,
+                rect: snap_rect(action_x, y + 4.0, action_w, BUTTON_HEIGHT, scale),
                 focusable: true,
             });
             y += 44.0;
@@ -979,7 +1096,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     };
     let logical_h = y.max(min_h);
 
-    rects.extend(output_toggles);
+    rects.extend(header_controls);
 
     // Footer: the shortcut that opens the switcher, as a button that goes to change it.
     rects.push(LayoutRect {
@@ -1341,6 +1458,269 @@ mod tests {
             let (g_all, h_all) = gap(&all);
             assert!(close(g_all, 4.0 * scale), "all pinned gap {g_all}");
             assert!(close(h_all, h_none));
+        }
+    }
+
+    #[test]
+    fn switcher_record_tab_has_no_overlaps_when_idle_or_recording_across_dpis() {
+        use crate::model::{RecordUiStatus, SwitcherMode};
+
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            // Present mode has SwitcherOpenRecord.
+            let mut m_present = UiModel::new_for_test();
+            m_present.switcher_mode = SwitcherMode::Present;
+            let (pw, ph, prects) = compute_switcher_layout(&m_present, scale);
+            assert_no_overlaps(&prects, pw, ph, &format!("present-header scale={scale}"));
+            assert!(prects
+                .iter()
+                .any(|r| r.target == Target::SwitcherOpenRecord));
+            assert!(!prects
+                .iter()
+                .any(|r| r.target == Target::SwitcherBackToPresent));
+
+            // Record mode when Idle.
+            let mut m_rec_idle = UiModel::new_for_test();
+            m_rec_idle.switcher_mode = SwitcherMode::Record;
+            m_rec_idle.record_status = RecordUiStatus::Idle;
+            let (sw, sh, rects) = compute_switcher_layout(&m_rec_idle, scale);
+            assert_no_overlaps(&rects, sw, sh, &format!("record-idle scale={scale}"));
+
+            let back = rect_of(&rects, Target::SwitcherBackToPresent);
+            let mic = rect_of(&rects, Target::SwitcherToggleMic);
+            assert!(back.x + back.width < mic.x);
+            assert!(!rects
+                .iter()
+                .any(|r| r.target == Target::SwitcherHeaderStopRecord));
+            assert!(!rects
+                .iter()
+                .any(|r| matches!(r.target, Target::SwitcherSplitSafe(_))));
+
+            let safe_len = m_rec_idle.filtered_safe_windows().len().min(9);
+            for i in 0..safe_len {
+                let row = rect_of(&rects, Target::SwitcherSelectSafe(i));
+                let hide = rect_of(&rects, Target::SwitcherQuickHide(i));
+                let pin = rect_of(&rects, Target::SwitcherTogglePin(i));
+                let rec = rect_of(&rects, Target::SwitcherRecordSafe(i));
+                assert!(row.x + row.width <= hide.x);
+                assert!(hide.x + hide.width <= pin.x);
+                assert!(pin.x + pin.width <= rec.x);
+            }
+
+            // Record mode while actively recording and while auto-paused for privacy.
+            for status in [
+                RecordUiStatus::Recording {
+                    hwnd: WindowId(101),
+                    title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+                    elapsed_ms: 125_000,
+                },
+                RecordUiStatus::AutoPausedPrivacy {
+                    hwnd: WindowId(101),
+                    title: "Zalo".to_string(),
+                    elapsed_ms: 3_665_000,
+                    rule_label: "zalo.exe".to_string(),
+                },
+            ] {
+                let mut m_rec_active = UiModel::new_for_test();
+                m_rec_active.switcher_mode = SwitcherMode::Record;
+                m_rec_active.record_status = status;
+                let (aw, ah, arects) = compute_switcher_layout(&m_rec_active, scale);
+                assert_no_overlaps(&arects, aw, ah, &format!("record-active scale={scale}"));
+
+                let back_a = rect_of(&arects, Target::SwitcherBackToPresent);
+                let stop_a = rect_of(&arects, Target::SwitcherHeaderStopRecord);
+                let mic_a = rect_of(&arects, Target::SwitcherToggleMic);
+                assert!(back_a.x + back_a.width < stop_a.x);
+                assert!(stop_a.x + stop_a.width < mic_a.x);
+                assert!(arects
+                    .iter()
+                    .any(|r| r.target == Target::SwitcherRecordSafe(0)));
+            }
+        }
+    }
+
+    #[test]
+    fn pill_and_header_keep_exact_parity_across_recording_paused_finalizing_and_saved_states() {
+        use crate::model::RecordUiStatus;
+        use std::path::PathBuf;
+
+        let order = |rs: &[LayoutRect], scale: f32| {
+            let mut v: Vec<_> = rs
+                .iter()
+                .filter(|r| r.rect.y < TITLEBAR_HEIGHT * scale)
+                .map(|r| (r.rect.x, r.target))
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+        };
+
+        // Pre-recording Idle baseline widths (0 px delta requirement).
+        let idle_model = UiModel::new_for_test();
+        let (idle_pw, _, _) = compute_pill_layout(&idle_model, 1.0);
+        assert_eq!(
+            idle_pw, 355.0,
+            "Idle pill width must stay 355.0 (0 px delta)"
+        );
+        assert_eq!(
+            control_center_logical_width(&idle_model),
+            627.0,
+            "Idle Control Center logical width must stay 627.0 (0 px delta)"
+        );
+
+        let statuses = [
+            RecordUiStatus::Idle,
+            RecordUiStatus::Recording {
+                hwnd: WindowId(101),
+                title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+                elapsed_ms: 83_000,
+            },
+            RecordUiStatus::AutoPausedPrivacy {
+                hwnd: WindowId(101),
+                title: "Zalo".to_string(),
+                elapsed_ms: 3_665_000,
+                rule_label: "zalo.exe".to_string(),
+            },
+            RecordUiStatus::Finalizing,
+            RecordUiStatus::Saved {
+                path: PathBuf::from(r"C:\Users\Demo\Videos\ShareStage\demo.mp4"),
+            },
+        ];
+
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            for shield in [false, true] {
+                for status in &statuses {
+                    let mut m = UiModel::new_for_test();
+                    if shield {
+                        m.stage_state = StageState::AutoShielded {
+                            previous: LiveLayout::Single(SlotState {
+                                hwnd: WindowId(102),
+                                process_name: "chrome.exe".to_string(),
+                                title: "Gmail".to_string(),
+                                feed: SlotFeed::Live,
+                            }),
+                            slot: SlotId::A,
+                            rule_id: core_domain::RuleId::TitleRegex(0),
+                            rule_label: "Gmail".to_string(),
+                        };
+                    }
+                    m.record_status = status.clone();
+
+                    let (bar_w, bar_h, bar_rects) = compute_pill_layout(&m, scale);
+                    assert_no_overlaps(
+                        &bar_rects,
+                        bar_w,
+                        bar_h,
+                        &format!("pill shield={shield} status={status:?} scale={scale}"),
+                    );
+
+                    let cc_w = control_center_logical_width(&m) * scale;
+                    let cc_h = 640.0 * scale;
+                    let cc_rects = compute_control_center_layout(&m, cc_w, cc_h, scale);
+                    assert_no_overlaps(
+                        &cc_rects,
+                        cc_w,
+                        cc_h,
+                        &format!("cc shield={shield} status={status:?} scale={scale}"),
+                    );
+
+                    let bar_order = order(&bar_rects, scale);
+                    let cc_order = order(&cc_rects, scale);
+                    assert_eq!(
+                        bar_order, cc_order,
+                        "pill_row order parity failed for shield={shield} status={status:?}"
+                    );
+
+                    match status {
+                        RecordUiStatus::Idle => {
+                            assert!(!bar_order.contains(&Target::PillRecordChip));
+                            assert!(!bar_order.contains(&Target::PillRecordStop));
+                            assert!(!bar_order.contains(&Target::PillRecordSavedOpen));
+                        }
+                        RecordUiStatus::Recording { .. }
+                        | RecordUiStatus::AutoPausedPrivacy { .. }
+                        | RecordUiStatus::Finalizing => {
+                            let chip_idx = bar_order
+                                .iter()
+                                .position(|t| *t == Target::PillRecordChip)
+                                .expect("PillRecordChip");
+                            let stop_idx = bar_order
+                                .iter()
+                                .position(|t| *t == Target::PillRecordStop)
+                                .expect("PillRecordStop");
+                            let pin_idx = bar_order
+                                .iter()
+                                .position(|t| *t == Target::PillPin)
+                                .expect("PillPin");
+                            assert_eq!(stop_idx, chip_idx + 1);
+                            assert_eq!(pin_idx, stop_idx + 1);
+                            assert!(!bar_order.contains(&Target::PillRecordSavedOpen));
+                        }
+                        RecordUiStatus::Saved { .. } => {
+                            let saved_idx = bar_order
+                                .iter()
+                                .position(|t| *t == Target::PillRecordSavedOpen)
+                                .expect("PillRecordSavedOpen");
+                            let pin_idx = bar_order
+                                .iter()
+                                .position(|t| *t == Target::PillPin)
+                                .expect("PillPin");
+                            assert_eq!(pin_idx, saved_idx + 1);
+                            assert!(!bar_order.contains(&Target::PillRecordChip));
+                            assert!(!bar_order.contains(&Target::PillRecordStop));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_record_folder_card_and_eighth_hotkey_row_fit_without_overlap() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let mut m = UiModel::new_for_test();
+            m.tab = ControlCenterTab::Settings;
+            let w = control_center_logical_width(&m) * scale;
+            let h = 640.0 * scale;
+            let max_scroll = compute_control_center_max_scroll(&m, w, h, scale);
+            assert!(
+                max_scroll > 0.0,
+                "Settings with 7 cards at 640px tall must scroll cleanly (max_scroll={max_scroll})"
+            );
+
+            let rects_top = compute_control_center_layout(&m, w, h, scale);
+            assert_no_overlaps(&rects_top, w, h, &format!("settings-top scale={scale}"));
+
+            let lang = rect_of(&rects_top, Target::SettingsLanguage);
+            let change = rect_of(&rects_top, Target::SettingsChangeRecordDir);
+            let open = rect_of(&rects_top, Target::SettingsOpenRecordDir);
+            let cfg = rect_of(&rects_top, Target::SettingsOpenConfig);
+            assert!(change.y > lang.y + lang.height);
+            assert!(change.x + change.width < open.x);
+            assert!((change.y - open.y).abs() < 1.5);
+            assert!(cfg.y > change.y + change.height);
+
+            m.scroll_y = max_scroll;
+            let rects_bot = compute_control_center_layout(&m, w, h, scale);
+            assert_no_overlaps(&rects_bot, w, h, &format!("settings-bot scale={scale}"));
+            let logs = rect_of(&rects_bot, Target::SettingsOpenLogs);
+            assert!(logs.y + logs.height <= h + 0.01);
+
+            // Hotkeys tab with 8 rows (including toggle_record at index 7).
+            let mut mh = UiModel::new_for_test();
+            mh.tab = ControlCenterTab::Hotkeys;
+            mh.hotkey_conflicts = HOTKEY_ACTION_IDS
+                .iter()
+                .map(|id| (id.to_string(), "conflict".to_string()))
+                .collect();
+            let max_hk_scroll = compute_control_center_max_scroll(&mh, w, h, scale);
+            assert!(max_hk_scroll > 0.0);
+            mh.scroll_y = max_hk_scroll;
+            let hk_rects = compute_control_center_layout(&mh, w, h, scale);
+            assert_no_overlaps(&hk_rects, w, h, &format!("hotkeys-bot scale={scale}"));
+            let row8 = rect_of(&hk_rects, Target::HotkeyRow(7));
+            assert!(
+                row8.y >= TITLEBAR_HEIGHT * scale - 0.5 && row8.y + row8.height <= h + 0.01,
+                "8th hotkey row must be reachable and unclipped: {row8:?} vs {h}"
+            );
         }
     }
 }

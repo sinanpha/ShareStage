@@ -55,7 +55,9 @@ use crate::menu::{
     monitor_work_and_scale_for_hwnd, primary_monitor_work_and_scale, register_class_once,
     to_wide_nul, AcrylicMenu, MenuAction, MenuItem,
 };
-use crate::model::{ControlCenterTab, DialogState, Target, UiCommand, UiEvent, UiModel};
+use crate::model::{
+    ControlCenterTab, DialogState, SwitcherMode, Target, UiCommand, UiEvent, UiModel,
+};
 use crate::paint::{
     paint_control_center, paint_floating_pill, paint_pip_flyout, paint_quick_switcher,
     paint_tooltip, tooltip_size, PipFrameRef,
@@ -165,6 +167,7 @@ struct PostActions {
     toggle_maximize_cc: bool,
     open_control_center: bool,
     open_switcher: bool,
+    open_record_switcher: bool,
     close_switcher: bool,
     toggle_pill: bool,
     toggle_expanded: bool,
@@ -186,9 +189,8 @@ impl PostActions {
                 UiCommand::CloseWindow => self.close_control_center = true,
                 UiCommand::MinimizeWindow => self.minimize_control_center = true,
                 UiCommand::MaximizeOrRestore => self.toggle_maximize_cc = true,
-                UiCommand::OpenSwitcher | UiCommand::OpenRecordSwitcher => {
-                    self.open_switcher = true;
-                }
+                UiCommand::OpenSwitcher => self.open_switcher = true,
+                UiCommand::OpenRecordSwitcher => self.open_record_switcher = true,
                 UiCommand::CloseSwitcher => self.close_switcher = true,
                 UiCommand::OpenControlCenter => self.open_control_center = true,
                 UiCommand::ToggleExpanded => self.toggle_expanded = true,
@@ -373,13 +375,13 @@ impl HudShared {
                     self.pending_commands.push(UiCommand::OpenControlCenter);
                 }
                 MenuAction::OpenSwitcher => {
-                    self.model.switcher_mode = crate::model::SwitcherMode::Present;
+                    self.model.switcher_mode = SwitcherMode::Present;
                     post.open_switcher = true;
                     self.pending_commands.push(UiCommand::OpenSwitcher);
                 }
                 MenuAction::OpenRecordSwitcher => {
-                    self.model.switcher_mode = crate::model::SwitcherMode::Record;
-                    post.open_switcher = true;
+                    self.model.switcher_mode = SwitcherMode::Record;
+                    post.open_record_switcher = true;
                     self.pending_commands.push(UiCommand::OpenRecordSwitcher);
                 }
                 MenuAction::StopRecording => {
@@ -426,10 +428,19 @@ impl HudShared {
     fn dispatch_ui_event(&mut self, kind: SurfaceKind, ev: UiEvent, post: &mut PostActions) {
         let prev_pip = self.model.pip_hovered;
         let prev_hover = self.model.hover;
+        let prev_switcher_mode = self.model.switcher_mode;
         let rects = self.layout_rects_for_hwnd(kind);
         let cmds = self.model.handle(ev, &rects);
         post.apply_commands(&cmds);
         self.pending_commands.extend(cmds);
+
+        if self.model.switcher_mode != prev_switcher_mode
+            && !self.switcher.hwnd.is_invalid()
+            && unsafe { IsWindowVisible(self.switcher.hwnd).as_bool() }
+        {
+            post.sync_switcher_size = true;
+            post.invalidate_switcher = true;
+        }
 
         match kind {
             SurfaceKind::ControlCenter => {
@@ -844,9 +855,15 @@ impl HudWindowSet {
         unsafe { (*self.storage.inner.get()).pill_logical_pos }
     }
 
-    /// Opens and focuses the Spotlight Quick Switcher centered on the primary monitor work area.
+    /// Opens and focuses the Spotlight Quick Switcher in `Present` mode centered on the primary monitor work area.
     pub fn open_switcher(&mut self) {
-        open_switcher_window(&self.storage);
+        self.open_switcher_in_mode(SwitcherMode::Present);
+    }
+
+    /// Opens and focuses the Spotlight Quick Switcher in `mode`
+    /// (resizing and repainting immediately if it is already open).
+    pub fn open_switcher_in_mode(&mut self, mode: SwitcherMode) {
+        open_switcher_in_mode_storage(&self.storage, mode);
     }
 
     /// Closes the Spotlight Quick Switcher and clears its search focus and IME buffer.
@@ -888,7 +905,7 @@ impl HudWindowSet {
 
     /// Invalidates all HUD surfaces so the next `WM_PAINT` redraws from the latest `UiModel`.
     pub fn invalidate_all(&self) {
-        let (hwnds, need_pill_resize, pip_hovered) = {
+        let (hwnds, need_pill_resize, show_flyout) = {
             let s = unsafe { &mut *self.storage.inner.get() };
             let (cw, ch) = client_size_f32(s.cc.hwnd);
             let max_scroll = compute_control_center_max_scroll(&s.model, cw, ch, s.cc.scale);
@@ -896,7 +913,7 @@ impl HudWindowSet {
             (
                 [s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd],
                 !s.pill.hwnd.is_invalid(),
-                s.model.pip_hovered,
+                s.model.pip_hovered || s.model.pill_tooltip().is_some(),
             )
         };
         if need_pill_resize {
@@ -905,7 +922,7 @@ impl HudWindowSet {
         if !hwnds[3].is_invalid() && unsafe { IsWindowVisible(hwnds[3]).as_bool() } {
             sync_switcher_size(&self.storage);
         }
-        if pip_hovered {
+        if show_flyout {
             sync_pip_flyout(&self.storage);
         } else if !hwnds[2].is_invalid() && unsafe { IsWindowVisible(hwnds[2]).as_bool() } {
             unsafe {
@@ -1369,10 +1386,17 @@ fn apply_capture_affinity(hwnd: HWND, exclude: bool) {
     }
 }
 
+fn open_switcher_in_mode_storage(storage: &Rc<HudStorage>, mode: SwitcherMode) {
+    storage.with_mut(|s| {
+        s.model.switcher_mode = mode;
+    });
+    open_switcher_window(storage);
+}
+
 fn open_switcher_window(storage: &Rc<HudStorage>) {
     let (work, mon_scale) = primary_monitor_work_and_scale();
     let (sw_hwnd, pip_hwnd, sw_w, sw_h) = {
-        let mut out = (HWND::default(), HWND::default(), 680, 240);
+        let mut out = (HWND::default(), HWND::default(), 760, 240);
         storage.with_mut(|s| {
             s.switcher.scale = mon_scale;
             s.model.dialog = DialogState::None;
@@ -1431,6 +1455,7 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
 fn close_switcher_window(storage: &Rc<HudStorage>) {
     let sw_hwnd = storage
         .with_mut(|s| {
+            s.model.switcher_mode = SwitcherMode::Present;
             s.model.switcher_search.focused = false;
             s.model.switcher_search.clear_ime_composition();
             s.model.keyboard_focus = None;
@@ -1451,30 +1476,33 @@ fn close_switcher_window(storage: &Rc<HudStorage>) {
 }
 
 /// Keeps the expanded window exactly as wide as its header (the bar row grows when, say,
-/// a Resume button appears).
+/// a Resume or recording button appears).
 fn sync_cc_width(storage: &Rc<HudStorage>) {
     let (hwnd, target_w) = {
         let s = unsafe { &*storage.inner.get() };
         let w = (control_center_logical_width(&s.model) * s.cc.scale).round() as i32;
         (s.cc.hwnd, w)
     };
-    if hwnd.is_invalid() {
+    if hwnd.is_invalid() || unsafe { IsZoomed(hwnd).as_bool() } {
         return;
     }
     let mut rc = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
         return;
     }
-    if rc.right - rc.left != target_w {
+    let (work, _) = monitor_work_and_scale_for_hwnd(hwnd);
+    let cur_h = rc.bottom - rc.top;
+    let (nx, ny) = clamp_rect_origin(rc.left, rc.top, target_w, cur_h, work);
+    if rc.right - rc.left != target_w || nx != rc.left || ny != rc.top {
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
                 None,
-                0,
-                0,
+                nx,
+                ny,
                 target_w,
-                rc.bottom - rc.top,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                cur_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
     }
@@ -1959,8 +1987,10 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
         }
     }
 
-    if post.open_switcher {
-        open_switcher_window(storage);
+    if post.open_record_switcher {
+        open_switcher_in_mode_storage(storage, SwitcherMode::Record);
+    } else if post.open_switcher {
+        open_switcher_in_mode_storage(storage, SwitcherMode::Present);
     }
     if let Some(target) = post.open_choice_menu {
         show_choice_menu(storage, target);
@@ -2334,7 +2364,7 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             let (wf, hf, _) = compute_switcher_layout(&s.model, new_scale);
                             (wf.round() as i32, hf.round() as i32)
                         })
-                        .unwrap_or((680, 240));
+                        .unwrap_or((760, 240));
                     let _ = SetWindowPos(
                         hwnd,
                         None,
@@ -2810,10 +2840,115 @@ mod tests {
         let mut post_present = PostActions::default();
         post_present.apply_commands(&[UiCommand::OpenSwitcher]);
         assert!(post_present.open_switcher);
+        assert!(!post_present.open_record_switcher);
 
         let mut post_record = PostActions::default();
         post_record.apply_commands(&[UiCommand::OpenRecordSwitcher]);
-        assert!(post_record.open_switcher);
+        assert!(post_record.open_record_switcher);
+        assert!(!post_record.open_switcher);
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn switcher_mode_and_floating_bar_resize_track_recording_lifecycle() {
+        use crate::model::RecordUiStatus;
+        use std::path::PathBuf;
+        use windows::Win32::Graphics::Gdi::UpdateWindow;
+
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let (cc_hwnd, pill_hwnd, sw_hwnd) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            (s.cc.hwnd, s.pill.hwnd, s.switcher.hwnd)
+        };
+        let win_w = |hwnd: HWND| -> i32 {
+            let mut rc = RECT::default();
+            unsafe { GetWindowRect(hwnd, &mut rc).expect("GetWindowRect") };
+            rc.right - rc.left
+        };
+
+        // 1. Open switcher in Record mode, then switch back to Present, and close resets to Present.
+        hud.open_switcher_in_mode(SwitcherMode::Record);
+        assert_eq!(hud.model().switcher_mode, SwitcherMode::Record);
+        assert!(unsafe { IsWindowVisible(sw_hwnd).as_bool() });
+        unsafe {
+            let _ = UpdateWindow(sw_hwnd);
+        }
+
+        // Clicking SwitcherBackToPresent flips mode and keeps switcher open and repainted.
+        let back_rect = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            s.layout_rects_for_hwnd(SurfaceKind::QuickSwitcher)
+                .into_iter()
+                .find(|r| r.target == Target::SwitcherBackToPresent)
+                .expect("SwitcherBackToPresent")
+                .rect
+        };
+        let lp = LPARAM(
+            (((back_rect.y + 4.0) as i32 & 0xFFFF) << 16) as isize
+                | ((back_rect.x + 4.0) as i32 & 0xFFFF) as isize,
+        );
+        unsafe {
+            SendMessageW(sw_hwnd, WM_LBUTTONDOWN, None, Some(lp));
+            SendMessageW(sw_hwnd, WM_LBUTTONUP, None, Some(lp));
+        }
+        assert_eq!(hud.model().switcher_mode, SwitcherMode::Present);
+        assert!(unsafe { IsWindowVisible(sw_hwnd).as_bool() });
+
+        // Re-open in Record mode while already open, then close -> resets to Present.
+        hud.open_switcher_in_mode(SwitcherMode::Record);
+        assert_eq!(hud.model().switcher_mode, SwitcherMode::Record);
+        hud.close_switcher();
+        assert_eq!(hud.model().switcher_mode, SwitcherMode::Present);
+
+        // 2. MenuAction::OpenRecordSwitcher and MenuAction::StopRecording queue expected actions/commands.
+        unsafe {
+            let s = &*hud.storage.inner.get();
+            s.queued_menu_actions
+                .borrow_mut()
+                .push_back(MenuAction::OpenRecordSwitcher);
+            SendMessageW(cc_hwnd, WM_APP_MENU_ACTION, None, None);
+        }
+        assert_eq!(hud.model().switcher_mode, SwitcherMode::Record);
+        assert!(unsafe { IsWindowVisible(sw_hwnd).as_bool() });
+        assert!(hud
+            .drain_commands()
+            .contains(&UiCommand::OpenRecordSwitcher));
+        hud.close_switcher();
+
+        unsafe {
+            let s = &*hud.storage.inner.get();
+            s.queued_menu_actions
+                .borrow_mut()
+                .push_back(MenuAction::StopRecording);
+            SendMessageW(cc_hwnd, WM_APP_MENU_ACTION, None, None);
+        }
+        assert!(hud.drain_commands().contains(&UiCommand::StopRecording));
+
+        // 3. Floating bar HWND grows/shrinks seamlessly across Idle -> Recording -> Saved -> Idle.
+        hud.show_pill();
+        let w_idle = win_w(pill_hwnd);
+        hud.model_mut().record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 42_000,
+        };
+        hud.invalidate_all();
+        let w_recording = win_w(pill_hwnd);
+        assert!(w_recording > w_idle, "{w_recording} > {w_idle}");
+
+        hud.model_mut().record_status = RecordUiStatus::Saved {
+            path: PathBuf::from(r"C:\Videos\ShareStage\demo.mp4"),
+        };
+        hud.invalidate_all();
+        let w_saved = win_w(pill_hwnd);
+        assert!(w_saved > w_idle, "{w_saved} > {w_idle}");
+        assert!(w_saved < w_recording, "{w_saved} < {w_recording}");
+
+        hud.model_mut().record_status = RecordUiStatus::Idle;
+        hud.invalidate_all();
+        assert_eq!(win_w(pill_hwnd), w_idle);
     }
 
     #[cfg(feature = "win-integration")]

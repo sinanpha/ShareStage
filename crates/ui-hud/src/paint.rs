@@ -13,9 +13,11 @@ use crate::gfx::{
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
     LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X, PILL_GRIP_W, PILL_GRIP_X,
-    TITLEBAR_HEIGHT,
+    SETTINGS_RECORD_BTN_W, TITLEBAR_HEIGHT,
 };
-use crate::model::{ControlCenterTab, DialogState, Target, UiModel, HOTKEY_ACTION_IDS};
+use crate::model::{
+    ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
+};
 use crate::strings;
 use crate::text::{
     draw_glyph_centered, draw_text_baseline, draw_text_centered, fit_text, text_width, wrap_text,
@@ -53,6 +55,10 @@ const CLOSE_RED_PRESSED: Rgba = [196, 43, 28, 230];
 const WHITE: Rgba = [255, 255, 255, 255];
 const STATUS_LIVE: Rgba = [76, 194, 120, 255];
 const STATUS_FROZEN: Rgba = [252, 185, 0, 255];
+const RECORD_RED: Rgba = [196, 43, 28, 255];
+const RECORD_RED_DARK_DOT: Rgba = [255, 107, 107, 255];
+const CAUTION_AMBER_LIGHT: Rgba = [157, 93, 0, 255];
+const SUCCESS_GREEN_LIGHT: Rgba = [15, 123, 15, 255];
 
 const GLYPH_MINIMIZE: char = '\u{E921}';
 const GLYPH_CLOSE: char = '\u{E8BB}';
@@ -67,6 +73,10 @@ const GLYPH_PINNED: char = '\u{E840}';
 const GLYPH_PAUSE: char = '\u{E769}';
 const GLYPH_PLAY: char = '\u{E768}';
 const GLYPH_HIDE: char = '\u{ED1A}';
+const GLYPH_BACK: char = '\u{E72B}';
+const GLYPH_MIC: char = '\u{E720}';
+const GLYPH_CHECK: char = '\u{E73E}';
+const GLYPH_FOLDER: char = '\u{E8B7}';
 
 /// Borrowed straight-RGBA pixel slice for a live `240x135` PiP preview frame.
 #[derive(Debug, Clone, Copy)]
@@ -432,6 +442,112 @@ fn draw_button(
     draw_text_centered(pm, FontFace::Regular, fs, &fitted, rect, text_color);
 }
 
+fn draw_tinted_pill(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    rect: RectF,
+    bg: Rgba,
+    border: Rgba,
+    target: Target,
+) {
+    let rad = RADIUS_CONTROL * cx.scale;
+    fill_rounded_rect(pm, rect, rad, bg);
+    if cx.is_pressed(target) {
+        fill_rounded_rect(pm, rect, rad, cx.pal.pressed);
+    } else if cx.is_hovered(target) {
+        fill_rounded_rect(pm, rect, rad, cx.pal.hover);
+    }
+    stroke_rounded_rect_inset(pm, rect, rad, border);
+}
+
+fn draw_solid_colored_button_frame(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    rect: RectF,
+    rgb: Rgba,
+    target: Target,
+) {
+    let rad = RADIUS_CONTROL * cx.scale;
+    let a = if cx.is_pressed(target) {
+        204
+    } else if cx.is_hovered(target) {
+        230
+    } else {
+        255
+    };
+    fill_rounded_rect(pm, rect, rad, [rgb[0], rgb[1], rgb[2], a]);
+}
+
+fn draw_stop_square(
+    pm: &mut PixmapMut<'_>,
+    center_x: f32,
+    center_y: f32,
+    side: f32,
+    rad: f32,
+    color: Rgba,
+) {
+    let half = side * 0.5;
+    fill_rounded_rect(
+        pm,
+        RectF {
+            x: (center_x - half).round(),
+            y: (center_y - half).round(),
+            width: side.round().max(2.0),
+            height: side.round().max(2.0),
+        },
+        rad,
+        color,
+    );
+}
+
+#[derive(Clone, Copy)]
+enum LeadingMark {
+    Dot { radius: f32, color: Rgba },
+    Glyph { ch: char, fs: f32, color: Rgba },
+    StopSquare { side: f32, color: Rgba },
+}
+
+fn draw_leading_mark_text_centered(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    rect: RectF,
+    fs: f32,
+    mark: LeadingMark,
+    label: &str,
+    text_color: Rgba,
+) {
+    let (mark_w, gap) = match mark {
+        LeadingMark::Dot { radius, .. } => (radius * 2.0, cx.px(5.0)),
+        LeadingMark::Glyph { fs: g_fs, .. } => (g_fs, cx.px(5.0)),
+        LeadingMark::StopSquare { side, .. } => (side, cx.px(6.0)),
+    };
+    let max_text_w = (rect.width - cx.px(12.0) - mark_w - gap).max(8.0);
+    let fitted = fit_text(FontFace::Regular, fs, label, max_text_w);
+    let tw = text_width(FontFace::Regular, fs, &fitted);
+    let total_w = mark_w + gap + tw;
+    let start_x = rect.x + (rect.width - total_w) * 0.5;
+    let mid_y = rect.y + rect.height * 0.5;
+    let mark_cx = start_x + mark_w * 0.5;
+    match mark {
+        LeadingMark::Dot { radius, color } => fill_circle(pm, mark_cx, mid_y, radius, color),
+        LeadingMark::Glyph {
+            ch,
+            fs: g_fs,
+            color,
+        } => draw_glyph_centered(pm, g_fs, ch, mark_cx, mid_y, color),
+        LeadingMark::StopSquare { side, color } => {
+            draw_stop_square(pm, mark_cx, mid_y, side, 1.5 * cx.scale, color);
+        }
+    }
+    let text_r = RectF {
+        x: start_x + mark_w + gap,
+        y: rect.y,
+        width: tw,
+        height: rect.height,
+    };
+    draw_text_centered(pm, FontFace::Regular, fs, &fitted, text_r, text_color);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_switch_card(
     pm: &mut PixmapMut<'_>,
@@ -500,6 +616,52 @@ fn draw_action_card(
         Some((desc, cx.pal.text2)),
     );
     draw_button(pm, cx, btn_r, btn_label, ButtonKind::Secondary, target);
+}
+
+fn draw_record_dir_card(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    content_x: f32,
+    content_w: f32,
+    y: f32,
+    desc: &str,
+) {
+    let card_r = cx.snap(content_x, y, content_w, CARD_HEIGHT_DESC);
+    draw_settings_card(pm, cx, card_r, false);
+
+    let open_x = content_x + content_w - CARD_PADDING - SETTINGS_RECORD_BTN_W;
+    let change_x = open_x - 8.0 - SETTINGS_RECORD_BTN_W;
+    let btn_y = y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5;
+    let change_r = cx.snap(change_x, btn_y, SETTINGS_RECORD_BTN_W, BUTTON_HEIGHT);
+    let open_r = cx.snap(open_x, btn_y, SETTINGS_RECORD_BTN_W, BUTTON_HEIGHT);
+
+    let text_x = card_r.x + cx.px(CARD_PADDING);
+    let max_w = (change_r.x - cx.px(12.0) - text_x).max(20.0);
+    draw_card_text(
+        pm,
+        cx,
+        text_x,
+        card_r.y + card_r.height * 0.5,
+        max_w,
+        strings::SETTINGS_RECORD_DIR_TITLE.get(),
+        Some((desc, cx.pal.text2)),
+    );
+    draw_button(
+        pm,
+        cx,
+        change_r,
+        strings::SETTINGS_CHANGE_BUTTON.get(),
+        ButtonKind::Secondary,
+        Target::SettingsChangeRecordDir,
+    );
+    draw_button(
+        pm,
+        cx,
+        open_r,
+        strings::SETTINGS_OPEN_BUTTON.get(),
+        ButtonKind::Secondary,
+        Target::SettingsOpenRecordDir,
+    );
 }
 
 /// A settings card whose value is picked from a list: title and description, and a
@@ -2005,6 +2167,14 @@ fn paint_tab_settings(
     );
     y += CARD_HEIGHT_DESC + GROUP_GAP;
 
+    let rec_dir_desc = if model.config.recording.output_dir.trim().is_empty() {
+        strings::SETTINGS_RECORD_DIR_DEFAULT.get()
+    } else {
+        model.config.recording.output_dir.as_str()
+    };
+    draw_record_dir_card(pm, cx, content_x, content_w, y, rec_dir_desc);
+    y += CARD_HEIGHT_DESC + GROUP_GAP;
+
     draw_action_card(
         pm,
         cx,
@@ -2371,6 +2541,153 @@ fn paint_pill_controls(
         );
     }
 
+    if let Some(r) = find_rect(rects, Target::PillRecordChip) {
+        let fs = cx.fs(label_fs);
+        let (red_fg, amber_fg) = if cx.is_dark {
+            (RECORD_RED_DARK_DOT, STATUS_FROZEN)
+        } else {
+            (RECORD_RED, CAUTION_AMBER_LIGHT)
+        };
+        match &model.record_status {
+            RecordUiStatus::Recording { elapsed_ms, .. } => {
+                let tint_bg = if cx.is_dark {
+                    [196, 43, 28, 48]
+                } else {
+                    [196, 43, 28, 24]
+                };
+                let tint_border = if cx.is_dark {
+                    [255, 107, 107, 120]
+                } else {
+                    [196, 43, 28, 110]
+                };
+                draw_tinted_pill(pm, cx, r, tint_bg, tint_border, Target::PillRecordChip);
+                let elapsed = strings::format_elapsed_hms(*elapsed_ms);
+                draw_leading_mark_text_centered(
+                    pm,
+                    cx,
+                    r,
+                    fs,
+                    LeadingMark::Dot {
+                        radius: 3.5 * cx.scale,
+                        color: red_fg,
+                    },
+                    &elapsed,
+                    cx.pal.text,
+                );
+            }
+            RecordUiStatus::AutoPausedPrivacy { elapsed_ms, .. } => {
+                let tint_bg = [252, 185, 0, 36];
+                let tint_border = if cx.is_dark {
+                    [252, 185, 0, 120]
+                } else {
+                    [157, 93, 0, 110]
+                };
+                draw_tinted_pill(pm, cx, r, tint_bg, tint_border, Target::PillRecordChip);
+                let elapsed = strings::format_elapsed_hms(*elapsed_ms);
+                draw_leading_mark_text_centered(
+                    pm,
+                    cx,
+                    r,
+                    fs,
+                    LeadingMark::Glyph {
+                        ch: GLYPH_PRIVACY,
+                        fs: cx.fs(if compact { 11.5 } else { 13.0 }),
+                        color: amber_fg,
+                    },
+                    &elapsed,
+                    cx.pal.text,
+                );
+            }
+            RecordUiStatus::Finalizing => {
+                draw_tinted_pill(
+                    pm,
+                    cx,
+                    r,
+                    cx.pal.control,
+                    cx.pal.control_stroke,
+                    Target::PillRecordChip,
+                );
+                let fitted = fit_text(
+                    FontFace::Regular,
+                    fs,
+                    strings::PILL_RECORD_FINALIZING.get(),
+                    (r.width - cx.px(10.0)).max(8.0),
+                );
+                draw_text_centered(pm, FontFace::Regular, fs, &fitted, r, cx.pal.text2);
+            }
+            RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => {}
+        }
+    }
+
+    if let Some(r) = find_rect(rects, Target::PillRecordStop) {
+        let finalizing = matches!(model.record_status, RecordUiStatus::Finalizing);
+        let kind = if finalizing {
+            ButtonKind::Disabled
+        } else {
+            ButtonKind::Secondary
+        };
+        draw_button(pm, cx, r, "", kind, Target::PillRecordStop);
+        let sq_side = cx.px(if compact { 9.0 } else { 10.0 }).max(4.0);
+        let sq_col = if finalizing {
+            cx.pal.text_on_accent_disabled
+        } else if cx.is_dark {
+            RECORD_RED_DARK_DOT
+        } else {
+            RECORD_RED
+        };
+        draw_stop_square(
+            pm,
+            r.x + r.width * 0.5,
+            r.y + r.height * 0.5,
+            sq_side,
+            1.5 * cx.scale,
+            sq_col,
+        );
+    }
+
+    if let Some(r) = find_rect(rects, Target::PillRecordSavedOpen) {
+        let (green_fg, tint_bg, tint_border) = if cx.is_dark {
+            (STATUS_LIVE, [76, 194, 120, 36], [76, 194, 120, 120])
+        } else {
+            (SUCCESS_GREEN_LIGHT, [15, 123, 15, 22], [15, 123, 15, 110])
+        };
+        draw_tinted_pill(pm, cx, r, tint_bg, tint_border, Target::PillRecordSavedOpen);
+        if compact {
+            let mid_y = r.y + r.height * 0.5;
+            let cx_mid = r.x + r.width * 0.5;
+            draw_glyph_centered(
+                pm,
+                cx.fs(12.0),
+                GLYPH_CHECK,
+                cx_mid - cx.px(9.0),
+                mid_y,
+                green_fg,
+            );
+            draw_glyph_centered(
+                pm,
+                cx.fs(13.0),
+                GLYPH_FOLDER,
+                cx_mid + cx.px(8.0),
+                mid_y,
+                cx.pal.text,
+            );
+        } else {
+            draw_leading_mark_text_centered(
+                pm,
+                cx,
+                r,
+                cx.fs(FS_BODY),
+                LeadingMark::Glyph {
+                    ch: GLYPH_CHECK,
+                    fs: cx.fs(13.0),
+                    color: green_fg,
+                },
+                strings::PILL_RECORD_SAVED_OPEN.get(),
+                cx.pal.text,
+            );
+        }
+    }
+
     if let Some(pin_r) = find_rect(rects, Target::PillPin) {
         let div_h = cx.px(if compact { 16.0 } else { 20.0 });
         fill_rect(
@@ -2685,99 +3002,390 @@ fn paint_quick_switcher_inner(
     let pad = 16.0;
 
     let search_r = find_rect(rects, Target::SwitcherSearchInput)
-        .unwrap_or_else(|| cx.snap(pad, 12.0, logical_w - pad * 2.0, 36.0));
-
-    // Top row: where the presentation goes now, and what HDMI and Meet mean.
-    let text_right =
-        find_rect(rects, Target::SwitcherHdmi).map_or(pm_w - pad * scale, |r| r.x - 12.0 * scale);
-    let text_x = pad * scale;
-    let text_w = (text_right - text_x).max(0.0);
-    let status = match (model.hdmi_enabled, model.teams_enabled) {
-        (true, true) => strings::PIP_OUTPUT_BOTH.get(),
-        (true, false) => strings::PIP_OUTPUT_HDMI.get(),
-        (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
-        (false, false) => strings::PIP_OUTPUT_NONE.get(),
-    };
+        .unwrap_or_else(|| cx.snap(pad, 62.0, logical_w - pad * 2.0, 36.0));
+    let bfs = cx.fs(FS_BODY);
+    let cfs = cx.fs(FS_CAPTION);
+    let rad = RADIUS_CONTROL * scale;
     let row_top = 12.0 * scale;
-    let status_fit = fit_text(FontFace::SemiBold, cx.fs(13.0), status, text_w);
-    draw_text_baseline(
-        pm,
-        FontFace::SemiBold,
-        cx.fs(13.0),
-        &status_fit,
-        text_x,
-        row_top + 16.0 * scale,
-        cx.pal.text,
-    );
-    // Second line: what to do next. A hint about an output that could not turn on wins, in
-    // brighter text; with Meet on it names the window to pick in Meet or Teams.
-    let (desc, desc_color) = switcher_header_hint(model, &cx);
-    let desc_fit = fit_text(FontFace::Regular, cx.fs(11.5), &desc, text_w);
-    draw_text_baseline(
-        pm,
-        FontFace::Regular,
-        cx.fs(11.5),
-        &desc_fit,
-        text_x,
-        row_top + 34.0 * scale,
-        desc_color,
-    );
 
-    // HDMI and Meet output toggles (filled while on).
-    for (target, label, on) in [
-        (
-            Target::SwitcherHdmi,
-            strings::PILL_BTN_HDMI.get(),
-            model.hdmi_enabled,
-        ),
-        (
-            Target::SwitcherTeams,
-            strings::PILL_BTN_TEAMS.get(),
-            model.teams_enabled,
-        ),
-    ] {
-        if let Some(r) = find_rect(rects, target) {
-            let kind = if on {
-                ButtonKind::Primary
-            } else {
-                ButtonKind::Secondary
+    match model.switcher_mode {
+        SwitcherMode::Present => {
+            let text_right = find_rect(rects, Target::SwitcherHdmi)
+                .map_or(pm_w - pad * scale, |r| r.x - 12.0 * scale);
+            let text_x = pad * scale;
+            let text_w = (text_right - text_x).max(0.0);
+            let status = match (model.hdmi_enabled, model.teams_enabled) {
+                (true, true) => strings::PIP_OUTPUT_BOTH.get(),
+                (true, false) => strings::PIP_OUTPUT_HDMI.get(),
+                (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
+                (false, false) => strings::PIP_OUTPUT_NONE.get(),
             };
-            draw_button(pm, &cx, r, label, kind, target);
+            let status_fit = fit_text(FontFace::SemiBold, cx.fs(13.0), status, text_w);
+            draw_text_baseline(
+                pm,
+                FontFace::SemiBold,
+                cx.fs(13.0),
+                &status_fit,
+                text_x,
+                row_top + 16.0 * scale,
+                cx.pal.text,
+            );
+            let (desc, desc_color) = switcher_header_hint(model, &cx);
+            let desc_fit = fit_text(FontFace::Regular, cx.fs(11.5), &desc, text_w);
+            draw_text_baseline(
+                pm,
+                FontFace::Regular,
+                cx.fs(11.5),
+                &desc_fit,
+                text_x,
+                row_top + 34.0 * scale,
+                desc_color,
+            );
+
+            for (target, label, on) in [
+                (
+                    Target::SwitcherHdmi,
+                    strings::PILL_BTN_HDMI.get(),
+                    model.hdmi_enabled,
+                ),
+                (
+                    Target::SwitcherTeams,
+                    strings::PILL_BTN_TEAMS.get(),
+                    model.teams_enabled,
+                ),
+            ] {
+                if let Some(r) = find_rect(rects, target) {
+                    let kind = if on {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    };
+                    draw_button(pm, &cx, r, label, kind, target);
+                }
+            }
+
+            if let Some(rec_r) = find_rect(rects, Target::SwitcherOpenRecord) {
+                let dot_red = if cx.is_dark {
+                    RECORD_RED_DARK_DOT
+                } else {
+                    RECORD_RED
+                };
+                match &model.record_status {
+                    RecordUiStatus::Recording { elapsed_ms, .. } => {
+                        draw_solid_colored_button_frame(
+                            pm,
+                            &cx,
+                            rec_r,
+                            RECORD_RED,
+                            Target::SwitcherOpenRecord,
+                        );
+                        let elapsed = strings::format_elapsed_hms(*elapsed_ms);
+                        draw_leading_mark_text_centered(
+                            pm,
+                            &cx,
+                            rec_r,
+                            bfs,
+                            LeadingMark::Dot {
+                                radius: 3.5 * scale,
+                                color: WHITE,
+                            },
+                            &elapsed,
+                            WHITE,
+                        );
+                    }
+                    RecordUiStatus::AutoPausedPrivacy { elapsed_ms, .. } => {
+                        let amber_fg = if cx.is_dark {
+                            STATUS_FROZEN
+                        } else {
+                            CAUTION_AMBER_LIGHT
+                        };
+                        let border = if cx.is_dark {
+                            [252, 185, 0, 120]
+                        } else {
+                            [157, 93, 0, 110]
+                        };
+                        draw_tinted_pill(
+                            pm,
+                            &cx,
+                            rec_r,
+                            [252, 185, 0, 36],
+                            border,
+                            Target::SwitcherOpenRecord,
+                        );
+                        let elapsed = strings::format_elapsed_hms(*elapsed_ms);
+                        draw_leading_mark_text_centered(
+                            pm,
+                            &cx,
+                            rec_r,
+                            bfs,
+                            LeadingMark::Glyph {
+                                ch: GLYPH_PRIVACY,
+                                fs: cx.fs(12.5),
+                                color: amber_fg,
+                            },
+                            &elapsed,
+                            cx.pal.text,
+                        );
+                    }
+                    RecordUiStatus::Finalizing => {
+                        draw_button(
+                            pm,
+                            &cx,
+                            rec_r,
+                            strings::PILL_RECORD_FINALIZING.get(),
+                            ButtonKind::Secondary,
+                            Target::SwitcherOpenRecord,
+                        );
+                    }
+                    RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => {
+                        draw_button(
+                            pm,
+                            &cx,
+                            rec_r,
+                            "",
+                            ButtonKind::Secondary,
+                            Target::SwitcherOpenRecord,
+                        );
+                        draw_leading_mark_text_centered(
+                            pm,
+                            &cx,
+                            rec_r,
+                            bfs,
+                            LeadingMark::Dot {
+                                radius: 3.5 * scale,
+                                color: dot_red,
+                            },
+                            strings::BTN_RECORD.get(),
+                            cx.pal.text,
+                        );
+                    }
+                }
+            }
+        }
+        SwitcherMode::Record => {
+            if let Some(back_r) = find_rect(rects, Target::SwitcherBackToPresent) {
+                draw_button(
+                    pm,
+                    &cx,
+                    back_r,
+                    "",
+                    ButtonKind::Secondary,
+                    Target::SwitcherBackToPresent,
+                );
+                draw_leading_mark_text_centered(
+                    pm,
+                    &cx,
+                    back_r,
+                    bfs,
+                    LeadingMark::Glyph {
+                        ch: GLYPH_BACK,
+                        fs: cx.fs(12.0),
+                        color: cx.pal.text,
+                    },
+                    strings::SWITCHER_BACK_TO_PRESENT.get(),
+                    cx.pal.text,
+                );
+            }
+
+            let text_x = find_rect(rects, Target::SwitcherBackToPresent)
+                .map_or(pad * scale, |r| r.x + r.width + 12.0 * scale);
+            let text_right = find_rect(rects, Target::SwitcherHeaderStopRecord)
+                .or_else(|| find_rect(rects, Target::SwitcherToggleMic))
+                .map_or(pm_w - pad * scale, |r| r.x - 12.0 * scale);
+            let text_w = (text_right - text_x).max(0.0);
+
+            let (dot_color, glyph_opt, line1, line2, line2_col) = match &model.record_status {
+                RecordUiStatus::Recording {
+                    title, elapsed_ms, ..
+                } => {
+                    let elapsed = strings::format_elapsed_hms(*elapsed_ms);
+                    (
+                        Some(if cx.is_dark {
+                            RECORD_RED_DARK_DOT
+                        } else {
+                            RECORD_RED
+                        }),
+                        None,
+                        strings::switcher_recording_status(title, &elapsed),
+                        strings::SWITCHER_RECORD_DESC.get().to_string(),
+                        cx.pal.text3,
+                    )
+                }
+                RecordUiStatus::AutoPausedPrivacy {
+                    title, elapsed_ms, ..
+                } => {
+                    let elapsed = strings::format_elapsed_hms(*elapsed_ms);
+                    (
+                        None,
+                        Some((
+                            GLYPH_PRIVACY,
+                            if cx.is_dark {
+                                STATUS_FROZEN
+                            } else {
+                                CAUTION_AMBER_LIGHT
+                            },
+                        )),
+                        strings::switcher_record_paused_status(title, &elapsed),
+                        strings::TIP_RECORD_PAUSED.get().to_string(),
+                        cx.pal.text2,
+                    )
+                }
+                RecordUiStatus::Finalizing => (
+                    None,
+                    None,
+                    strings::SWITCHER_RECORD_FINALIZING.get().to_string(),
+                    strings::SWITCHER_RECORD_DESC.get().to_string(),
+                    cx.pal.text3,
+                ),
+                RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => (
+                    None,
+                    None,
+                    strings::SWITCHER_RECORD_TITLE.get().to_string(),
+                    strings::SWITCHER_RECORD_DESC.get().to_string(),
+                    cx.pal.text3,
+                ),
+            };
+
+            let mut title_x = text_x;
+            let mut title_w = text_w;
+            if let Some(dot_col) = dot_color {
+                let r_dot = 4.0 * scale;
+                fill_circle(pm, text_x + r_dot, row_top + 11.0 * scale, r_dot, dot_col);
+                let shift = r_dot * 2.0 + 6.0 * scale;
+                title_x += shift;
+                title_w = (title_w - shift).max(0.0);
+            } else if let Some((glyph, g_col)) = glyph_opt {
+                let g_sz = cx.fs(12.5);
+                draw_glyph_centered(
+                    pm,
+                    g_sz,
+                    glyph,
+                    text_x + g_sz * 0.5,
+                    row_top + 11.0 * scale,
+                    g_col,
+                );
+                let shift = g_sz + 6.0 * scale;
+                title_x += shift;
+                title_w = (title_w - shift).max(0.0);
+            }
+
+            let status_fit = fit_text(FontFace::SemiBold, cx.fs(13.0), &line1, title_w);
+            draw_text_baseline(
+                pm,
+                FontFace::SemiBold,
+                cx.fs(13.0),
+                &status_fit,
+                title_x,
+                row_top + 16.0 * scale,
+                cx.pal.text,
+            );
+            let desc_fit = fit_text(FontFace::Regular, cx.fs(11.5), &line2, text_w);
+            draw_text_baseline(
+                pm,
+                FontFace::Regular,
+                cx.fs(11.5),
+                &desc_fit,
+                text_x,
+                row_top + 34.0 * scale,
+                line2_col,
+            );
+
+            if let Some(stop_r) = find_rect(rects, Target::SwitcherHeaderStopRecord) {
+                draw_solid_colored_button_frame(
+                    pm,
+                    &cx,
+                    stop_r,
+                    RECORD_RED,
+                    Target::SwitcherHeaderStopRecord,
+                );
+                draw_leading_mark_text_centered(
+                    pm,
+                    &cx,
+                    stop_r,
+                    bfs,
+                    LeadingMark::StopSquare {
+                        side: cx.px(9.0),
+                        color: WHITE,
+                    },
+                    strings::BTN_STOP.get(),
+                    WHITE,
+                );
+            }
+
+            if let Some(mic_r) = find_rect(rects, Target::SwitcherToggleMic) {
+                let mic_on = model.config.recording.capture_mic;
+                let mic_disabled = model.record_status.is_active();
+                let mic_label = if mic_on {
+                    strings::SWITCHER_MIC_ON.get()
+                } else {
+                    strings::SWITCHER_MIC_OFF.get()
+                };
+                let (btn_kind, fg) = if mic_disabled {
+                    (ButtonKind::Disabled, cx.pal.text_on_accent_disabled)
+                } else if mic_on {
+                    (ButtonKind::Primary, cx.pal.text_on_accent)
+                } else {
+                    (ButtonKind::Secondary, cx.pal.text)
+                };
+                draw_button(pm, &cx, mic_r, "", btn_kind, Target::SwitcherToggleMic);
+                let icon_col = if mic_disabled {
+                    cx.pal.text_on_accent_disabled
+                } else if mic_on {
+                    cx.pal.text_on_accent
+                } else {
+                    cx.pal.text2
+                };
+                draw_leading_mark_text_centered(
+                    pm,
+                    &cx,
+                    mic_r,
+                    bfs,
+                    LeadingMark::Glyph {
+                        ch: GLYPH_MIC,
+                        fs: cx.fs(13.0),
+                        color: icon_col,
+                    },
+                    mic_label,
+                    fg,
+                );
+            }
         }
     }
+
+    let search_placeholder = match model.switcher_mode {
+        SwitcherMode::Present => strings::SWITCHER_SEARCH_PLACEHOLDER.get(),
+        SwitcherMode::Record => strings::SWITCHER_RECORD_SEARCH_PLACEHOLDER.get(),
+    };
     draw_text_input(
         pm,
         &cx,
         search_r,
         &model.switcher_search,
-        strings::SWITCHER_SEARCH_PLACEHOLDER.get(),
+        search_placeholder,
         Some(GLYPH_SEARCH),
         Target::SwitcherSearchInput,
     );
 
     let safe = model.filtered_safe_windows();
     if safe.is_empty() {
-        let empty_r = cx.snap(pad, 60.0, logical_w - pad * 2.0, 44.0);
+        let empty_r = RectF {
+            x: cx.px(pad),
+            y: search_r.y + search_r.height + cx.px(12.0),
+            width: (pm_w - cx.px(pad * 2.0)).max(20.0),
+            height: cx.px(44.0),
+        };
         let msg = fit_text(
             FontFace::Regular,
-            cx.fs(FS_BODY),
+            bfs,
             strings::SWITCHER_EMPTY.get(),
             empty_r.width,
         );
-        draw_text_centered(
-            pm,
-            FontFace::Regular,
-            cx.fs(FS_BODY),
-            &msg,
-            empty_r,
-            cx.pal.text2,
-        );
+        draw_text_centered(pm, FontFace::Regular, bfs, &msg, empty_r, cx.pal.text2);
     } else {
-        let rad = RADIUS_CONTROL * scale;
-        let cfs = cx.fs(FS_CAPTION);
-        let bfs = cx.fs(FS_BODY);
         for (i, entry) in safe.iter().take(9).enumerate() {
             let target = Target::SwitcherSelectSafe(i);
+            let is_rec_row = model.switcher_mode == SwitcherMode::Record
+                && model.record_status.active_hwnd() == Some(entry.info.id);
             if let Some(row_r) = find_rect(rects, target) {
                 fill_rounded_rect(pm, row_r, rad, cx.pal.card);
                 if cx.is_pressed(target) {
@@ -2806,12 +3414,31 @@ fn paint_quick_switcher_inner(
                     cx.pal.text2,
                 );
 
-                let is_active = entry.is_active_primary || entry.is_active_secondary;
-                // Every row carries the "Ẩn" button instead of an "An toàn" badge; a live
-                // row still shows "Đang chiếu".
-                let badge_txt = is_active.then_some(strings::SWITCHER_BADGE_LIVE.get());
-                let text_right = match badge_txt {
-                    Some(badge_txt) => {
+                let badge_info: Option<(&str, Rgba, Rgba)> = match model.switcher_mode {
+                    SwitcherMode::Present => {
+                        if entry.is_active_primary || entry.is_active_secondary {
+                            Some((
+                                strings::SWITCHER_BADGE_LIVE.get(),
+                                cx.accent,
+                                cx.pal.text_on_accent,
+                            ))
+                        } else {
+                            None
+                        }
+                    }
+                    SwitcherMode::Record if is_rec_row => match &model.record_status {
+                        RecordUiStatus::AutoPausedPrivacy { .. } => Some((
+                            strings::SWITCHER_BADGE_RECORD_PAUSED.get(),
+                            STATUS_FROZEN,
+                            [0, 0, 0, 255],
+                        )),
+                        _ => Some((strings::SWITCHER_BADGE_RECORDING.get(), RECORD_RED, WHITE)),
+                    },
+                    SwitcherMode::Record => None,
+                };
+
+                let text_right = match badge_info {
+                    Some((badge_txt, badge_bg, badge_fg)) => {
                         let badge_w = text_width(FontFace::SemiBold, cfs, badge_txt) + cx.px(14.0);
                         let badge_h = cx.px(22.0);
                         let badge_r = RectF {
@@ -2819,11 +3446,6 @@ fn paint_quick_switcher_inner(
                             y: (mid_y - badge_h * 0.5).round(),
                             width: badge_w,
                             height: badge_h,
-                        };
-                        let (badge_bg, badge_fg) = if is_active {
-                            (cx.accent, cx.pal.text_on_accent)
-                        } else {
-                            (cx.pal.control, cx.pal.text2)
                         };
                         fill_rounded_rect(pm, badge_r, rad, badge_bg);
                         draw_text_centered(
@@ -2889,6 +3511,56 @@ fn paint_quick_switcher_inner(
                     ButtonKind::Secondary,
                     Target::SwitcherSplitSafe(i),
                 );
+            }
+
+            if let Some(rec_r) = find_rect(rects, Target::SwitcherRecordSafe(i)) {
+                if is_rec_row {
+                    draw_solid_colored_button_frame(
+                        pm,
+                        &cx,
+                        rec_r,
+                        RECORD_RED,
+                        Target::SwitcherRecordSafe(i),
+                    );
+                    draw_leading_mark_text_centered(
+                        pm,
+                        &cx,
+                        rec_r,
+                        bfs,
+                        LeadingMark::StopSquare {
+                            side: cx.px(9.0),
+                            color: WHITE,
+                        },
+                        strings::BTN_STOP.get(),
+                        WHITE,
+                    );
+                } else {
+                    draw_button(
+                        pm,
+                        &cx,
+                        rec_r,
+                        "",
+                        ButtonKind::Secondary,
+                        Target::SwitcherRecordSafe(i),
+                    );
+                    let dot_red = if cx.is_dark {
+                        RECORD_RED_DARK_DOT
+                    } else {
+                        RECORD_RED
+                    };
+                    draw_leading_mark_text_centered(
+                        pm,
+                        &cx,
+                        rec_r,
+                        bfs,
+                        LeadingMark::Dot {
+                            radius: 3.5 * scale,
+                            color: dot_red,
+                        },
+                        strings::BTN_RECORD.get(),
+                        cx.pal.text,
+                    );
+                }
             }
         }
 
@@ -3037,12 +3709,11 @@ fn paint_quick_switcher_inner(
         Some(r) => (r.x - cx.px(12.0) - foot_r.x).max(20.0),
         None => foot_r.width,
     };
-    let fitted_hint = fit_text(
-        FontFace::Regular,
-        cx.fs(FS_CAPTION),
-        strings::SWITCHER_FOOTER_HINT.get(),
-        hint_w,
-    );
+    let footer_hint = match model.switcher_mode {
+        SwitcherMode::Present => strings::SWITCHER_FOOTER_HINT.get(),
+        SwitcherMode::Record => strings::SWITCHER_RECORD_FOOTER_HINT.get(),
+    };
+    let fitted_hint = fit_text(FontFace::Regular, cx.fs(FS_CAPTION), footer_hint, hint_w);
     text_mid(
         pm,
         FontFace::Regular,
@@ -3053,7 +3724,14 @@ fn paint_quick_switcher_inner(
         cx.pal.text2,
     );
     if let Some(r) = shortcut_r {
-        let label = strings::switcher_shortcut(&model.config.hotkeys.quick_switcher);
+        let label = match model.switcher_mode {
+            SwitcherMode::Present => {
+                strings::switcher_shortcut(&model.config.hotkeys.quick_switcher)
+            }
+            SwitcherMode::Record => {
+                strings::switcher_record_shortcut(&model.config.hotkeys.toggle_record)
+            }
+        };
         draw_button(
             pm,
             &cx,
@@ -3503,5 +4181,58 @@ mod tests {
         paint_pip_flyout(&mut pip_pm.as_mut(), "Live", Some(pip), &dark, false, 1.0);
         let corner_px = pip_pm.pixel(prev_r.x as u32, prev_r.y as u32).unwrap();
         assert!(corner_px.blue() < 120);
+    }
+
+    #[test]
+    fn recording_surfaces_paint_cleanly_in_both_themes() {
+        use std::path::PathBuf;
+
+        let themes = [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)];
+        let statuses = [
+            RecordUiStatus::Idle,
+            RecordUiStatus::Recording {
+                hwnd: WindowId(101),
+                title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+                elapsed_ms: 83_000,
+            },
+            RecordUiStatus::AutoPausedPrivacy {
+                hwnd: WindowId(101),
+                title: "Zalo".to_string(),
+                elapsed_ms: 3_665_000,
+                rule_label: "zalo.exe".to_string(),
+            },
+            RecordUiStatus::Finalizing,
+            RecordUiStatus::Saved {
+                path: PathBuf::from(r"C:\Users\Demo\Videos\ShareStage\demo.mp4"),
+            },
+        ];
+
+        for theme in themes {
+            for status in &statuses {
+                let mut m = UiModel::new_for_test();
+                m.record_status = status.clone();
+                m.config.recording.capture_mic = true;
+
+                for mode in [SwitcherMode::Present, SwitcherMode::Record] {
+                    m.switcher_mode = mode;
+                    let (sw, sh, srects) = compute_switcher_layout(&m, 1.0);
+                    let mut spm = Pixmap::new(sw as u32, sh as u32).unwrap();
+                    paint_quick_switcher(&mut spm.as_mut(), &m, &srects, &theme, false, 1.0);
+                }
+
+                let (pw, ph, prects) = compute_pill_layout(&m, 1.0);
+                let mut ppm = Pixmap::new(pw as u32, ph as u32).unwrap();
+                paint_floating_pill(&mut ppm.as_mut(), &m, &prects, &theme, false, 1.0);
+
+                m.tab = ControlCenterTab::Settings;
+                m.config.recording.output_dir =
+                    r"D:\Very\Long\Custom\Recording\Directory\Path\For\ShareStage\Videos"
+                        .to_string();
+                let cw = crate::layout::control_center_logical_width(&m);
+                let crects = compute_control_center_layout(&m, cw, 640.0, 1.0);
+                let mut cpm = Pixmap::new(cw as u32, 640).unwrap();
+                paint_control_center(&mut cpm.as_mut(), &m, &crects, &theme, None, false, 1.0);
+            }
+        }
     }
 }

@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use core_domain::WindowId;
-use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
+use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TryRecvError};
 use parking_lot::{Condvar, Mutex};
 use win_platform::{get_window_pid, is_window_alive, SmartCursorGuard};
 use windows::core::Interface;
@@ -412,8 +412,10 @@ fn run_recorder_session(
     let mic_ring = Arc::new(AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES));
     let audio_stop = Arc::new(AtomicBool::new(false));
     let mut app_audio = start_requested_audio(&opts, &gate, &audio_stop, &app_ring, &event_tx);
-    let mut mic = MicSwitch::new(|stop| {
-        AudioCaptureHandle::start_mic(Arc::clone(&mic_ring), Arc::clone(&gate), stop)
+    let mut mic = MicSwitch::new({
+        let mic_ring = Arc::clone(&mic_ring);
+        let gate = Arc::clone(&gate);
+        move |stop| AudioCaptureHandle::start_mic(Arc::clone(&mic_ring), Arc::clone(&gate), stop)
     });
     sync_mic(&opts, &mic_wanted, &mut mic, &mic_ring, &event_tx);
 
@@ -636,73 +638,154 @@ fn next_mic_action(wanted: bool, running: bool, start_failed: bool) -> MicAction
 /// Microphone capture that can be opened and closed while recording.
 ///
 /// The stream has its own stop flag (not the shared app-audio one) so it can be stopped
-/// alone; at most one stream runs at a time.
+/// alone. Opening runs on a helper thread (WASAPI init can take seconds, e.g. a Bluetooth
+/// headset switching profile, or never return), so the recording loop is never blocked;
+/// a pending open counts as a stream, so at most one exists at a time.
 struct MicSwitch<H, F> {
-    start: F,
-    stream: Option<(H, Arc<AtomicBool>)>,
+    start: Arc<F>,
+    stream: MicStream<H>,
     start_failed: bool,
+}
+
+enum MicStream<H> {
+    Off,
+    /// Opening on a helper thread; a set stop flag means the open was abandoned.
+    Starting {
+        result_rx: Receiver<Result<H, String>>,
+        stop: Arc<AtomicBool>,
+    },
+    Running {
+        handle: H,
+        stop: Arc<AtomicBool>,
+    },
 }
 
 impl<H, F> MicSwitch<H, F>
 where
-    F: FnMut(Arc<AtomicBool>) -> Result<H, String>,
+    H: Send + 'static,
+    F: Fn(Arc<AtomicBool>) -> Result<H, String> + Send + Sync + 'static,
 {
     fn new(start: F) -> Self {
         Self {
-            start,
-            stream: None,
+            start: Arc::new(start),
+            stream: MicStream::Off,
             start_failed: false,
         }
     }
 
     fn is_running(&self) -> bool {
-        self.stream.is_some()
+        matches!(self.stream, MicStream::Running { .. })
     }
 
-    /// Opens or closes the stream to match `wanted`; returns the reason a start failed.
+    #[cfg(test)]
+    fn is_starting(&self) -> bool {
+        matches!(self.stream, MicStream::Starting { .. })
+    }
+
+    /// One worker tick: collects a finished open, then opens or closes the stream to match
+    /// `wanted`. Never blocks on WASAPI init. Returns the reason an open failed.
     fn sync(&mut self, wanted: bool, ring: &AudioRingBuffer) -> Option<String> {
+        let mut failure = self.poll_start(ring);
         if !wanted {
             self.start_failed = false;
         }
-        match next_mic_action(wanted, self.is_running(), self.start_failed) {
+        let busy = !matches!(self.stream, MicStream::Off);
+        match next_mic_action(wanted, busy, self.start_failed) {
             MicAction::Start => {
-                let stop = Arc::new(AtomicBool::new(false));
-                match (self.start)(Arc::clone(&stop)) {
-                    Ok(handle) => {
-                        self.stream = Some((handle, stop));
-                        None
-                    }
-                    Err(reason) => {
-                        self.start_failed = true;
-                        Some(reason)
-                    }
+                if let Err(reason) = self.begin_start() {
+                    self.start_failed = true;
+                    failure = Some(reason);
                 }
             }
-            MicAction::Stop => {
-                self.stop(ring);
+            MicAction::Stop => self.stop(ring),
+            MicAction::Keep => {}
+        }
+        failure
+    }
+
+    /// Takes the result of a pending open, if it has arrived.
+    fn poll_start(&mut self, ring: &AudioRingBuffer) -> Option<String> {
+        let MicStream::Starting { result_rx, .. } = &self.stream else {
+            return None;
+        };
+        let result = match result_rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("microphone open thread exited".to_string()),
+        };
+        let MicStream::Starting { stop, .. } = std::mem::replace(&mut self.stream, MicStream::Off)
+        else {
+            unreachable!("checked above");
+        };
+        let abandoned = stop.load(Ordering::Acquire);
+        match result {
+            Ok(handle) if !abandoned => {
+                self.stream = MicStream::Running { handle, stop };
                 None
             }
-            MicAction::Keep => None,
+            Ok(handle) => {
+                // Turned off while opening: the stream already sees its stop flag.
+                drop(handle);
+                drain_ring(ring);
+                None
+            }
+            Err(_) if abandoned => None,
+            Err(reason) => {
+                self.start_failed = true;
+                Some(reason)
+            }
         }
     }
 
-    /// Stops and joins the running stream (if any), then drops the samples it left behind.
+    fn begin_start(&mut self) -> Result<(), String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (result_tx, result_rx) = bounded(1);
+        let start = Arc::clone(&self.start);
+        let opener_stop = Arc::clone(&stop);
+        thread::Builder::new()
+            .name("sharestage-mic-open".to_string())
+            .spawn(move || {
+                // If the switch is gone the send fails and the stream (already told to
+                // stop) is joined here, off the recording thread.
+                let _ = result_tx.send(start(opener_stop));
+            })
+            .map_err(|e| format!("failed to spawn microphone open thread: {e}"))?;
+        self.stream = MicStream::Starting { result_rx, stop };
+        Ok(())
+    }
+
+    /// Stops and joins a running stream, then drops the samples it left behind. A pending
+    /// open is only told to stop: it is reaped by a later tick, or by its helper thread if
+    /// the switch is gone, so this never waits on WASAPI init.
     fn stop(&mut self, ring: &AudioRingBuffer) {
-        if let Some((handle, stop)) = self.stream.take() {
-            stop.store(true, Ordering::Release);
-            // `AudioCaptureHandle` joins its capture thread on drop.
-            drop(handle);
-            drain_ring(ring);
+        match &self.stream {
+            MicStream::Off => {}
+            MicStream::Starting { stop, .. } => stop.store(true, Ordering::Release),
+            MicStream::Running { .. } => {
+                if let MicStream::Running { handle, stop } =
+                    std::mem::replace(&mut self.stream, MicStream::Off)
+                {
+                    stop.store(true, Ordering::Release);
+                    // `AudioCaptureHandle` joins its capture thread on drop.
+                    drop(handle);
+                    drain_ring(ring);
+                }
+            }
         }
     }
 }
 
 impl<H, F> Drop for MicSwitch<H, F> {
     fn drop(&mut self) {
-        // Never join a capture thread that was not told to stop.
-        if let Some((handle, stop)) = self.stream.take() {
-            stop.store(true, Ordering::Release);
-            drop(handle);
+        // Never join a capture thread that was not told to stop, and never wait on a
+        // pending open (its helper thread reaps the stream).
+        match std::mem::replace(&mut self.stream, MicStream::Off) {
+            MicStream::Off => {}
+            MicStream::Starting { stop, .. } => stop.store(true, Ordering::Release),
+            MicStream::Running { handle, stop } => {
+                stop.store(true, Ordering::Release);
+                drop(handle);
+            }
         }
     }
 }
@@ -715,7 +798,8 @@ fn sync_mic<H, F>(
     mic_ring: &AudioRingBuffer,
     event_tx: &Sender<RecorderEvent>,
 ) where
-    F: FnMut(Arc<AtomicBool>) -> Result<H, String>,
+    H: Send + 'static,
+    F: Fn(Arc<AtomicBool>) -> Result<H, String> + Send + Sync + 'static,
 {
     if let Some(reason) = mic.sync(mic_wanted.load(Ordering::Acquire), mic_ring) {
         tracing::warn!(error = %reason, "microphone capture unavailable; continuing without mic");
@@ -836,7 +920,8 @@ fn pump_recording_loop<H, F>(
     event_tx: &Sender<RecorderEvent>,
     state: &mut RecordingLoopState,
 ) where
-    F: FnMut(Arc<AtomicBool>) -> Result<H, String>,
+    H: Send + 'static,
+    F: Fn(Arc<AtomicBool>) -> Result<H, String> + Send + Sync + 'static,
 {
     loop {
         poll_cursor_policy(
@@ -1078,7 +1163,8 @@ fn stop_audio_threads<H, F>(
     mic: &mut MicSwitch<H, F>,
     mic_ring: &AudioRingBuffer,
 ) where
-    F: FnMut(Arc<AtomicBool>) -> Result<H, String>,
+    H: Send + 'static,
+    F: Fn(Arc<AtomicBool>) -> Result<H, String> + Send + Sync + 'static,
 {
     audio_stop.store(true, Ordering::Release);
     if let Some(handle) = app_audio.take() {
@@ -1368,80 +1454,226 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fast_mic_toggles_never_run_two_streams_and_drop_a_stopped_streams_samples() {
-        use std::sync::atomic::AtomicUsize;
+    /// Counts fake mic streams; each start waits for one `release` message when `gated`.
+    struct FakeMicDevice {
+        live: Arc<std::sync::atomic::AtomicUsize>,
+        starts: Arc<std::sync::atomic::AtomicUsize>,
+        release_tx: Sender<()>,
+        release_rx: Receiver<()>,
+    }
 
-        let live = Arc::new(AtomicUsize::new(0));
-        let starts = Arc::new(AtomicUsize::new(0));
-        let ring = AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES);
-        let mut mic = MicSwitch::new({
-            let live = Arc::clone(&live);
-            let starts = Arc::clone(&starts);
-            move |stop: Arc<AtomicBool>| {
+    impl FakeMicDevice {
+        fn new() -> Self {
+            let (release_tx, release_rx) = unbounded();
+            Self {
+                live: Arc::default(),
+                starts: Arc::default(),
+                release_tx,
+                release_rx,
+            }
+        }
+
+        fn opener(
+            &self,
+            gated: bool,
+        ) -> impl Fn(Arc<AtomicBool>) -> Result<FakeMicStream, String> + Send + Sync + 'static
+        {
+            let live = Arc::clone(&self.live);
+            let starts = Arc::clone(&self.starts);
+            let release_rx = self.release_rx.clone();
+            move |stop| {
+                starts.fetch_add(1, Ordering::AcqRel);
+                if gated && release_rx.recv().is_err() {
+                    return Err("mic init abandoned".to_string());
+                }
                 assert_eq!(
                     live.fetch_add(1, Ordering::AcqRel),
                     0,
                     "never two mic capture streams"
                 );
-                starts.fetch_add(1, Ordering::AcqRel);
-                Ok::<_, String>(FakeMicStream {
+                Ok(FakeMicStream {
                     live: Arc::clone(&live),
                     stop,
                 })
             }
-        });
+        }
 
-        // on, on (no restart), off, on, off, on — one worker tick each.
+        fn live(&self) -> usize {
+            self.live.load(Ordering::Acquire)
+        }
+
+        fn starts(&self) -> usize {
+            self.starts.load(Ordering::Acquire)
+        }
+    }
+
+    /// Runs worker ticks until `done` holds (fails after 5 s); returns the start failures seen.
+    fn tick_until<H, F>(
+        mic: &mut MicSwitch<H, F>,
+        wanted: bool,
+        ring: &AudioRingBuffer,
+        done: impl Fn(&MicSwitch<H, F>) -> bool,
+    ) -> Vec<String>
+    where
+        H: Send + 'static,
+        F: Fn(Arc<AtomicBool>) -> Result<H, String> + Send + Sync + 'static,
+    {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut failures = Vec::new();
+        loop {
+            failures.extend(mic.sync(wanted, ring));
+            if done(mic) {
+                return failures;
+            }
+            assert!(Instant::now() < deadline, "mic switch did not settle");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn fast_mic_toggles_never_run_two_streams_and_drop_a_stopped_streams_samples() {
+        let device = FakeMicDevice::new();
+        let ring = AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES);
+        let mut mic = MicSwitch::new(device.opener(false));
+
+        // on, on (no restart), off, on, off, on — each settled before the next.
         for wanted in [true, true, false, true, false, true] {
-            assert_eq!(mic.sync(wanted, &ring), None);
-            assert_eq!(mic.is_running(), wanted);
-            assert_eq!(live.load(Ordering::Acquire), usize::from(wanted));
+            let failures = tick_until(&mut mic, wanted, &ring, |m| {
+                m.is_running() == wanted && !m.is_starting()
+            });
+            assert!(failures.is_empty());
+            assert_eq!(device.live(), usize::from(wanted));
+            if !wanted {
+                assert_eq!(ring.len(), 0, "a stopped stream's samples are dropped");
+            }
             // The live stream leaves samples behind in the ring.
             ring.push(&[0.5f32; 960]);
         }
-        assert_eq!(starts.load(Ordering::Acquire), 3);
-
-        // Turning it off drops what the stopped stream left in the ring.
-        assert_eq!(mic.sync(false, &ring), None);
-        assert_eq!(live.load(Ordering::Acquire), 0);
-        assert_eq!(ring.len(), 0);
+        assert_eq!(device.starts(), 3);
 
         // Stopping at the end of the recording joins a running stream too.
-        assert_eq!(mic.sync(true, &ring), None);
-        ring.push(&[0.5f32; 960]);
         mic.stop(&ring);
         assert!(!mic.is_running());
-        assert_eq!(live.load(Ordering::Acquire), 0);
+        assert_eq!(device.live(), 0);
         assert_eq!(ring.len(), 0);
+    }
+
+    #[test]
+    fn slow_mic_start_does_not_block_the_recording_loop() {
+        let device = FakeMicDevice::new();
+        let ring = AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES);
+        let mut mic = MicSwitch::new(device.opener(true));
+
+        // The device is still initialising: every tick returns at once, one start only.
+        for _ in 0..5 {
+            assert_eq!(mic.sync(true, &ring), None);
+            assert!(!mic.is_running());
+            assert!(mic.is_starting());
+        }
+        tick_until(&mut mic, true, &ring, |_| device.starts() == 1);
+
+        // Init finishes: the stream becomes running on a later tick.
+        device.release_tx.send(()).unwrap();
+        tick_until(&mut mic, true, &ring, MicSwitch::is_running);
+        assert_eq!(device.starts(), 1);
+        assert_eq!(device.live(), 1);
+        mic.stop(&ring);
+        assert_eq!(device.live(), 0);
+    }
+
+    #[test]
+    fn turning_the_mic_off_while_it_opens_never_yields_two_streams() {
+        let device = FakeMicDevice::new();
+        let ring = AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES);
+        let mut mic = MicSwitch::new(device.opener(true));
+
+        tick_until(&mut mic, true, &ring, |_| device.starts() == 1);
+        // Off, then on again, while the first open is still pending: no second open.
+        assert_eq!(mic.sync(false, &ring), None);
+        assert!(!mic.is_running());
+        for _ in 0..5 {
+            assert_eq!(mic.sync(true, &ring), None);
+        }
+        assert_eq!(device.starts(), 1);
+        assert!(!mic.is_running());
+
+        // The abandoned open completes and leaves samples behind: reaped, samples dropped.
+        device.release_tx.send(()).unwrap();
+        ring.push(&[0.5f32; 960]);
+        tick_until(&mut mic, false, &ring, |m| !m.is_starting());
+        assert!(!mic.is_running());
+        assert_eq!(device.live(), 0);
+        assert_eq!(ring.len(), 0);
+
+        // On again: a fresh stream, still never two.
+        tick_until(&mut mic, true, &ring, |_| device.starts() == 2);
+        device.release_tx.send(()).unwrap();
+        tick_until(&mut mic, true, &ring, MicSwitch::is_running);
+        assert_eq!(device.live(), 1);
+        mic.stop(&ring);
+        assert_eq!(device.live(), 0);
+    }
+
+    #[test]
+    fn mic_open_that_never_returns_does_not_stop_the_recording_from_finishing() {
+        let device = FakeMicDevice::new();
+        let ring = AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES);
+        let mut mic = MicSwitch::new(device.opener(true));
+        tick_until(&mut mic, true, &ring, |_| device.starts() == 1);
+
+        // The recording stops while the open hangs: stop and drop return at once.
+        let began = Instant::now();
+        mic.stop(&ring);
+        assert!(!mic.is_running());
+        drop(mic);
+        assert!(began.elapsed() < Duration::from_secs(1));
+
+        // Let the leaked opener thread finish (it was told to stop).
+        drop(device);
     }
 
     #[test]
     fn mic_that_fails_to_open_warns_once_and_retries_only_after_off_then_on() {
         let opts = test_opts();
         let ring = AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES);
-        let attempts = std::cell::Cell::new(0u32);
-        let mut mic = MicSwitch::new(|_stop: Arc<AtomicBool>| {
-            attempts.set(attempts.get() + 1);
-            Err::<FakeMicStream, _>("no mic device".to_string())
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut mic = MicSwitch::new({
+            let attempts = Arc::clone(&attempts);
+            move |_stop: Arc<AtomicBool>| {
+                attempts.fetch_add(1, Ordering::AcqRel);
+                Err::<FakeMicStream, _>("no mic device".to_string())
+            }
         });
         let wanted = AtomicBool::new(true);
         let (tx, rx) = unbounded();
+        let tick_until_idle = |mic: &mut MicSwitch<_, _>| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                sync_mic(&opts, &wanted, mic, &ring, &tx);
+                if !mic.is_starting() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "mic switch did not settle");
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
 
         // Many 10 ms ticks with the mic wanted but missing: one attempt, one warning.
+        tick_until_idle(&mut mic);
         for _ in 0..5 {
             sync_mic(&opts, &wanted, &mut mic, &ring, &tx);
+            thread::sleep(Duration::from_millis(2));
         }
-        assert_eq!(attempts.get(), 1);
+        assert_eq!(attempts.load(Ordering::Acquire), 1);
         assert!(!mic.is_running());
 
         // The user turns the mic off and on again: one more attempt and warning.
         wanted.store(false, Ordering::Release);
         sync_mic(&opts, &wanted, &mut mic, &ring, &tx);
         wanted.store(true, Ordering::Release);
+        tick_until_idle(&mut mic);
         sync_mic(&opts, &wanted, &mut mic, &ring, &tx);
-        sync_mic(&opts, &wanted, &mut mic, &ring, &tx);
-        assert_eq!(attempts.get(), 2);
+        assert_eq!(attempts.load(Ordering::Acquire), 2);
 
         let warning = RecorderEvent::AudioWarning {
             kind: AudioWarningKind::MicUnavailable,

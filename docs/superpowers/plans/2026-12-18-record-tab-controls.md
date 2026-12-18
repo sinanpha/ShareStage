@@ -258,3 +258,65 @@ Expected: compile error.
 git add crates/app/src/runtime.rs
 git commit -m "feat(app): apply the mic switch to the recording in progress"
 ```
+
+### Task 6: Bar starts bottom-right and comes back to its place after collapsing
+
+**Files:**
+- Modify: `crates/core-domain/src/config.rs` (`GeneralConfig::pill_position` default ~l.45, test ~l.531)
+- Modify: `crates/ui-hud/src/window.rs` (bar creation ~l.569–580, `collapse_to_pill` ~l.1226, tests incl. the win-integration expand/collapse test ~l.3175)
+
+**Interfaces:**
+- Produces: `pub const PILL_POSITION_AUTO: [i32; 2] = [i32::MIN, i32::MIN];` and `impl GeneralConfig { pub fn pill_position_is_auto(&self) -> bool }` in `core-domain` (true for `PILL_POSITION_AUTO` and for the old default `[760, 12]`, which older config files saved); `fn default_pill_origin(w: i32, h: i32, work: (i32, i32, i32, i32), margin: i32) -> (i32, i32)` in `window.rs`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+// core-domain config tests
+#[test]
+fn bar_position_defaults_to_auto_and_old_default_counts_as_auto() {
+    let cfg = AppConfig::default();
+    assert_eq!(cfg.general.pill_position, PILL_POSITION_AUTO);
+    assert!(cfg.general.pill_position_is_auto());
+    let mut old = AppConfig::default();
+    old.general.pill_position = [760, 12];
+    assert!(old.general.pill_position_is_auto());
+    old.general.pill_position = [120, 24];
+    assert!(!old.general.pill_position_is_auto());
+}
+
+// window.rs tests
+#[test]
+fn default_bar_sits_in_the_bottom_right_corner_of_the_work_area() {
+    let work = (0, 0, 1920, 1032);
+    assert_eq!(default_pill_origin(580, 44, work, 12), (1920 - 580 - 12, 1032 - 44 - 12));
+    let right_mon = (1920, 0, 3840, 1040);
+    assert_eq!(default_pill_origin(580, 44, right_mon, 18), (3840 - 580 - 18, 1040 - 44 - 18));
+    // A bar wider than the work area still starts at the left edge.
+    assert_eq!(default_pill_origin(2000, 44, work, 12).0, 0);
+}
+```
+
+Update the existing config test that asserted `[760, 12]` to expect `PILL_POSITION_AUTO`. In the win-integration expand/collapse test, add: place the bar at the bottom-right corner, expand (the expanded window is pushed up/left to fit), collapse, and assert the bar's `GetWindowRect` origin equals the origin before expanding.
+
+- [ ] **Step 2: Run to see them fail**
+
+Run: `cargo test -p core-domain bar_position_defaults` and `cargo test -p ui-hud default_bar_sits`
+Expected: compile errors (names not defined).
+
+- [ ] **Step 3: Implement**
+
+- Default `pill_position: PILL_POSITION_AUTO`.
+- Bar creation: if `pill_position_is_auto()`, origin = `default_pill_origin(pill_w, pill_h, work, (12.0 * scale).round() as i32)` on the primary work area, and store that as `pill_logical_pos` (logical px) so the runtime persists it like a drag.
+- `collapse_to_pill`: stop overwriting `pill_logical_pos` with the expanded window's rect; `show_pill_window` already places the bar at `pill_logical_pos` (clamped).
+
+- [ ] **Step 4: Run tests**
+
+Run: `cargo test -p core-domain`, `cargo test -p ui-hud`, `cargo test -p ui-hud --features win-integration`, `cargo test -p app`, clippy `-D warnings`.
+Expected: pass.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add crates/core-domain/src/config.rs crates/ui-hud/src/window.rs
+git commit -m "feat: bar starts bottom-right and returns to its place after collapsing"
+```

@@ -25,6 +25,11 @@ Dùng thử tab Quay video, người dùng thấy:
 4. **Bấm Dừng** → lưu file, khung đóng, thanh nổi hiện "Đã lưu — mở thư mục" như hiện nay.
 5. **Mặc định lưu ra Desktop:** khi `recording.output_dir` rỗng, thư mục lưu là Desktop của người dùng (thư mục đã biết của Windows, đúng cả khi OneDrive chuyển Desktop), không tạo thư mục con. Thẻ Cài đặt ghi "Mặc định: Màn hình nền (Desktop)" (5 ngôn ngữ). Ai đã chọn thư mục riêng thì giữ nguyên.
 
+6. **Vị trí thanh nổi** (yêu cầu bổ sung cùng ngày):
+   - **Mặc định ở góc dưới bên phải** vùng làm việc của màn hình chính (cách mép 12 px logic), thay cho vị trí cũ `[760, 12]`.
+   - **Nhớ vị trí** người dùng kéo tới (đã có, `general.pill_position`), qua các lần mở app.
+   - **Thu gọn cửa sổ mở rộng (nút ⚙) → thanh nổi về đúng vị trí trước khi mở rộng**, kể cả khi cửa sổ mở rộng đã bị đẩy lên/sang trái cho vừa màn hình. Hiện `collapse_to_pill` đặt thanh tại góc trên-trái của cửa sổ mở rộng — đó là lỗi cần sửa.
+
 ## 3. Mục tiêu / ngoài phạm vi / tuyệt đối tránh
 
 - **Mục tiêu:** không còn quay/dừng do bấm nhầm; mic điều khiển được trong lúc quay; video ra Desktop mặc định.

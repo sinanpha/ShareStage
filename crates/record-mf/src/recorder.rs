@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use core_domain::WindowId;
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use parking_lot::{Condvar, Mutex};
-use win_platform::{get_window_pid, is_window_alive, is_window_minimized, SmartCursorGuard};
+use win_platform::{get_window_pid, is_window_alive, SmartCursorGuard};
 use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct3D::{
@@ -109,6 +109,7 @@ pub struct ActiveRecorder {
     stop_flag: Arc<AtomicBool>,
     show_cursor: Arc<AtomicBool>,
     smart_cursor_privacy: Arc<AtomicBool>,
+    mic_wanted: Arc<AtomicBool>,
     event_rx: Receiver<RecorderEvent>,
     finished: Arc<(Mutex<bool>, Condvar)>,
     worker: Option<JoinHandle<()>>,
@@ -134,6 +135,7 @@ impl ActiveRecorder {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let show_cursor = Arc::new(AtomicBool::new(opts.show_cursor));
         let smart_cursor_privacy = Arc::new(AtomicBool::new(opts.smart_cursor_privacy));
+        let mic_wanted = Arc::new(AtomicBool::new(opts.capture_mic));
         let finished = Arc::new((Mutex::new(false), Condvar::new()));
         let (event_tx, event_rx) = unbounded();
         let (startup_tx, startup_rx) = bounded::<Result<(), RecordError>>(1);
@@ -143,6 +145,7 @@ impl ActiveRecorder {
         let worker_stop = Arc::clone(&stop_flag);
         let worker_show_cursor = Arc::clone(&show_cursor);
         let worker_smart_cursor = Arc::clone(&smart_cursor_privacy);
+        let worker_mic_wanted = Arc::clone(&mic_wanted);
         let worker_finished = Arc::clone(&finished);
 
         let worker = thread::Builder::new()
@@ -154,6 +157,7 @@ impl ActiveRecorder {
                     worker_stop,
                     worker_show_cursor,
                     worker_smart_cursor,
+                    worker_mic_wanted,
                     worker_finished,
                     event_tx,
                     startup_tx,
@@ -169,6 +173,7 @@ impl ActiveRecorder {
                 stop_flag,
                 show_cursor,
                 smart_cursor_privacy,
+                mic_wanted,
                 event_rx,
                 finished,
                 worker: Some(worker),
@@ -191,6 +196,11 @@ impl ActiveRecorder {
         self.show_cursor.store(show_cursor, Ordering::Release);
         self.smart_cursor_privacy
             .store(smart_cursor_privacy, Ordering::Release);
+    }
+
+    /// Opens or closes the microphone while recording; the mic part is silent while off.
+    pub fn set_mic_enabled(&self, enabled: bool) {
+        self.mic_wanted.store(enabled, Ordering::Release);
     }
 
     /// Signals the recorder worker to stop and finalize asynchronously.
@@ -281,6 +291,7 @@ fn recorder_worker_entry(
     stop_flag: Arc<AtomicBool>,
     show_cursor: Arc<AtomicBool>,
     smart_cursor_privacy: Arc<AtomicBool>,
+    mic_wanted: Arc<AtomicBool>,
     finished: Arc<(Mutex<bool>, Condvar)>,
     event_tx: Sender<RecorderEvent>,
     startup_tx: Sender<Result<(), RecordError>>,
@@ -308,17 +319,20 @@ fn recorder_worker_entry(
         stop_flag,
         show_cursor,
         smart_cursor_privacy,
+        mic_wanted,
         event_tx,
         startup_tx,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_recorder_session(
     opts: RecorderOptions,
     gate: Arc<RecordGate>,
     stop_flag: Arc<AtomicBool>,
     show_cursor: Arc<AtomicBool>,
     smart_cursor_privacy: Arc<AtomicBool>,
+    mic_wanted: Arc<AtomicBool>,
     event_tx: Sender<RecorderEvent>,
     startup_tx: Sender<Result<(), RecordError>>,
 ) {
@@ -397,25 +411,21 @@ fn run_recorder_session(
     let app_ring = Arc::new(AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES));
     let mic_ring = Arc::new(AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES));
     let audio_stop = Arc::new(AtomicBool::new(false));
-    let (mut app_audio, mut mic_audio) =
-        start_requested_audio(&opts, &gate, &audio_stop, &app_ring, &mic_ring, &event_tx);
+    let mut app_audio = start_requested_audio(&opts, &gate, &audio_stop, &app_ring, &event_tx);
+    let mut mic = MicSwitch::new(|stop| {
+        AudioCaptureHandle::start_mic(Arc::clone(&mic_ring), Arc::clone(&gate), stop)
+    });
+    sync_mic(&opts, &mic_wanted, &mut mic, &mic_ring, &event_tx);
 
-    let has_audio = app_audio.is_some() || mic_audio.is_some();
     let mut encoder = match MfEncoder::create(
         &opts.output_paths.temp_path,
         &d3d_device,
-        VideoEncoderConfig {
-            width: canvas_w,
-            height: canvas_h,
-            fps: effective_fps,
-            bitrate,
-            has_audio,
-        },
+        video_encoder_config(canvas_w, canvas_h, effective_fps, bitrate),
     ) {
         Ok(enc) => enc,
         Err(err) => {
             wgc.shutdown();
-            stop_audio_threads(&audio_stop, &mut app_audio, &mut mic_audio);
+            stop_audio_threads(&audio_stop, &mut app_audio, &mut mic, &mic_ring);
             cleanup_temp_file(&opts.output_paths.temp_path);
             emit_event(
                 &event_tx,
@@ -454,14 +464,15 @@ fn run_recorder_session(
             &app_ring,
             &mic_ring,
             app_audio.is_some(),
-            mic_audio.is_some(),
+            &mic_wanted,
+            &mut mic,
             &event_tx,
             &mut state,
         );
     }
 
     wgc.shutdown();
-    stop_audio_threads(&audio_stop, &mut app_audio, &mut mic_audio);
+    stop_audio_threads(&audio_stop, &mut app_audio, &mut mic, &mic_ring);
     finalize_recording(&opts, &gate, encoder, state.encode_error, &event_tx);
 }
 
@@ -540,46 +551,33 @@ fn ensure_output_parent_dir(temp_path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Starts the app (process loopback) stream; the mic is opened separately by [`MicSwitch`].
 fn start_requested_audio(
     opts: &RecorderOptions,
     gate: &Arc<RecordGate>,
     audio_stop: &Arc<AtomicBool>,
     app_ring: &Arc<AudioRingBuffer>,
-    mic_ring: &Arc<AudioRingBuffer>,
     event_tx: &Sender<RecorderEvent>,
-) -> (Option<AudioCaptureHandle>, Option<AudioCaptureHandle>) {
-    start_audio_streams_with(
-        opts,
-        event_tx,
-        |pid| {
-            AudioCaptureHandle::start_process_loopback(
-                pid,
-                Arc::clone(app_ring),
-                Arc::clone(gate),
-                Arc::clone(audio_stop),
-            )
-        },
-        || {
-            AudioCaptureHandle::start_mic(
-                Arc::clone(mic_ring),
-                Arc::clone(gate),
-                Arc::clone(audio_stop),
-            )
-        },
-    )
+) -> Option<AudioCaptureHandle> {
+    start_audio_streams_with(opts, event_tx, |pid| {
+        AudioCaptureHandle::start_process_loopback(
+            pid,
+            Arc::clone(app_ring),
+            Arc::clone(gate),
+            Arc::clone(audio_stop),
+        )
+    })
 }
 
-fn start_audio_streams_with<FApp, FMic>(
+fn start_audio_streams_with<FApp>(
     opts: &RecorderOptions,
     event_tx: &Sender<RecorderEvent>,
     start_app: FApp,
-    start_mic: FMic,
-) -> (Option<AudioCaptureHandle>, Option<AudioCaptureHandle>)
+) -> Option<AudioCaptureHandle>
 where
     FApp: FnOnce(u32) -> Result<AudioCaptureHandle, String>,
-    FMic: FnOnce() -> Result<AudioCaptureHandle, String>,
 {
-    let app_audio = if opts.capture_app_audio {
+    if opts.capture_app_audio {
         match resolve_loopback_pid(opts.target_pid, opts.hwnd) {
             Some(pid) => match start_app(pid) {
                 Ok(handle) => Some(handle),
@@ -615,30 +613,134 @@ where
         }
     } else {
         None
-    };
+    }
+}
 
-    let mic_audio = if opts.capture_mic {
-        match start_mic() {
-            Ok(handle) => Some(handle),
-            Err(reason) => {
-                tracing::warn!(error = %reason, "microphone capture unavailable; continuing without mic");
-                emit_event(
-                    event_tx,
-                    opts.notify_hwnd,
-                    opts.notify_msg,
-                    RecorderEvent::AudioWarning {
-                        kind: AudioWarningKind::MicUnavailable,
-                        reason,
-                    },
-                );
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MicAction {
+    Start,
+    Stop,
+    Keep,
+}
+
+/// Decides what the mic stream does this tick. A failed start is not retried until the
+/// user turns the mic off and on again (`start_failed` is cleared while the mic is off).
+fn next_mic_action(wanted: bool, running: bool, start_failed: bool) -> MicAction {
+    match (wanted, running) {
+        (true, false) if !start_failed => MicAction::Start,
+        (false, true) => MicAction::Stop,
+        _ => MicAction::Keep,
+    }
+}
+
+/// Microphone capture that can be opened and closed while recording.
+///
+/// The stream has its own stop flag (not the shared app-audio one) so it can be stopped
+/// alone; at most one stream runs at a time.
+struct MicSwitch<H, F> {
+    start: F,
+    stream: Option<(H, Arc<AtomicBool>)>,
+    start_failed: bool,
+}
+
+impl<H, F> MicSwitch<H, F>
+where
+    F: FnMut(Arc<AtomicBool>) -> Result<H, String>,
+{
+    fn new(start: F) -> Self {
+        Self {
+            start,
+            stream: None,
+            start_failed: false,
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        self.stream.is_some()
+    }
+
+    /// Opens or closes the stream to match `wanted`; returns the reason a start failed.
+    fn sync(&mut self, wanted: bool, ring: &AudioRingBuffer) -> Option<String> {
+        if !wanted {
+            self.start_failed = false;
+        }
+        match next_mic_action(wanted, self.is_running(), self.start_failed) {
+            MicAction::Start => {
+                let stop = Arc::new(AtomicBool::new(false));
+                match (self.start)(Arc::clone(&stop)) {
+                    Ok(handle) => {
+                        self.stream = Some((handle, stop));
+                        None
+                    }
+                    Err(reason) => {
+                        self.start_failed = true;
+                        Some(reason)
+                    }
+                }
+            }
+            MicAction::Stop => {
+                self.stop(ring);
                 None
             }
+            MicAction::Keep => None,
         }
-    } else {
-        None
-    };
+    }
 
-    (app_audio, mic_audio)
+    /// Stops and joins the running stream (if any), then drops the samples it left behind.
+    fn stop(&mut self, ring: &AudioRingBuffer) {
+        if let Some((handle, stop)) = self.stream.take() {
+            stop.store(true, Ordering::Release);
+            // `AudioCaptureHandle` joins its capture thread on drop.
+            drop(handle);
+            drain_ring(ring);
+        }
+    }
+}
+
+impl<H, F> Drop for MicSwitch<H, F> {
+    fn drop(&mut self) {
+        // Never join a capture thread that was not told to stop.
+        if let Some((handle, stop)) = self.stream.take() {
+            stop.store(true, Ordering::Release);
+            drop(handle);
+        }
+    }
+}
+
+/// Applies the live mic switch and reports a mic that cannot be opened as an audio warning.
+fn sync_mic<H, F>(
+    opts: &RecorderOptions,
+    mic_wanted: &AtomicBool,
+    mic: &mut MicSwitch<H, F>,
+    mic_ring: &AudioRingBuffer,
+    event_tx: &Sender<RecorderEvent>,
+) where
+    F: FnMut(Arc<AtomicBool>) -> Result<H, String>,
+{
+    if let Some(reason) = mic.sync(mic_wanted.load(Ordering::Acquire), mic_ring) {
+        tracing::warn!(error = %reason, "microphone capture unavailable; continuing without mic");
+        emit_event(
+            event_tx,
+            opts.notify_hwnd,
+            opts.notify_msg,
+            RecorderEvent::AudioWarning {
+                kind: AudioWarningKind::MicUnavailable,
+                reason,
+            },
+        );
+    }
+}
+
+/// Encoder settings for a recording. Every recording gets an audio track, even when no
+/// audio is captured at start, so the mic can be switched on mid-recording.
+fn video_encoder_config(width: u32, height: u32, fps: u32, bitrate: u32) -> VideoEncoderConfig {
+    VideoEncoderConfig {
+        width,
+        height,
+        fps,
+        bitrate,
+        has_audio: true,
+    }
 }
 
 struct RecordingLoopState {
@@ -714,7 +816,7 @@ impl RecordingLoopState {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pump_recording_loop(
+fn pump_recording_loop<H, F>(
     opts: &RecorderOptions,
     gate: &RecordGate,
     stop_flag: &AtomicBool,
@@ -729,11 +831,13 @@ fn pump_recording_loop(
     app_ring: &AudioRingBuffer,
     mic_ring: &AudioRingBuffer,
     has_app_audio: bool,
-    has_mic_audio: bool,
+    mic_wanted: &AtomicBool,
+    mic: &mut MicSwitch<H, F>,
     event_tx: &Sender<RecorderEvent>,
     state: &mut RecordingLoopState,
-) {
-    let has_audio = has_app_audio || has_mic_audio;
+) where
+    F: FnMut(Arc<AtomicBool>) -> Result<H, String>,
+{
     loop {
         poll_cursor_policy(
             cursor_guard,
@@ -756,6 +860,9 @@ fn pump_recording_loop(
             );
             break;
         }
+
+        // Applied while privacy-paused too, so turning the mic off always closes it.
+        sync_mic(opts, mic_wanted, mic, mic_ring, event_tx);
 
         let incoming = wgc.take_latest_frame();
         if !gate.is_accepting() {
@@ -789,28 +896,25 @@ fn pump_recording_loop(
                 drain_ring(app_ring);
                 drain_ring(mic_ring);
             }
-        } else if (has_audio || is_window_minimized(opts.hwnd))
-            && state.last_video_write_instant.elapsed() >= VIDEO_HEARTBEAT_INTERVAL
-        {
+        } else if state.last_video_write_instant.elapsed() >= VIDEO_HEARTBEAT_INTERVAL {
+            // The audio track always exists, so video keeps pace with it on a still window.
             if let Err(err) = write_heartbeat_frame(d3d_device, d3d_ctx, gate, encoder, state) {
                 state.encode_error = Some(err);
                 break;
             }
         }
 
-        if has_audio {
-            if let Err(err) = pump_audio_chunks(
-                gate,
-                encoder,
-                app_ring,
-                mic_ring,
-                has_app_audio,
-                has_mic_audio,
-                state,
-            ) {
-                state.encode_error = Some(err);
-                break;
-            }
+        if let Err(err) = pump_audio_chunks(
+            gate,
+            encoder,
+            app_ring,
+            mic_ring,
+            has_app_audio,
+            mic.is_running(),
+            state,
+        ) {
+            state.encode_error = Some(err);
+            break;
         }
 
         thread::sleep(WORKER_TICK);
@@ -968,18 +1072,19 @@ fn resolve_loopback_pid(target_pid: Option<u32>, hwnd: WindowId) -> Option<u32> 
         .or_else(|| get_window_pid(hwnd))
 }
 
-fn stop_audio_threads(
+fn stop_audio_threads<H, F>(
     audio_stop: &AtomicBool,
     app_audio: &mut Option<AudioCaptureHandle>,
-    mic_audio: &mut Option<AudioCaptureHandle>,
-) {
+    mic: &mut MicSwitch<H, F>,
+    mic_ring: &AudioRingBuffer,
+) where
+    F: FnMut(Arc<AtomicBool>) -> Result<H, String>,
+{
     audio_stop.store(true, Ordering::Release);
     if let Some(handle) = app_audio.take() {
         handle.join();
     }
-    if let Some(handle) = mic_audio.take() {
-        handle.join();
-    }
+    mic.stop(mic_ring);
 }
 
 fn cleanup_temp_file(temp_path: &std::path::Path) {
@@ -1209,9 +1314,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn start_audio_streams_emits_typed_audio_warnings_for_app_and_mic_failures() {
-        let base_opts = RecorderOptions {
+    fn test_opts() -> RecorderOptions {
+        RecorderOptions {
             hwnd: WindowId(0),
             target_pid: Some(4242),
             output_paths: RecordingPaths {
@@ -1225,30 +1329,143 @@ mod tests {
             smart_cursor_privacy: false,
             notify_hwnd: 0,
             notify_msg: 0,
+        }
+    }
+
+    #[test]
+    fn mic_switch_starts_stops_and_does_not_retry_a_failed_start() {
+        assert_eq!(next_mic_action(true, false, false), MicAction::Start);
+        assert_eq!(next_mic_action(true, false, true), MicAction::Keep); // failed: wait for off→on
+        assert_eq!(next_mic_action(true, true, false), MicAction::Keep);
+        assert_eq!(next_mic_action(false, true, false), MicAction::Stop);
+        assert_eq!(next_mic_action(false, true, true), MicAction::Stop);
+        assert_eq!(next_mic_action(false, false, true), MicAction::Keep);
+    }
+
+    #[test]
+    fn every_recording_gets_an_audio_track_so_the_mic_can_join_later() {
+        let cfg = video_encoder_config(1920, 1080, 60, 12_000_000);
+        assert!(cfg.has_audio);
+        assert_eq!(
+            (cfg.width, cfg.height, cfg.fps, cfg.bitrate),
+            (1920, 1080, 60, 12_000_000)
+        );
+    }
+
+    /// Stand-in for a mic capture thread: counts live streams and checks it was told to stop.
+    struct FakeMicStream {
+        live: Arc<std::sync::atomic::AtomicUsize>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Drop for FakeMicStream {
+        fn drop(&mut self) {
+            assert!(
+                std::thread::panicking() || self.stop.load(Ordering::Acquire),
+                "a mic stream must be told to stop before it is joined"
+            );
+            self.live.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    #[test]
+    fn fast_mic_toggles_never_run_two_streams_and_drop_a_stopped_streams_samples() {
+        use std::sync::atomic::AtomicUsize;
+
+        let live = Arc::new(AtomicUsize::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let ring = AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES);
+        let mut mic = MicSwitch::new({
+            let live = Arc::clone(&live);
+            let starts = Arc::clone(&starts);
+            move |stop: Arc<AtomicBool>| {
+                assert_eq!(
+                    live.fetch_add(1, Ordering::AcqRel),
+                    0,
+                    "never two mic capture streams"
+                );
+                starts.fetch_add(1, Ordering::AcqRel);
+                Ok::<_, String>(FakeMicStream {
+                    live: Arc::clone(&live),
+                    stop,
+                })
+            }
+        });
+
+        // on, on (no restart), off, on, off, on — one worker tick each.
+        for wanted in [true, true, false, true, false, true] {
+            assert_eq!(mic.sync(wanted, &ring), None);
+            assert_eq!(mic.is_running(), wanted);
+            assert_eq!(live.load(Ordering::Acquire), usize::from(wanted));
+            // The live stream leaves samples behind in the ring.
+            ring.push(&[0.5f32; 960]);
+        }
+        assert_eq!(starts.load(Ordering::Acquire), 3);
+
+        // Turning it off drops what the stopped stream left in the ring.
+        assert_eq!(mic.sync(false, &ring), None);
+        assert_eq!(live.load(Ordering::Acquire), 0);
+        assert_eq!(ring.len(), 0);
+
+        // Stopping at the end of the recording joins a running stream too.
+        assert_eq!(mic.sync(true, &ring), None);
+        ring.push(&[0.5f32; 960]);
+        mic.stop(&ring);
+        assert!(!mic.is_running());
+        assert_eq!(live.load(Ordering::Acquire), 0);
+        assert_eq!(ring.len(), 0);
+    }
+
+    #[test]
+    fn mic_that_fails_to_open_warns_once_and_retries_only_after_off_then_on() {
+        let opts = test_opts();
+        let ring = AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES);
+        let attempts = std::cell::Cell::new(0u32);
+        let mut mic = MicSwitch::new(|_stop: Arc<AtomicBool>| {
+            attempts.set(attempts.get() + 1);
+            Err::<FakeMicStream, _>("no mic device".to_string())
+        });
+        let wanted = AtomicBool::new(true);
+        let (tx, rx) = unbounded();
+
+        // Many 10 ms ticks with the mic wanted but missing: one attempt, one warning.
+        for _ in 0..5 {
+            sync_mic(&opts, &wanted, &mut mic, &ring, &tx);
+        }
+        assert_eq!(attempts.get(), 1);
+        assert!(!mic.is_running());
+
+        // The user turns the mic off and on again: one more attempt and warning.
+        wanted.store(false, Ordering::Release);
+        sync_mic(&opts, &wanted, &mut mic, &ring, &tx);
+        wanted.store(true, Ordering::Release);
+        sync_mic(&opts, &wanted, &mut mic, &ring, &tx);
+        sync_mic(&opts, &wanted, &mut mic, &ring, &tx);
+        assert_eq!(attempts.get(), 2);
+
+        let warning = RecorderEvent::AudioWarning {
+            kind: AudioWarningKind::MicUnavailable,
+            reason: "no mic device".to_string(),
         };
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(events, vec![warning.clone(), warning]);
+    }
+
+    #[test]
+    fn start_audio_streams_emits_typed_audio_warnings_for_app_failures() {
+        let base_opts = test_opts();
 
         let (tx, rx) = unbounded();
-        let (app, mic) = start_audio_streams_with(
-            &base_opts,
-            &tx,
-            |_| Err("loopback unsupported".to_string()),
-            || Err("no mic device".to_string()),
-        );
+        let app =
+            start_audio_streams_with(&base_opts, &tx, |_| Err("loopback unsupported".to_string()));
         assert!(app.is_none());
-        assert!(mic.is_none());
         let events: Vec<_> = rx.try_iter().collect();
         assert_eq!(
             events,
-            vec![
-                RecorderEvent::AudioWarning {
-                    kind: AudioWarningKind::AppAudioUnavailable,
-                    reason: "loopback unsupported".to_string(),
-                },
-                RecorderEvent::AudioWarning {
-                    kind: AudioWarningKind::MicUnavailable,
-                    reason: "no mic device".to_string(),
-                },
-            ]
+            vec![RecorderEvent::AudioWarning {
+                kind: AudioWarningKind::AppAudioUnavailable,
+                reason: "loopback unsupported".to_string(),
+            }]
         );
 
         let no_pid_opts = RecorderOptions {
@@ -1257,14 +1474,10 @@ mod tests {
             ..base_opts
         };
         let (tx2, rx2) = unbounded();
-        let (app2, mic2) = start_audio_streams_with(
-            &no_pid_opts,
-            &tx2,
-            |_| unreachable!("start_app should not be called without a PID"),
-            || unreachable!("start_mic should not be called when disabled"),
-        );
+        let app2 = start_audio_streams_with(&no_pid_opts, &tx2, |_| {
+            unreachable!("start_app should not be called without a PID")
+        });
         assert!(app2.is_none());
-        assert!(mic2.is_none());
         let events2: Vec<_> = rx2.try_iter().collect();
         assert_eq!(events2.len(), 1);
         assert!(matches!(
@@ -1883,5 +2096,15 @@ mod win_tests {
         );
         assert!(paths.final_path.exists());
         assert!(!paths.temp_path.exists());
+
+        // No app audio and no mic at start: the file still has an AAC track for the mic.
+        let url = HSTRING::from(paths.final_path.as_os_str());
+        let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
+            .expect("MFCreateSourceReaderFromURL should open recorded MP4");
+        let audio_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0) }
+                .expect("a recording without audio sources still has an audio track");
+        let audio_subtype = unsafe { audio_type.GetGUID(&MF_MT_SUBTYPE) }.expect("audio subtype");
+        assert_eq!(audio_subtype, MFAudioFormat_AAC);
     }
 }

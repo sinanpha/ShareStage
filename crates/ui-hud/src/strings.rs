@@ -325,7 +325,6 @@ define_strings! {
     PIP_OUTPUT_HDMI = "Đang phát tới HDMI" | "Presenting to HDMI" | "正在输出到 HDMI" | "HDMI に出力中" | "HDMI로 출력 중";
     PIP_OUTPUT_TEAMS = "Đang phát tới Meet" | "Presenting to Meet" | "正在输出到 Meet" | "Meet に出力中" | "Meet로 출력 중";
     PIP_OUTPUT_NONE = "Chưa bật đầu ra trình chiếu" | "No presentation output on" | "未开启演示输出" | "出力先がオフです" | "켜진 발표 출력 없음";
-    SWITCHER_OUTPUTS_DESC = "HDMI: chiếu ra màn hình phụ, máy chiếu  ·  Meet: share qua Meet, Teams" | "HDMI: show on a second display or projector  ·  Meet: share through Meet or Teams" | "HDMI：投到副屏或投影仪  ·  Meet：通过 Meet、Teams 共享" | "HDMI：サブディスプレイ・プロジェクターに表示  ·  Meet：Meet や Teams で共有" | "HDMI: 보조 디스플레이·프로젝터에 표시  ·  Meet: Meet·Teams로 공유";
     SWITCHER_MEET_NEXT_TEMPLATE = "Bước tiếp: vào Meet/Teams bấm Chia sẻ màn hình → chọn “{window}”" | "Next: in Meet or Teams, click Share screen → pick the “{window}” window" | "下一步：在 Meet 或 Teams 中点击共享屏幕 → 选择“{window}”窗口" | "次へ：Meet や Teams で画面を共有 → 「{window}」ウィンドウを選択" | "다음: Meet·Teams에서 화면 공유 → '{window}' 창 선택";
     PIP_UNAVAILABLE = "Xem trước tạm tắt khi ở màn chờ" | "Preview paused while on standby" | "待机时暂停预览" | "待機中はプレビューを停止" | "대기 중에는 미리 보기 일시 중지";
 
@@ -343,12 +342,17 @@ define_strings! {
     SWITCHER_EMPTY = "Không tìm thấy cửa sổ phù hợp" | "No matching windows" | "没有匹配的窗口" | "一致するウィンドウはありません" | "일치하는 창 없음";
     SWITCHER_SHORTCUT_TEMPLATE = "Phím mở: {chord}" | "Shortcut: {chord}" | "快捷键：{chord}" | "ショートカット: {chord}" | "단축키: {chord}";
     SWITCHER_FOOTER_HINT = "Enter: Chiếu ngay   |   Shift+Enter: Chia đôi   |   Esc: Đóng" | "Enter: Present   |   Shift+Enter: Split   |   Esc: Close" | "Enter：演示   |   Shift+Enter：分屏   |   Esc：关闭" | "Enter: 表示   |   Shift+Enter: 分割   |   Esc: 閉じる" | "Enter: 발표   |   Shift+Enter: 분할   |   Esc: 닫기";
+    SWITCHER_TAB_PRESENT = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
+    SWITCHER_TAB_RECORD = "Quay video" | "Record" | "录制" | "録画" | "녹화";
+    SWITCHER_OUTPUTS_LABEL = "Chiếu ra:" | "Show on:" | "投放到：" | "出力先:" | "출력:";
+    SWITCHER_HINT_IDLE = "Bật HDMI hoặc Meet để người xem thấy cửa sổ bạn chọn" | "Turn on HDMI or Meet so viewers see the window you pick" | "打开 HDMI 或 Meet，观众才能看到你选的窗口" | "HDMI か Meet をオンにすると、選んだウィンドウが相手に表示されます" | "HDMI나 Meet를 켜면 선택한 창이 시청자에게 보입니다";
+    SWITCHER_HINT_HDMI_ON = "Đang chiếu ra màn phụ · bật Meet nếu cần chia sẻ online" | "Showing on the second display · turn on Meet to share online too" | "正在投到副屏 · 需要线上共享时打开 Meet" | "サブディスプレイに表示中 · オンライン共有には Meet をオン" | "보조 디스플레이에 표시 중 · 온라인 공유는 Meet 켜기";
+    SWITCHER_HINT_HDMI = "HDMI: chiếu toàn màn hình ra màn phụ hoặc máy chiếu" | "HDMI: full screen on a second display or projector" | "HDMI：全屏投到副屏或投影仪" | "HDMI: サブディスプレイやプロジェクターに全画面表示" | "HDMI: 보조 디스플레이·프로젝터에 전체 화면 표시";
+    SWITCHER_HINT_MEET = "Meet: mở cửa sổ để chia sẻ một lần qua Meet, Teams, Zoom" | "Meet: opens a window you share once in Meet, Teams or Zoom" | "Meet：打开一个窗口，在 Meet、Teams、Zoom 中共享一次即可" | "Meet: Meet・Teams・Zoom で一度共有するだけのウィンドウを開きます" | "Meet: Meet·Teams·Zoom에서 한 번만 공유하면 되는 창을 엽니다";
 
     // Spotlight Quick Switcher: Record Tab
     BTN_RECORD = "Quay" | "Record" | "录制" | "録画" | "녹화";
     BTN_STOP = "Dừng" | "Stop" | "停止" | "停止" | "중지";
-    SWITCHER_BACK_TO_PRESENT = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
-    SWITCHER_RECORD_TITLE = "Quay video cửa sổ" | "Record a window" | "录制窗口" | "ウィンドウを録画" | "창 녹화";
     SWITCHER_RECORD_DESC = "Quay độc lập chất lượng gốc · chỉ thu tiếng cửa sổ được chọn" | "Independent native quality · records only this window's audio" | "独立原画质录制 · 仅收录所选窗口声音" | "独立した元画質録画 · 選択したウィンドウの音声のみ収録" | "독립 원본 화질 녹화 · 선택한 창 소리만 녹음";
     SWITCHER_RECORD_STATUS_TEMPLATE = "Đang quay · {elapsed} · {title}" | "Recording · {elapsed} · {title}" | "正在录制 · {elapsed} · {title}" | "録画中 · {elapsed} · {title}" | "녹화 중 · {elapsed} · {title}";
     SWITCHER_RECORD_PAUSED_STATUS_TEMPLATE = "Tạm dừng riêng tư · {elapsed} · {title}" | "Privacy paused · {elapsed} · {title}" | "隐私暂停 · {elapsed} · {title}" | "プライバシー一時停止 · {elapsed} · {title}" | "개인정보 보호 일시 중지 · {elapsed} · {title}";

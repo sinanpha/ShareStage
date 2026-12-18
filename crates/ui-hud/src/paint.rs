@@ -220,11 +220,21 @@ fn fill_window_backdrop(pm: &mut PixmapMut<'_>, transparent: bool, solid: Rgba) 
     }
 }
 
-/// The Quick Switcher header's second line and its color: a one-off output hint, the next step
-/// once Meet is on (share the stage window by its exact title), or what each output is for.
+/// The Quick Switcher's one hint line and its color: a one-off output notice, the explanation of
+/// the output toggle under the pointer or keyboard focus, the next step once Meet is on (share
+/// the stage window by its exact title), HDMI's follow-up, or what to do first.
 fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
     if let Some(notice) = &model.output_notice {
         return (notice.clone(), cx.pal.text);
+    }
+    match model.hover.or(model.keyboard_focus) {
+        Some(Target::SwitcherHdmi) => {
+            return (strings::SWITCHER_HINT_HDMI.get().to_string(), cx.pal.text2)
+        }
+        Some(Target::SwitcherTeams) => {
+            return (strings::SWITCHER_HINT_MEET.get().to_string(), cx.pal.text2)
+        }
+        _ => {}
     }
     if model.teams_enabled {
         let next = strings::SWITCHER_MEET_NEXT_TEMPLATE
@@ -232,10 +242,13 @@ fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
             .replace("{window}", strings::TEAMS_STAGE_WINDOW_TITLE.get());
         return (next, cx.pal.text2);
     }
-    (
-        strings::SWITCHER_OUTPUTS_DESC.get().to_string(),
-        cx.pal.text3,
-    )
+    if model.hdmi_enabled {
+        return (
+            strings::SWITCHER_HINT_HDMI_ON.get().to_string(),
+            cx.pal.text2,
+        );
+    }
+    (strings::SWITCHER_HINT_IDLE.get().to_string(), cx.pal.text3)
 }
 
 fn fill_popup_backdrop(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, has_acrylic: bool) {
@@ -3182,7 +3195,7 @@ fn paint_quick_switcher_inner(
                         fs: cx.fs(12.0),
                         color: cx.pal.text,
                     },
-                    strings::SWITCHER_BACK_TO_PRESENT.get(),
+                    strings::SWITCHER_TAB_PRESENT.get(),
                     cx.pal.text,
                 );
             }
@@ -3240,7 +3253,7 @@ fn paint_quick_switcher_inner(
                 RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => (
                     None,
                     None,
-                    strings::SWITCHER_RECORD_TITLE.get().to_string(),
+                    strings::SWITCHER_TAB_RECORD.get().to_string(),
                     strings::SWITCHER_RECORD_DESC.get().to_string(),
                     cx.pal.text3,
                 ),
@@ -3770,27 +3783,41 @@ mod tests {
     }
 
     #[test]
-    fn switcher_hint_names_the_window_to_share_once_meet_is_on() {
+    fn switcher_hint_says_the_next_step_and_explains_the_toggle_under_the_pointer() {
         let theme = Theme::dark(DARK_ACCENT);
         let mut m = UiModel::new_for_test();
-        let cx = PaintCtx::new(&theme, &m, 1.0);
-        let (idle, _) = switcher_header_hint(&m, &cx);
-        assert_eq!(idle, strings::SWITCHER_OUTPUTS_DESC.get());
-
+        let hint = |m: &UiModel| {
+            let cx = PaintCtx::new(&theme, m, 1.0);
+            switcher_header_hint(m, &cx)
+        };
+        // Nothing on: what to do next, quiet color.
+        assert_eq!(hint(&m).0, strings::SWITCHER_HINT_IDLE.get());
+        assert_eq!(hint(&m).1, theme.palette.text3);
+        // HDMI on, Meet off.
+        m.hdmi_enabled = true;
+        assert_eq!(hint(&m).0, strings::SWITCHER_HINT_HDMI_ON.get());
+        // Meet on: the existing next step naming the stage window.
         m.teams_enabled = true;
-        let cx = PaintCtx::new(&theme, &m, 1.0);
-        let (next, _) = switcher_header_hint(&m, &cx);
+        let next = hint(&m).0;
         assert!(
             next.contains(strings::TEAMS_STAGE_WINDOW_TITLE.get()),
             "{next}"
         );
         assert!(!next.contains("{window}"), "{next}");
-
+        // Pointer (or keyboard focus) on a toggle explains that toggle, even with Meet on.
+        m.hover = Some(Target::SwitcherHdmi);
+        assert_eq!(hint(&m).0, strings::SWITCHER_HINT_HDMI.get());
+        m.hover = None;
+        m.keyboard_focus = Some(Target::SwitcherTeams);
+        assert_eq!(hint(&m).0, strings::SWITCHER_HINT_MEET.get());
+        m.keyboard_focus = None;
+        // A one-off notice wins over everything, in the primary text color.
+        m.hover = Some(Target::SwitcherHdmi);
         m.output_notice = Some("no second display".into());
-        let cx = PaintCtx::new(&theme, &m, 1.0);
-        let (notice, color) = switcher_header_hint(&m, &cx);
-        assert_eq!(notice, "no second display");
-        assert_eq!(color, theme.palette.text);
+        assert_eq!(
+            hint(&m),
+            ("no second display".to_string(), theme.palette.text)
+        );
     }
 
     #[test]
@@ -3831,20 +3858,24 @@ mod tests {
         let theme = Theme::dark(DARK_ACCENT);
         for lang in [Lang::Vi, Lang::En, Lang::Zh, Lang::Ja, Lang::Ko] {
             set_language(lang);
-            let mut m = UiModel::new_for_test();
-            m.teams_enabled = true;
+            let m = UiModel::new_for_test();
             for scale in [1.0f32, 1.5, 2.0] {
-                let (_, _, rects) = compute_switcher_layout(&m, scale);
-                let hdmi = rects
-                    .iter()
-                    .find(|r| r.target == Target::SwitcherHdmi)
-                    .unwrap();
-                let avail = hdmi.rect.x - 12.0 * scale - 16.0 * scale;
+                let avail = (760.0 - 32.0) * scale;
                 let cx = PaintCtx::new(&theme, &m, scale);
-                let mut models = vec![m.clone()];
-                let mut idle = m.clone();
-                idle.teams_enabled = false;
-                models.push(idle);
+                let mut models = Vec::new();
+                models.push(m.clone()); // idle
+                let mut hdmi_on = m.clone();
+                hdmi_on.hdmi_enabled = true;
+                models.push(hdmi_on);
+                let mut meet = m.clone();
+                meet.teams_enabled = true;
+                models.push(meet);
+                let mut hdmi_hover = m.clone();
+                hdmi_hover.hover = Some(Target::SwitcherHdmi);
+                models.push(hdmi_hover);
+                let mut meet_hover = m.clone();
+                meet_hover.hover = Some(Target::SwitcherTeams);
+                models.push(meet_hover);
                 for mm in &models {
                     let (hint, _) = switcher_header_hint(mm, &cx);
                     let tw = text_width(FontFace::Regular, cx.fs(11.5), &hint);

@@ -1087,6 +1087,8 @@ impl UiModel {
                             ActiveInput::SwitcherSearch => {
                                 if shift && self.switcher_mode == SwitcherMode::Present {
                                     self.activate_target(Target::SwitcherSplitSafe(0))
+                                } else if self.switcher_mode == SwitcherMode::Record {
+                                    self.activate_target(Target::SwitcherRecordSafe(0))
                                 } else {
                                     self.activate_target(Target::SwitcherSelectSafe(0))
                                 }
@@ -1119,6 +1121,8 @@ impl UiModel {
                 let idx = (vk - 0x31) as usize;
                 return if shift && self.switcher_mode == SwitcherMode::Present {
                     self.activate_target(Target::SwitcherSplitSafe(idx))
+                } else if self.switcher_mode == SwitcherMode::Record {
+                    self.activate_target(Target::SwitcherRecordSafe(idx))
                 } else {
                     self.activate_target(Target::SwitcherSelectSafe(idx))
                 };
@@ -1636,8 +1640,9 @@ impl UiModel {
                 Vec::new()
             }
             Target::SwitcherSelectSafe(idx) => {
+                // Record tab: the row is not a button; only SwitcherRecordSafe records or stops.
                 if self.switcher_mode == SwitcherMode::Record {
-                    return self.activate_record_safe(idx);
+                    return Vec::new();
                 }
                 let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
                     return Vec::new();
@@ -3222,12 +3227,10 @@ mod tests {
         assert!(m.activate_target(Target::SwitcherToggleMic).is_empty());
         assert!(m.config.recording.capture_mic);
 
-        // Clicking the already-recording row (via SwitcherSelectSafe or SwitcherRecordSafe) or
-        // header Stop stops recording and closes the switcher without touching Stage.
-        assert_eq!(
-            m.activate_target(Target::SwitcherSelectSafe(0)),
-            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
-        );
+        // A click on the row itself does nothing in the Record tab, even on the row being recorded.
+        assert!(m.activate_target(Target::SwitcherSelectSafe(0)).is_empty());
+        assert!(m.activate_target(Target::SwitcherSelectSafe(1)).is_empty());
+        // Only the row's button or the header Stop stops recording and closes the switcher.
         assert_eq!(
             m.activate_target(Target::SwitcherRecordSafe(0)),
             vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
@@ -3252,7 +3255,7 @@ mod tests {
         );
 
         m.record_status = RecordUiStatus::Idle;
-        let cmds_a = m.activate_target(Target::SwitcherSelectSafe(0));
+        let cmds_a = m.activate_target(Target::SwitcherRecordSafe(0));
         assert_eq!(
             cmds_a,
             vec![
@@ -3296,6 +3299,61 @@ mod tests {
     }
 
     #[test]
+    fn record_tab_keys_press_the_record_button() {
+        let mut m = UiModel::new_for_test();
+        m.busy_keys.clear();
+        m.switcher_mode = SwitcherMode::Record;
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        let key = |vk| UiEvent::KeyDown {
+            vk,
+            shift: false,
+            ctrl: false,
+            is_repeat: false,
+        };
+        m.switcher_search.focused = true;
+        let enter = m.handle(key(VK_RETURN), &rects);
+        assert!(matches!(
+            enter.as_slice(),
+            [
+                UiCommand::StartRecording {
+                    hwnd: WindowId(101),
+                    ..
+                },
+                UiCommand::CloseSwitcher
+            ]
+        ));
+        m.busy_keys.clear();
+        m.switcher_search.focused = false;
+        let digit = m.handle(key(0x32), &rects);
+        assert!(matches!(
+            digit.as_slice(),
+            [
+                UiCommand::StartRecording {
+                    hwnd: WindowId(102),
+                    ..
+                },
+                UiCommand::CloseSwitcher
+            ]
+        ));
+
+        let mut p = UiModel::new_for_test();
+        p.busy_keys.clear();
+        p.switcher_mode = SwitcherMode::Present;
+        let (_, _, rects) = compute_switcher_layout(&p, 1.0);
+        p.switcher_search.focused = true;
+        let enter = p.handle(key(VK_RETURN), &rects);
+        assert!(enter
+            .iter()
+            .any(|c| matches!(c, UiCommand::Stage(StageEvent::SelectPrimary { .. }))));
+        p.busy_keys.clear();
+        p.switcher_search.focused = false;
+        let digit = p.handle(key(0x32), &rects);
+        assert!(digit
+            .iter()
+            .any(|c| matches!(c, UiCommand::Stage(StageEvent::SelectPrimary { .. }))));
+    }
+
+    #[test]
     fn record_mode_unlocked_blocked_app_emits_grant_record_unlock_before_start() {
         // 1. Unlocked app in the safe list emits GrantRecordUnlock before StartRecording.
         let mut m = UiModel::new_for_test();
@@ -3303,7 +3361,7 @@ mod tests {
         m.busy_keys.clear();
         m.switcher_mode = SwitcherMode::Record;
         let row = zalo_row(&m);
-        let cmds = m.activate_target(Target::SwitcherSelectSafe(row));
+        let cmds = m.activate_target(Target::SwitcherRecordSafe(row));
         assert_eq!(
             cmds,
             vec![

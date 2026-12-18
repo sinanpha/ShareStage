@@ -1035,7 +1035,8 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             rects.push(LayoutRect {
                 target: Target::SwitcherSelectSafe(i),
                 rect: snap_rect(pad, y, row_w, 40.0, scale),
-                focusable: true,
+                // In the Record tab the row is not a button: the row's own Record/Stop button is.
+                focusable: model.switcher_mode != SwitcherMode::Record,
             });
             rects.push(LayoutRect {
                 target: Target::SwitcherQuickHide(i),

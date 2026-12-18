@@ -3401,10 +3401,13 @@ fn paint_quick_switcher_inner(
                 && model.record_status.active_hwnd() == Some(entry.info.id);
             if let Some(row_r) = find_rect(rects, target) {
                 fill_rounded_rect(pm, row_r, rad, cx.pal.card);
-                if cx.is_pressed(target) {
-                    fill_rounded_rect(pm, row_r, rad, cx.pal.pressed);
-                } else if cx.is_hovered(target) {
-                    fill_rounded_rect(pm, row_r, rad, cx.pal.hover);
+                // The Record tab's row is not clickable, so it gets no hover/pressed feedback.
+                if model.switcher_mode != SwitcherMode::Record {
+                    if cx.is_pressed(target) {
+                        fill_rounded_rect(pm, row_r, rad, cx.pal.pressed);
+                    } else if cx.is_hovered(target) {
+                        fill_rounded_rect(pm, row_r, rad, cx.pal.hover);
+                    }
                 }
                 stroke_rounded_rect_inset(pm, row_r, rad, cx.pal.card_stroke);
 

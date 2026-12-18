@@ -136,10 +136,7 @@ mod tests {
 
         gate.begin_clock(6 * SEC_100NS);
         assert_eq!(gate.map_timestamp_100ns(6 * SEC_100NS), Some(0));
-        assert_eq!(
-            gate.map_timestamp_100ns(7 * SEC_100NS),
-            Some(SEC_100NS)
-        );
+        assert_eq!(gate.map_timestamp_100ns(7 * SEC_100NS), Some(SEC_100NS));
         assert_eq!(gate.active_elapsed_ms(7 * SEC_100NS), 1_000);
     }
 
@@ -217,7 +214,10 @@ mod tests {
         gate.set_accepting(true, pause_end);
         // Jitter slightly earlier than pause_end
         emitted.push(gate.map_timestamp_100ns(pause_end - 50 * MS_100NS).unwrap());
-        emitted.push(gate.map_timestamp_100ns(pause_end + 100 * MS_100NS).unwrap());
+        emitted.push(
+            gate.map_timestamp_100ns(pause_end + 100 * MS_100NS)
+                .unwrap(),
+        );
 
         for pair in emitted.windows(2) {
             assert!(

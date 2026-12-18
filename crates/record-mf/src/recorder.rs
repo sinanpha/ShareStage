@@ -1153,14 +1153,14 @@ mod tests {
             None
         ));
         // If audio is silent/stalled (< 1920 samples) and lag reaches 60 ms, zero-fill catch-up fires.
-        assert!(should_emit_audio_chunk(0, AUDIO_CATCHUP_LAG_100NS, Some(0), None));
-        // Dual active streams wait until both rings have >= 1920 samples unless lag >= 60 ms.
-        assert!(!should_emit_audio_chunk(
+        assert!(should_emit_audio_chunk(
             0,
-            333_333,
-            Some(1_920),
-            Some(960)
+            AUDIO_CATCHUP_LAG_100NS,
+            Some(0),
+            None
         ));
+        // Dual active streams wait until both rings have >= 1920 samples unless lag >= 60 ms.
+        assert!(!should_emit_audio_chunk(0, 333_333, Some(1_920), Some(960)));
         assert!(should_emit_audio_chunk(
             0,
             333_333,

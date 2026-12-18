@@ -103,8 +103,9 @@ impl<'a> TextureMapGuard<'a> {
     ) -> Result<(Self, D3D11_MAPPED_SUBRESOURCE), RecordError> {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: `tex` is a `D3D11_USAGE_STAGING` CPU-readable texture on `ctx`'s device.
-        unsafe { ctx.Map(tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
-            .map_err(|e| RecordError::EncodeFailed(format!("ID3D11DeviceContext::Map failed: {e}")))?;
+        unsafe { ctx.Map(tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.map_err(|e| {
+            RecordError::EncodeFailed(format!("ID3D11DeviceContext::Map failed: {e}"))
+        })?;
         Ok((Self { ctx, tex }, mapped))
     }
 }
@@ -239,9 +240,9 @@ impl MfEncoder {
                     self.video_frame_count += 1;
                     return Ok(());
                 }
-                Err(GpuWriteFailure::PreSubmit(gpu_err) | GpuWriteFailure::WriteSample(gpu_err))
-                    if self.video_frame_count == 0 && !self.audio_written =>
-                {
+                Err(
+                    GpuWriteFailure::PreSubmit(gpu_err) | GpuWriteFailure::WriteSample(gpu_err),
+                ) if self.video_frame_count == 0 && !self.audio_written => {
                     tracing::warn!(
                         error = %gpu_err,
                         "first-frame GPU video write failed; switching to CPU sink writer fallback"
@@ -380,8 +381,9 @@ impl MfEncoder {
             .take()
             .ok_or_else(|| RecordError::FinalizeFailed("sink writer is closed".into()))?;
         // SAFETY: `writer` is active and has at least one video sample written.
-        unsafe { writer.Finalize() }
-            .map_err(|e| RecordError::FinalizeFailed(format!("IMFSinkWriter::Finalize failed: {e}")))?;
+        unsafe { writer.Finalize() }.map_err(|e| {
+            RecordError::FinalizeFailed(format!("IMFSinkWriter::Finalize failed: {e}"))
+        })?;
         Ok(self.video_frame_count)
     }
 
@@ -400,9 +402,9 @@ impl MfEncoder {
         let mut reset_token = 0u32;
         let mut dxgi_manager: Option<IMFDXGIDeviceManager> = None;
         // SAFETY: `reset_token` and `dxgi_manager` are stack out-pointers.
-        unsafe { MFCreateDXGIDeviceManager(&mut reset_token, &mut dxgi_manager) }.map_err(
-            |e| RecordError::EncoderInit(format!("MFCreateDXGIDeviceManager failed: {e}")),
-        )?;
+        unsafe { MFCreateDXGIDeviceManager(&mut reset_token, &mut dxgi_manager) }.map_err(|e| {
+            RecordError::EncoderInit(format!("MFCreateDXGIDeviceManager failed: {e}"))
+        })?;
         let dxgi_manager = dxgi_manager.ok_or_else(|| {
             RecordError::EncoderInit("MFCreateDXGIDeviceManager returned None".into())
         })?;
@@ -415,8 +417,8 @@ impl MfEncoder {
         // SAFETY: `attrs` is a stack out-pointer.
         unsafe { MFCreateAttributes(&mut attrs, 4) }
             .map_err(|e| RecordError::EncoderInit(format!("MFCreateAttributes failed: {e}")))?;
-        let attrs =
-            attrs.ok_or_else(|| RecordError::EncoderInit("MFCreateAttributes returned None".into()))?;
+        let attrs = attrs
+            .ok_or_else(|| RecordError::EncoderInit("MFCreateAttributes returned None".into()))?;
         // SAFETY: `attrs` is initialized and GUID/object values remain live for each call.
         unsafe {
             attrs
@@ -429,9 +431,9 @@ impl MfEncoder {
                 .map_err(|e| {
                     RecordError::EncoderInit(format!("SetUINT32 HARDWARE_TRANSFORMS failed: {e}"))
                 })?;
-            attrs
-                .SetUINT32(&MF_LOW_LATENCY, 0)
-                .map_err(|e| RecordError::EncoderInit(format!("SetUINT32 LOW_LATENCY failed: {e}")))?;
+            attrs.SetUINT32(&MF_LOW_LATENCY, 0).map_err(|e| {
+                RecordError::EncoderInit(format!("SetUINT32 LOW_LATENCY failed: {e}"))
+            })?;
             attrs
                 .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)
                 .map_err(|e| {
@@ -453,8 +455,8 @@ impl MfEncoder {
         // SAFETY: `attrs` is a stack out-pointer.
         unsafe { MFCreateAttributes(&mut attrs, 3) }
             .map_err(|e| RecordError::EncoderInit(format!("MFCreateAttributes failed: {e}")))?;
-        let attrs =
-            attrs.ok_or_else(|| RecordError::EncoderInit("MFCreateAttributes returned None".into()))?;
+        let attrs = attrs
+            .ok_or_else(|| RecordError::EncoderInit("MFCreateAttributes returned None".into()))?;
         // SAFETY: `attrs` is initialized and GUID values remain live for each call.
         unsafe {
             attrs
@@ -462,9 +464,9 @@ impl MfEncoder {
                 .map_err(|e| {
                     RecordError::EncoderInit(format!("SetUINT32 HARDWARE_TRANSFORMS failed: {e}"))
                 })?;
-            attrs
-                .SetUINT32(&MF_LOW_LATENCY, 0)
-                .map_err(|e| RecordError::EncoderInit(format!("SetUINT32 LOW_LATENCY failed: {e}")))?;
+            attrs.SetUINT32(&MF_LOW_LATENCY, 0).map_err(|e| {
+                RecordError::EncoderInit(format!("SetUINT32 LOW_LATENCY failed: {e}"))
+            })?;
             attrs
                 .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)
                 .map_err(|e| {
@@ -533,13 +535,12 @@ impl MfEncoder {
             .map_err(GpuWriteFailure::PreSubmit)?;
 
         // SAFETY: `nv12_tex` is a valid single-subresource DXGI texture on `d3d_device`.
-        let buf =
-            unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &nv12_tex, 0, false) }
-                .map_err(|e| {
-                    GpuWriteFailure::PreSubmit(RecordError::EncodeFailed(format!(
-                        "MFCreateDXGISurfaceBuffer failed: {e}"
-                    )))
-                })?;
+        let buf = unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &nv12_tex, 0, false) }
+            .map_err(|e| {
+                GpuWriteFailure::PreSubmit(RecordError::EncodeFailed(format!(
+                    "MFCreateDXGISurfaceBuffer failed: {e}"
+                )))
+            })?;
 
         if let Ok(buf_2d) = buf.cast::<IMF2DBuffer>() {
             // SAFETY: `buf_2d` wraps the newly created NV12 DXGI surface buffer.
@@ -595,9 +596,8 @@ impl MfEncoder {
         let nv12_len = y_len
             .checked_add(uv_len)
             .ok_or_else(|| RecordError::EncodeFailed("NV12 total size overflow".into()))?;
-        let nv12_len_u32 = u32::try_from(nv12_len).map_err(|_| {
-            RecordError::EncodeFailed("NV12 frame byte length exceeds u32".into())
-        })?;
+        let nv12_len_u32 = u32::try_from(nv12_len)
+            .map_err(|_| RecordError::EncodeFailed("NV12 frame byte length exceeds u32".into()))?;
 
         // SAFETY: `MFCreateMemoryBuffer` allocates a CPU-accessible MF buffer of `nv12_len_u32`.
         let buf = unsafe { MFCreateMemoryBuffer(nv12_len_u32) }.map_err(|e| {
@@ -617,7 +617,8 @@ impl MfEncoder {
             if clamped_w == 0 || clamped_h == 0 {
                 bgra_to_nv12_bt709_cpu(&[], 0, 0, 0, self.cfg.width, self.cfg.height, dst_nv12);
             } else {
-                let staging = self.ensure_cpu_staging(src_desc.Width, src_desc.Height, src_desc.Format)?;
+                let staging =
+                    self.ensure_cpu_staging(src_desc.Width, src_desc.Height, src_desc.Format)?;
                 let src_box = D3D11_BOX {
                     left: 0,
                     top: 0,
@@ -653,7 +654,8 @@ impl MfEncoder {
                         RecordError::EncodeFailed("mapped BGRA slice size overflow".into())
                     })?;
                 // SAFETY: `mapped.pData` is non-null and valid for `required` bytes until `_map_guard` drops.
-                let bgra = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), required) };
+                let bgra =
+                    unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), required) };
                 bgra_to_nv12_bt709_cpu(
                     bgra,
                     clamped_w,
@@ -755,12 +757,12 @@ fn prepare_sample(
     let sample = unsafe { MFCreateSample() }
         .map_err(|e| RecordError::EncodeFailed(format!("MFCreateSample {label} failed: {e}")))?;
     unsafe {
-        sample.AddBuffer(buf).map_err(|e| {
-            RecordError::EncodeFailed(format!("{label} AddBuffer failed: {e}"))
-        })?;
-        sample.SetSampleTime(timestamp_100ns).map_err(|e| {
-            RecordError::EncodeFailed(format!("{label} SetSampleTime failed: {e}"))
-        })?;
+        sample
+            .AddBuffer(buf)
+            .map_err(|e| RecordError::EncodeFailed(format!("{label} AddBuffer failed: {e}")))?;
+        sample
+            .SetSampleTime(timestamp_100ns)
+            .map_err(|e| RecordError::EncodeFailed(format!("{label} SetSampleTime failed: {e}")))?;
         sample.SetSampleDuration(duration_100ns).map_err(|e| {
             RecordError::EncodeFailed(format!("{label} SetSampleDuration failed: {e}"))
         })?;
@@ -778,9 +780,8 @@ fn submit_sample(
 ) -> Result<(), RecordError> {
     let sample = prepare_sample(buf, timestamp_100ns, duration_100ns, label)?;
     // SAFETY: `writer` is open for writing and `sample` is prepared.
-    unsafe { writer.WriteSample(stream_index, &sample) }.map_err(|e| {
-        RecordError::EncodeFailed(format!("{label} WriteSample failed: {e}"))
-    })
+    unsafe { writer.WriteSample(stream_index, &sample) }
+        .map_err(|e| RecordError::EncodeFailed(format!("{label} WriteSample failed: {e}")))
 }
 
 #[inline]
@@ -794,18 +795,15 @@ fn build_base_video_type(
     label: &str,
 ) -> Result<IMFMediaType, RecordError> {
     // SAFETY: `MFCreateMediaType` is safe after `MFStartup`, and GUIDs are valid static refs.
-    let mt = unsafe { MFCreateMediaType() }.map_err(|e| {
-        RecordError::EncoderInit(format!("MFCreateMediaType {label} failed: {e}"))
-    })?;
+    let mt = unsafe { MFCreateMediaType() }
+        .map_err(|e| RecordError::EncoderInit(format!("MFCreateMediaType {label} failed: {e}")))?;
     unsafe {
         mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
             .map_err(|e| RecordError::EncoderInit(format!("{label} MAJOR_TYPE failed: {e}")))?;
         mt.SetGUID(&MF_MT_SUBTYPE, subtype)
             .map_err(|e| RecordError::EncoderInit(format!("{label} SUBTYPE failed: {e}")))?;
         mt.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
-            .map_err(|e| {
-                RecordError::EncoderInit(format!("{label} INTERLACE_MODE failed: {e}"))
-            })?;
+            .map_err(|e| RecordError::EncoderInit(format!("{label} INTERLACE_MODE failed: {e}")))?;
         mt.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32_pair(cfg.width, cfg.height))
             .map_err(|e| RecordError::EncoderInit(format!("{label} FRAME_SIZE failed: {e}")))?;
         mt.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(cfg.fps, 1))
@@ -819,9 +817,7 @@ fn build_base_video_type(
         mt.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)
             .map_err(|e| RecordError::EncoderInit(format!("{label} YUV_MATRIX failed: {e}")))?;
         mt.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)
-            .map_err(|e| {
-                RecordError::EncoderInit(format!("{label} NOMINAL_RANGE failed: {e}"))
-            })?;
+            .map_err(|e| RecordError::EncoderInit(format!("{label} NOMINAL_RANGE failed: {e}")))?;
     }
     Ok(mt)
 }
@@ -854,9 +850,8 @@ fn build_base_audio_type(
     label: &str,
 ) -> Result<IMFMediaType, RecordError> {
     // SAFETY: `MFCreateMediaType` is safe after `MFStartup`, and `subtype` is a static GUID.
-    let mt = unsafe { MFCreateMediaType() }.map_err(|e| {
-        RecordError::EncoderInit(format!("MFCreateMediaType {label} failed: {e}"))
-    })?;
+    let mt = unsafe { MFCreateMediaType() }
+        .map_err(|e| RecordError::EncoderInit(format!("MFCreateMediaType {label} failed: {e}")))?;
     unsafe {
         mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
             .map_err(|e| RecordError::EncoderInit(format!("{label} MAJOR_TYPE failed: {e}")))?;
@@ -909,8 +904,8 @@ mod tests {
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Media::MediaFoundation::{
-        MFCreateSourceReaderFromURL, MFShutdown, MFStartup, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-        MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION, MFSTARTUP_NOSOCKET,
+        MFCreateSourceReaderFromURL, MFShutdown, MFStartup, MFSTARTUP_NOSOCKET,
+        MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
@@ -1110,10 +1105,9 @@ mod tests {
         let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
             .expect("MFCreateSourceReaderFromURL should open output mp4");
 
-        let video_type = unsafe {
-            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
-        }
-        .expect("video stream native media type");
+        let video_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) }
+                .expect("video stream native media type");
         let video_subtype =
             unsafe { video_type.GetGUID(&MF_MT_SUBTYPE) }.expect("video MF_MT_SUBTYPE");
         assert_eq!(video_subtype, MFVideoFormat_H264);
@@ -1123,10 +1117,9 @@ mod tests {
         let out_h = (packed_size & 0xFFFF_FFFF) as u32;
         assert_eq!((out_w, out_h), (320, 180));
 
-        let audio_type = unsafe {
-            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0)
-        }
-        .expect("audio stream native media type");
+        let audio_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0) }
+                .expect("audio stream native media type");
         let audio_subtype =
             unsafe { audio_type.GetGUID(&MF_MT_SUBTYPE) }.expect("audio MF_MT_SUBTYPE");
         assert_eq!(audio_subtype, MFAudioFormat_AAC);
@@ -1239,10 +1232,9 @@ mod tests {
         let url = HSTRING::from(path.as_os_str());
         let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
             .expect("SourceReader should open CPU fallback MP4");
-        let video_type = unsafe {
-            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
-        }
-        .expect("CPU video native type");
+        let video_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) }
+                .expect("CPU video native type");
         assert_eq!(
             unsafe { video_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
             MFVideoFormat_H264
@@ -1302,18 +1294,16 @@ mod tests {
         let url = HSTRING::from(path.as_os_str());
         let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
             .expect("SourceReader should open first-frame fallback MP4");
-        let video_type = unsafe {
-            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
-        }
-        .expect("video native type");
+        let video_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) }
+                .expect("video native type");
         assert_eq!(
             unsafe { video_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
             MFVideoFormat_H264
         );
-        let audio_type = unsafe {
-            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0)
-        }
-        .expect("audio native type");
+        let audio_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0) }
+                .expect("audio native type");
         assert_eq!(
             unsafe { audio_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
             MFAudioFormat_AAC
@@ -1374,18 +1364,16 @@ mod tests {
         let url = HSTRING::from(path.as_os_str());
         let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
             .expect("SourceReader should open mid-stream fallback MP4");
-        let video_type = unsafe {
-            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
-        }
-        .expect("video native type");
+        let video_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) }
+                .expect("video native type");
         assert_eq!(
             unsafe { video_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
             MFVideoFormat_H264
         );
-        let audio_type = unsafe {
-            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0)
-        }
-        .expect("audio native type");
+        let audio_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0) }
+                .expect("audio native type");
         assert_eq!(
             unsafe { audio_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
             MFAudioFormat_AAC

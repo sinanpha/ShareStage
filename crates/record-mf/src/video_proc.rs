@@ -1,5 +1,6 @@
 use std::mem::ManuallyDrop;
 
+use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDevice,
@@ -18,7 +19,6 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
-use windows::core::Interface;
 
 use crate::geometry::fit_frame_in_canvas;
 use crate::RecordError;
@@ -202,12 +202,13 @@ impl GpuVideoProcessor {
         }
 
         let video_device: ID3D11VideoDevice = device.cast().map_err(|e| {
-            RecordError::EncoderInit(format!("ID3D11VideoDevice unavailable on D3D11 device: {e}"))
+            RecordError::EncoderInit(format!(
+                "ID3D11VideoDevice unavailable on D3D11 device: {e}"
+            ))
         })?;
         // SAFETY: `device` is a valid `ID3D11Device` interface pointer.
-        let context = unsafe { device.GetImmediateContext() }.map_err(|e| {
-            RecordError::EncoderInit(format!("GetImmediateContext failed: {e}"))
-        })?;
+        let context = unsafe { device.GetImmediateContext() }
+            .map_err(|e| RecordError::EncoderInit(format!("GetImmediateContext failed: {e}")))?;
         let video_context: ID3D11VideoContext = context.cast().map_err(|e| {
             RecordError::EncoderInit(format!(
                 "ID3D11VideoContext unavailable on D3D11 context: {e}"
@@ -237,9 +238,8 @@ impl GpuVideoProcessor {
                 RecordError::EncoderInit(format!("CreateVideoProcessorEnumerator failed: {e}"))
             })?;
         // SAFETY: `enumerator` was just created from `video_device`.
-        let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }.map_err(|e| {
-            RecordError::EncoderInit(format!("CreateVideoProcessor failed: {e}"))
-        })?;
+        let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }
+            .map_err(|e| RecordError::EncoderInit(format!("CreateVideoProcessor failed: {e}")))?;
 
         let nv12_bind_flags =
             probe_nv12_bind_flags(device, &video_device, &enumerator, dst_w, dst_h)?;
@@ -359,7 +359,8 @@ impl GpuVideoProcessor {
             let view = match create_input_view(&self.video_device, &self.enumerator, src_tex) {
                 Ok(v) => v,
                 Err(_) => {
-                    let copy_tex = self.copy_to_internal_bgra(src_tex, &src_desc, clamped_w, clamped_h)?;
+                    let copy_tex =
+                        self.copy_to_internal_bgra(src_tex, &src_desc, clamped_w, clamped_h)?;
                     create_input_view(&self.video_device, &self.enumerator, &copy_tex)?
                 }
             };
@@ -416,11 +417,14 @@ impl GpuVideoProcessor {
                 true,
                 Some(&dst_rect),
             );
-            self.video_context
-                .VideoProcessorSetOutputTargetRect(&self.processor, true, Some(&target_rect));
-            let res = self
-                .video_context
-                .VideoProcessorBlt(&self.processor, &output_view, 0, &streams);
+            self.video_context.VideoProcessorSetOutputTargetRect(
+                &self.processor,
+                true,
+                Some(&target_rect),
+            );
+            let res =
+                self.video_context
+                    .VideoProcessorBlt(&self.processor, &output_view, 0, &streams);
             ManuallyDrop::drop(&mut streams[0].pInputSurface);
             res
         };
@@ -438,7 +442,9 @@ impl GpuVideoProcessor {
         clamped_h: u32,
     ) -> Result<ID3D11Texture2D, RecordError> {
         let needs_recreate = match &self.copy_bgra_tex {
-            Some((w, h, fmt, _)) => *w != src_desc.Width || *h != src_desc.Height || *fmt != src_desc.Format,
+            Some((w, h, fmt, _)) => {
+                *w != src_desc.Width || *h != src_desc.Height || *fmt != src_desc.Format
+            }
             None => true,
         };
         if needs_recreate {
@@ -459,10 +465,7 @@ impl GpuVideoProcessor {
             };
             let mut tex = None;
             // SAFETY: `desc` is valid and `tex` is a stack out-pointer.
-            unsafe {
-                self.device.CreateTexture2D(&desc, None, Some(&mut tex))
-            }
-            .map_err(|e| {
+            unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(|e| {
                 RecordError::EncodeFailed(format!("CreateTexture2D BGRA copy fallback failed: {e}"))
             })?;
             let tex = tex.ok_or_else(|| {
@@ -524,7 +527,9 @@ impl GpuVideoProcessor {
             self.device
                 .CreateTexture2D(&desc, Some(&init), Some(&mut tex))
         }
-        .map_err(|e| RecordError::EncodeFailed(format!("CreateTexture2D black BGRA failed: {e}")))?;
+        .map_err(|e| {
+            RecordError::EncodeFailed(format!("CreateTexture2D black BGRA failed: {e}"))
+        })?;
         let tex = tex.ok_or_else(|| {
             RecordError::EncodeFailed("CreateTexture2D black BGRA returned None".into())
         })?;
@@ -581,12 +586,10 @@ fn create_nv12_target(
     };
     let mut tex = None;
     // SAFETY: `desc` is initialized and `tex` is a stack out-pointer.
-    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(|e| {
-        RecordError::EncoderInit(format!("CreateTexture2D NV12 failed: {e}"))
-    })?;
-    let tex = tex.ok_or_else(|| {
-        RecordError::EncoderInit("CreateTexture2D NV12 returned None".into())
-    })?;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }
+        .map_err(|e| RecordError::EncoderInit(format!("CreateTexture2D NV12 failed: {e}")))?;
+    let tex =
+        tex.ok_or_else(|| RecordError::EncoderInit("CreateTexture2D NV12 returned None".into()))?;
 
     let vpov_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
         ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
@@ -604,9 +607,7 @@ fn create_nv12_target(
             Some(&mut output_view),
         )
     }
-    .map_err(|e| {
-        RecordError::EncoderInit(format!("CreateVideoProcessorOutputView failed: {e}"))
-    })?;
+    .map_err(|e| RecordError::EncoderInit(format!("CreateVideoProcessorOutputView failed: {e}")))?;
     let output_view = output_view.ok_or_else(|| {
         RecordError::EncoderInit("CreateVideoProcessorOutputView returned None".into())
     })?;
@@ -639,9 +640,7 @@ fn create_input_view(
             Some(&mut input_view),
         )
     }
-    .map_err(|e| {
-        RecordError::EncodeFailed(format!("CreateVideoProcessorInputView failed: {e}"))
-    })?;
+    .map_err(|e| RecordError::EncodeFailed(format!("CreateVideoProcessorInputView failed: {e}")))?;
     input_view.ok_or_else(|| {
         RecordError::EncodeFailed("CreateVideoProcessorInputView returned None".into())
     })
@@ -715,8 +714,14 @@ mod tests {
 
         // Top and bottom black bars
         assert_eq!(nv12_pixel(&letterboxed, dst_w, dst_h, 0, 0), (16, 128, 128));
-        assert_eq!(nv12_pixel(&letterboxed, dst_w, dst_h, 64, 30), (16, 128, 128));
-        assert_eq!(nv12_pixel(&letterboxed, dst_w, dst_h, 64, 96), (16, 128, 128));
+        assert_eq!(
+            nv12_pixel(&letterboxed, dst_w, dst_h, 64, 30),
+            (16, 128, 128)
+        );
+        assert_eq!(
+            nv12_pixel(&letterboxed, dst_w, dst_h, 64, 96),
+            (16, 128, 128)
+        );
         assert_eq!(
             nv12_pixel(&letterboxed, dst_w, dst_h, 126, 126),
             (16, 128, 128)
@@ -846,9 +851,8 @@ mod win_tests {
 
         let pitch = mapped.RowPitch as usize;
         let total_rows = 180 + 90;
-        let slice = unsafe {
-            std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * total_rows)
-        };
+        let slice =
+            unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * total_rows) };
 
         let sample_nv12 = |x: usize, y: usize| -> (u8, u8, u8) {
             let y_val = slice[y * pitch + x];
@@ -873,11 +877,15 @@ mod win_tests {
         );
 
         assert!(
-            left_bar.0.abs_diff(16) <= 3 && left_bar.1.abs_diff(128) <= 3 && left_bar.2.abs_diff(128) <= 3,
+            left_bar.0.abs_diff(16) <= 3
+                && left_bar.1.abs_diff(128) <= 3
+                && left_bar.2.abs_diff(128) <= 3,
             "left pillarbox should be studio black (16, 128, 128), got {left_bar:?}"
         );
         assert!(
-            right_bar.0.abs_diff(16) <= 3 && right_bar.1.abs_diff(128) <= 3 && right_bar.2.abs_diff(128) <= 3,
+            right_bar.0.abs_diff(16) <= 3
+                && right_bar.1.abs_diff(128) <= 3
+                && right_bar.2.abs_diff(128) <= 3,
             "right pillarbox should be studio black (16, 128, 128), got {right_bar:?}"
         );
         assert!(

@@ -311,7 +311,12 @@ impl RecordMachine {
             return Vec::new();
         };
 
-        match engine.evaluate(&target.process_name, &target.title, &self.grants, target.hwnd) {
+        match engine.evaluate(
+            &target.process_name,
+            &target.title,
+            &self.grants,
+            target.hwnd,
+        ) {
             PrivacyDecision::Allowed => {
                 self.state = RecordState::Recording {
                     target,
@@ -863,7 +868,8 @@ mod tests {
         assert!(matches!(machine.state(), RecordState::Recording { .. }));
 
         // Start while Recording is ignored.
-        let eff_while_rec = machine.handle(safe_start_event(WindowId(61), "other.mp4"), &engine, true);
+        let eff_while_rec =
+            machine.handle(safe_start_event(WindowId(61), "other.mp4"), &engine, true);
         assert!(eff_while_rec.is_empty());
         assert_eq!(machine.active_hwnd(), Some(hwnd));
 

@@ -28,11 +28,7 @@ pub fn resolve_output_dir(configured: &str) -> PathBuf {
 }
 
 fn is_forbidden_filename_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
-        )
+    c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
 }
 
 fn is_dos_reserved_name(label: &str) -> bool {
@@ -76,7 +72,9 @@ fn truncate_and_trim_label(s: &str) -> String {
 pub fn sanitize_app_label(process_name: &str) -> String {
     let trimmed = process_name.trim();
     let without_exe = match trimmed.len().checked_sub(4) {
-        Some(idx) if trimmed.is_char_boundary(idx) && trimmed[idx..].eq_ignore_ascii_case(".exe") => {
+        Some(idx)
+            if trimmed.is_char_boundary(idx) && trimmed[idx..].eq_ignore_ascii_case(".exe") =>
+        {
             &trimmed[..idx]
         }
         _ => trimmed,
@@ -170,7 +168,10 @@ mod tests {
     fn sanitize_strips_exe_case_insensitively_and_preserves_unicode() {
         assert_eq!(sanitize_app_label("chrome.exe"), "chrome");
         assert_eq!(sanitize_app_label("Code.EXE"), "Code");
-        assert_eq!(sanitize_app_label("Trình duyệt Việt.exe"), "Trình duyệt Việt");
+        assert_eq!(
+            sanitize_app_label("Trình duyệt Việt.exe"),
+            "Trình duyệt Việt"
+        );
         assert_eq!(sanitize_app_label("日本語アプリ.ExE"), "日本語アプリ");
     }
 
@@ -225,7 +226,8 @@ mod tests {
 
     #[test]
     fn sanitize_caps_length_at_40_chars_on_utf8_boundaries() {
-        let long_viet = "Ứng dụng rất dài với nhiều ký tự tiếng Việt để kiểm tra giới hạn bốn mươi ký tự";
+        let long_viet =
+            "Ứng dụng rất dài với nhiều ký tự tiếng Việt để kiểm tra giới hạn bốn mươi ký tự";
         let sanitized = sanitize_app_label(long_viet);
         assert!(sanitized.chars().count() <= 40);
         assert!(!sanitized.ends_with(' '));
@@ -238,10 +240,7 @@ mod tests {
         let ts = (2026, 12, 18, 9, 5);
 
         let first = allocate_recording_paths(&guard.0, "Code.exe", ts);
-        assert_eq!(
-            first.final_path,
-            guard.0.join("2026-12-18 09-05 Code.mp4")
-        );
+        assert_eq!(first.final_path, guard.0.join("2026-12-18 09-05 Code.mp4"));
         assert_eq!(
             first.temp_path,
             guard.0.join("2026-12-18 09-05 Code.recording.mp4")

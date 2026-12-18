@@ -113,7 +113,10 @@ mod tests {
 
     #[test]
     fn fit_frame_in_canvas_handles_exact_letterbox_pillarbox_and_zero() {
-        assert_eq!(fit_frame_in_canvas(1920, 1080, 1920, 1080), (0, 0, 1920, 1080));
+        assert_eq!(
+            fit_frame_in_canvas(1920, 1080, 1920, 1080),
+            (0, 0, 1920, 1080)
+        );
         assert_eq!(fit_frame_in_canvas(0, 1080, 1920, 1080), (0, 0, 0, 0));
         assert_eq!(fit_frame_in_canvas(1920, 1080, 0, 1080), (0, 0, 0, 0));
 

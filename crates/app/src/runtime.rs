@@ -2299,6 +2299,9 @@ impl ShareStageRuntime {
                 self.config.stage.show_cursor_when_live,
                 self.config.stage.smart_cursor_privacy,
             );
+            if let Some(on) = mic_switch_for_update(&prev_cfg, &self.config) {
+                rec.set_mic_enabled(on);
+            }
         }
 
         if self.config.general.preferred_hdmi_device != prev_cfg.general.preferred_hdmi_device {
@@ -4149,6 +4152,11 @@ mod tray_retry_tests {
     }
 }
 
+/// The new mic state to push to a running recording, only when the setting actually changed.
+fn mic_switch_for_update(prev: &AppConfig, next: &AppConfig) -> Option<bool> {
+    (prev.recording.capture_mic != next.recording.capture_mic).then_some(next.recording.capture_mic)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4166,6 +4174,18 @@ mod tests {
                 .collect(),
             ..core_domain::PrivacyConfig::default()
         }
+    }
+
+    #[test]
+    fn mic_switch_is_forwarded_only_when_it_changes() {
+        let mut off = AppConfig::default();
+        off.recording.capture_mic = false;
+        let mut on = off.clone();
+        on.recording.capture_mic = true;
+        assert_eq!(mic_switch_for_update(&off, &off), None);
+        assert_eq!(mic_switch_for_update(&on, &on), None);
+        assert_eq!(mic_switch_for_update(&off, &on), Some(true));
+        assert_eq!(mic_switch_for_update(&on, &off), Some(false));
     }
 
     #[test]

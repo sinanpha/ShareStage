@@ -186,7 +186,9 @@ impl PostActions {
                 UiCommand::CloseWindow => self.close_control_center = true,
                 UiCommand::MinimizeWindow => self.minimize_control_center = true,
                 UiCommand::MaximizeOrRestore => self.toggle_maximize_cc = true,
-                UiCommand::OpenSwitcher => self.open_switcher = true,
+                UiCommand::OpenSwitcher | UiCommand::OpenRecordSwitcher => {
+                    self.open_switcher = true;
+                }
                 UiCommand::CloseSwitcher => self.close_switcher = true,
                 UiCommand::OpenControlCenter => self.open_control_center = true,
                 UiCommand::ToggleExpanded => self.toggle_expanded = true,
@@ -2801,6 +2803,17 @@ mod tests {
         assert_eq!(opacity_alpha(100), 255);
         assert_eq!(opacity_alpha(85), 216);
         assert_eq!(opacity_alpha(10), 76); // never fainter than 30 %
+    }
+
+    #[test]
+    fn post_actions_opens_switcher_for_present_and_record_commands() {
+        let mut post_present = PostActions::default();
+        post_present.apply_commands(&[UiCommand::OpenSwitcher]);
+        assert!(post_present.open_switcher);
+
+        let mut post_record = PostActions::default();
+        post_record.apply_commands(&[UiCommand::OpenRecordSwitcher]);
+        assert!(post_record.open_switcher);
     }
 
     #[cfg(feature = "win-integration")]

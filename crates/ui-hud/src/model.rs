@@ -1458,8 +1458,14 @@ impl UiModel {
             }
             Target::NavLanguage => vec![UiCommand::OpenChoiceMenu(target)],
 
-            Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
-            Target::PillRecordChip => vec![UiCommand::OpenRecordSwitcher],
+            Target::PillStatusDot | Target::PresentOpenSwitcher => {
+                self.switcher_mode = SwitcherMode::Present;
+                vec![UiCommand::OpenSwitcher]
+            }
+            Target::PillRecordChip => {
+                self.switcher_mode = SwitcherMode::Record;
+                vec![UiCommand::OpenRecordSwitcher]
+            }
             Target::PillRecordStop => vec![UiCommand::StopRecording],
             Target::PillRecordSavedOpen => vec![UiCommand::OpenSavedRecordingFolder],
             Target::PillSettings => vec![UiCommand::ToggleExpanded],
@@ -3374,15 +3380,35 @@ mod tests {
         let mut m = UiModel::new_for_test();
         assert!(!RecordUiStatus::Idle.is_active());
         assert_eq!(RecordUiStatus::Idle.active_hwnd(), None);
-        assert!(!RecordUiStatus::Saved {
-            path: PathBuf::from("demo.mp4")
-        }
-        .is_active());
+        assert_eq!(RecordUiStatus::Idle.elapsed_ms(), None);
+        let saved_status = RecordUiStatus::Saved {
+            path: PathBuf::from("demo.mp4"),
+        };
+        assert!(!saved_status.is_active());
+        assert_eq!(saved_status.active_hwnd(), None);
+        assert_eq!(saved_status.elapsed_ms(), None);
 
+        assert_eq!(m.switcher_mode, SwitcherMode::Present);
         assert_eq!(
             m.activate_target(Target::PillRecordChip),
             vec![UiCommand::OpenRecordSwitcher]
         );
+        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+        assert_eq!(
+            m.activate_target(Target::PillStatusDot),
+            vec![UiCommand::OpenSwitcher]
+        );
+        assert_eq!(m.switcher_mode, SwitcherMode::Present);
+        assert_eq!(
+            m.activate_target(Target::PillRecordChip),
+            vec![UiCommand::OpenRecordSwitcher]
+        );
+        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+        assert_eq!(
+            m.activate_target(Target::PresentOpenSwitcher),
+            vec![UiCommand::OpenSwitcher]
+        );
+        assert_eq!(m.switcher_mode, SwitcherMode::Present);
         assert_eq!(
             m.activate_target(Target::PillRecordStop),
             vec![UiCommand::StopRecording]
@@ -3407,6 +3433,7 @@ mod tests {
         };
         assert!(m.record_status.is_active());
         assert_eq!(m.record_status.active_hwnd(), Some(WindowId(101)));
+        assert_eq!(m.record_status.elapsed_ms(), Some(12_000));
         m.hover = Some(Target::PillRecordChip);
         let tip_rec = m.pill_tooltip().expect("recording chip tooltip");
         assert!(!tip_rec.is_empty() && !tip_rec.contains('!'));
@@ -3419,6 +3446,7 @@ mod tests {
         };
         assert!(m.record_status.is_active());
         assert_eq!(m.record_status.active_hwnd(), Some(WindowId(101)));
+        assert_eq!(m.record_status.elapsed_ms(), Some(12_000));
         let tip_paused = m.pill_tooltip().expect("paused chip tooltip");
         assert!(!tip_paused.is_empty() && !tip_paused.contains('!'));
         assert_ne!(tip_paused, tip_rec);
@@ -3426,6 +3454,7 @@ mod tests {
         m.record_status = RecordUiStatus::Finalizing;
         assert!(m.record_status.is_active());
         assert_eq!(m.record_status.active_hwnd(), None);
+        assert_eq!(m.record_status.elapsed_ms(), None);
         let tip_fin = m.pill_tooltip().expect("finalizing chip tooltip");
         assert!(!tip_fin.is_empty() && !tip_fin.contains('!'));
 

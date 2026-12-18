@@ -1,9 +1,12 @@
+mod audio;
 pub mod encoder;
 pub mod gate;
 pub mod geometry;
 pub mod mixer;
 pub mod naming;
+pub mod recorder;
 mod video_proc;
+mod wgc_source;
 
 pub use encoder::{MfEncoder, VideoEncoderConfig};
 pub use gate::RecordGate;
@@ -12,6 +15,7 @@ pub use mixer::{mix_stereo_i16, AudioRingBuffer};
 pub use naming::{
     allocate_recording_paths, resolve_output_dir, sanitize_app_label, RecordingPaths,
 };
+pub use recorder::{query_qpc_100ns, ActiveRecorder, RecorderEvent, RecorderOptions};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordError {

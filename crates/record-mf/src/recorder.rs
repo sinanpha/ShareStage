@@ -1,0 +1,1696 @@
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use core_domain::WindowId;
+use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
+use parking_lot::{Condvar, Mutex};
+use win_platform::{get_window_pid, is_window_alive, is_window_minimized, SmartCursorGuard};
+use windows::core::Interface;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use windows::Win32::Media::MediaFoundation::{
+    MFShutdown, MFStartup, MFSTARTUP_NOSOCKET, MF_VERSION,
+};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+use crate::audio::{drain_ring, AudioCaptureHandle, ComMtaGuard, AUDIO_SAMPLE_RATE};
+use crate::encoder::{MfEncoder, VideoEncoderConfig};
+use crate::gate::RecordGate;
+use crate::geometry::{compute_record_canvas, select_video_bitrate};
+use crate::mixer::{mix_stereo_i16, AudioRingBuffer};
+use crate::naming::RecordingPaths;
+use crate::wgc_source::{WgcFrame, WgcSource};
+use crate::RecordError;
+
+const AUDIO_RING_CAPACITY_SAMPLES: usize = (AUDIO_SAMPLE_RATE as usize) * 2;
+const AUDIO_CHUNK_SAMPLES: usize = 1920; // 20 ms * 48 kHz * 2 channels
+const AUDIO_CHUNK_DURATION_100NS: i64 = 200_000;
+const WORKER_TICK: Duration = Duration::from_millis(10);
+const MINIMIZE_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(250);
+const MINIMIZE_HEARTBEAT_DURATION_100NS: i64 = 2_500_000;
+
+static QPC_FREQ: OnceLock<i64> = OnceLock::new();
+
+#[derive(Debug, Clone)]
+pub struct RecorderOptions {
+    pub hwnd: WindowId,
+    pub target_pid: Option<u32>,
+    pub output_paths: RecordingPaths,
+    pub fps: u32,
+    pub capture_app_audio: bool,
+    pub capture_mic: bool,
+    pub show_cursor: bool,
+    pub smart_cursor_privacy: bool,
+    pub notify_hwnd: isize,
+    pub notify_msg: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecorderEvent {
+    Started,
+    AudioWarning(String),
+    Finished {
+        final_path: PathBuf,
+        duration_ms: u64,
+        frame_count: u64,
+    },
+    Failed(String),
+    TargetClosed,
+}
+
+/// Returns a monotonic 100 ns QPC timestamp suitable for `RecordGate` and MF sample times.
+pub fn query_qpc_100ns() -> i64 {
+    let freq = *QPC_FREQ.get_or_init(|| {
+        let mut f = 0i64;
+        // SAFETY: `f` is a valid stack out-pointer.
+        unsafe {
+            let _ = QueryPerformanceFrequency(&mut f);
+        }
+        f
+    });
+    if freq <= 0 {
+        return 0;
+    }
+    let mut counter = 0i64;
+    // SAFETY: `counter` is a valid stack out-pointer.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut counter);
+    }
+    ((counter as i128 * 10_000_000_i128) / (freq as i128)) as i64
+}
+
+/// Background recorder handle managing an independent WGC + WASAPI + MF recording session.
+pub struct ActiveRecorder {
+    gate: Arc<RecordGate>,
+    stop_flag: Arc<AtomicBool>,
+    show_cursor: Arc<AtomicBool>,
+    smart_cursor_privacy: Arc<AtomicBool>,
+    event_rx: Receiver<RecorderEvent>,
+    finished: Arc<(Mutex<bool>, Condvar)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for ActiveRecorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveRecorder")
+            .field("accepting", &self.gate.is_accepting())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ActiveRecorder {
+    /// Starts recording `opts.hwnd` on a dedicated `sharestage-recorder` worker thread.
+    pub fn start(opts: RecorderOptions, gate: Arc<RecordGate>) -> Result<Self, RecordError> {
+        if opts.hwnd.0 == 0 {
+            return Err(RecordError::CaptureInit(
+                "null window handle cannot be recorded".into(),
+            ));
+        }
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let show_cursor = Arc::new(AtomicBool::new(opts.show_cursor));
+        let smart_cursor_privacy = Arc::new(AtomicBool::new(opts.smart_cursor_privacy));
+        let finished = Arc::new((Mutex::new(false), Condvar::new()));
+        let (event_tx, event_rx) = unbounded();
+        let (startup_tx, startup_rx) = bounded::<Result<(), RecordError>>(1);
+
+        let worker_opts = opts;
+        let worker_gate = Arc::clone(&gate);
+        let worker_stop = Arc::clone(&stop_flag);
+        let worker_show_cursor = Arc::clone(&show_cursor);
+        let worker_smart_cursor = Arc::clone(&smart_cursor_privacy);
+        let worker_finished = Arc::clone(&finished);
+
+        let worker = thread::Builder::new()
+            .name("sharestage-recorder".to_string())
+            .spawn(move || {
+                recorder_worker_entry(
+                    worker_opts,
+                    worker_gate,
+                    worker_stop,
+                    worker_show_cursor,
+                    worker_smart_cursor,
+                    worker_finished,
+                    event_tx,
+                    startup_tx,
+                );
+            })
+            .map_err(|e| {
+                RecordError::CaptureInit(format!("failed to spawn recorder worker: {e}"))
+            })?;
+
+        match startup_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                gate,
+                stop_flag,
+                show_cursor,
+                smart_cursor_privacy,
+                event_rx,
+                finished,
+                worker: Some(worker),
+            }),
+            Ok(Err(err)) => {
+                let _ = worker.join();
+                Err(err)
+            }
+            Err(_) => {
+                let _ = worker.join();
+                Err(RecordError::CaptureInit(
+                    "recorder worker exited unexpectedly during startup".into(),
+                ))
+            }
+        }
+    }
+
+    /// Updates cursor visibility policy dynamically while recording.
+    pub fn update_cursor_policy(&self, show_cursor: bool, smart_cursor_privacy: bool) {
+        self.show_cursor.store(show_cursor, Ordering::Release);
+        self.smart_cursor_privacy
+            .store(smart_cursor_privacy, Ordering::Release);
+    }
+
+    /// Signals the recorder worker to stop and finalize asynchronously.
+    pub fn request_stop(&self) {
+        self.stop_flag.store(true, Ordering::Release);
+    }
+
+    /// Signals stop and waits up to `timeout` for the worker thread to finish.
+    pub fn stop_and_join(mut self, timeout: Duration) {
+        self.stop_flag.store(true, Ordering::Release);
+        let finished = Arc::clone(&self.finished);
+        let (lock, cvar) = &*finished;
+        let mut done = lock.lock();
+        let deadline = Instant::now() + timeout;
+        while !*done {
+            let now = Instant::now();
+            if now >= deadline || cvar.wait_for(&mut done, deadline - now).timed_out() {
+                break;
+            }
+        }
+        let is_done = *done;
+        drop(done);
+
+        if is_done {
+            if let Some(handle) = self.worker.take() {
+                let _ = handle.join();
+            }
+        } else {
+            tracing::warn!(
+                timeout_ms = timeout.as_millis() as u64,
+                "ActiveRecorder worker did not finish before stop_and_join timeout"
+            );
+        }
+    }
+
+    /// Drains the next pending [`RecorderEvent`], if any.
+    pub fn try_recv_event(&self) -> Option<RecorderEvent> {
+        self.event_rx.try_recv().ok()
+    }
+
+    /// Returns total active (non-paused) elapsed milliseconds recorded so far.
+    pub fn active_elapsed_ms(&self) -> u64 {
+        self.gate.active_elapsed_ms(query_qpc_100ns())
+    }
+}
+
+impl Drop for ActiveRecorder {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
+    }
+}
+
+struct MfStartupGuard;
+
+impl MfStartupGuard {
+    fn init() -> Result<Self, RecordError> {
+        // SAFETY: `MFStartup` initializes Media Foundation on this worker thread.
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }
+            .map_err(|e| RecordError::DeviceInit(format!("MFStartup failed: {e}")))?;
+        Ok(Self)
+    }
+}
+
+impl Drop for MfStartupGuard {
+    fn drop(&mut self) {
+        // SAFETY: Paired with a successful `MFStartup` call on the same thread.
+        unsafe {
+            let _ = MFShutdown();
+        }
+    }
+}
+
+struct FinishSignalGuard(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for FinishSignalGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut done = lock.lock();
+        *done = true;
+        cvar.notify_all();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recorder_worker_entry(
+    opts: RecorderOptions,
+    gate: Arc<RecordGate>,
+    stop_flag: Arc<AtomicBool>,
+    show_cursor: Arc<AtomicBool>,
+    smart_cursor_privacy: Arc<AtomicBool>,
+    finished: Arc<(Mutex<bool>, Condvar)>,
+    event_tx: Sender<RecorderEvent>,
+    startup_tx: Sender<Result<(), RecordError>>,
+) {
+    let _finish_guard = FinishSignalGuard(finished);
+
+    let _com = match ComMtaGuard::init() {
+        Ok(guard) => guard,
+        Err(msg) => {
+            let _ = startup_tx.send(Err(RecordError::DeviceInit(msg)));
+            return;
+        }
+    };
+    let _mf = match MfStartupGuard::init() {
+        Ok(guard) => guard,
+        Err(err) => {
+            let _ = startup_tx.send(Err(err));
+            return;
+        }
+    };
+
+    run_recorder_session(
+        opts,
+        gate,
+        stop_flag,
+        show_cursor,
+        smart_cursor_privacy,
+        event_tx,
+        startup_tx,
+    );
+}
+
+fn run_recorder_session(
+    opts: RecorderOptions,
+    gate: Arc<RecordGate>,
+    stop_flag: Arc<AtomicBool>,
+    show_cursor: Arc<AtomicBool>,
+    smart_cursor_privacy: Arc<AtomicBool>,
+    event_tx: Sender<RecorderEvent>,
+    startup_tx: Sender<Result<(), RecordError>>,
+) {
+    let (d3d_device, d3d_ctx) = match create_recorder_d3d11_device() {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = startup_tx.send(Err(err));
+            return;
+        }
+    };
+
+    let mut cursor_guard = SmartCursorGuard::new();
+    let mut prev_cursor_policy = (
+        show_cursor.load(Ordering::Acquire),
+        smart_cursor_privacy.load(Ordering::Acquire),
+    );
+    let initial_cursor = cursor_guard
+        .force_evaluate(
+            Instant::now(),
+            prev_cursor_policy.0,
+            prev_cursor_policy.1,
+            &[opts.hwnd],
+        )
+        .unwrap_or(prev_cursor_policy.0);
+
+    let mut wgc = match WgcSource::start(&d3d_device, opts.hwnd, initial_cursor, Arc::clone(&gate))
+    {
+        Ok(src) => src,
+        Err(err) => {
+            let _ = startup_tx.send(Err(err));
+            return;
+        }
+    };
+
+    if startup_tx.send(Ok(())).is_err() {
+        wgc.shutdown();
+        return;
+    }
+    emit_event(
+        &event_tx,
+        opts.notify_hwnd,
+        opts.notify_msg,
+        RecorderEvent::Started,
+    );
+
+    let Some(first_frame) = wait_for_first_frame(
+        &opts,
+        &gate,
+        &stop_flag,
+        &show_cursor,
+        &smart_cursor_privacy,
+        &mut cursor_guard,
+        &mut prev_cursor_policy,
+        &mut wgc,
+        &event_tx,
+    ) else {
+        return;
+    };
+
+    if let Err(err) = ensure_output_parent_dir(&opts.output_paths.temp_path) {
+        wgc.shutdown();
+        emit_event(
+            &event_tx,
+            opts.notify_hwnd,
+            opts.notify_msg,
+            RecorderEvent::Failed(err),
+        );
+        return;
+    }
+
+    let effective_fps = opts.fps.clamp(15, 60);
+    let (canvas_w, canvas_h) =
+        compute_record_canvas(first_frame.content_size.0, first_frame.content_size.1);
+    let bitrate = select_video_bitrate(canvas_w, canvas_h);
+
+    let app_ring = Arc::new(AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES));
+    let mic_ring = Arc::new(AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES));
+    let audio_stop = Arc::new(AtomicBool::new(false));
+    let (mut app_audio, mut mic_audio) =
+        start_requested_audio(&opts, &gate, &audio_stop, &app_ring, &mic_ring, &event_tx);
+
+    let has_audio = app_audio.is_some() || mic_audio.is_some();
+    let mut encoder = match MfEncoder::create(
+        &opts.output_paths.temp_path,
+        &d3d_device,
+        VideoEncoderConfig {
+            width: canvas_w,
+            height: canvas_h,
+            fps: effective_fps,
+            bitrate,
+            has_audio,
+        },
+    ) {
+        Ok(enc) => enc,
+        Err(err) => {
+            wgc.shutdown();
+            stop_audio_threads(&audio_stop, &mut app_audio, &mut mic_audio);
+            cleanup_temp_file(&opts.output_paths.temp_path);
+            emit_event(
+                &event_tx,
+                opts.notify_hwnd,
+                opts.notify_msg,
+                RecorderEvent::Failed(err.to_string()),
+            );
+            return;
+        }
+    };
+
+    let mut state = RecordingLoopState::new(
+        &d3d_device,
+        &d3d_ctx,
+        &gate,
+        &mut encoder,
+        first_frame,
+        10_000_000_i64 / (effective_fps as i64),
+        &app_ring,
+        &mic_ring,
+    );
+
+    if state.encode_error.is_none() {
+        pump_recording_loop(
+            &opts,
+            &gate,
+            &stop_flag,
+            &show_cursor,
+            &smart_cursor_privacy,
+            &mut cursor_guard,
+            &mut prev_cursor_policy,
+            &wgc,
+            &d3d_device,
+            &d3d_ctx,
+            &mut encoder,
+            &app_ring,
+            &mic_ring,
+            app_audio.is_some(),
+            mic_audio.is_some(),
+            &event_tx,
+            &mut state,
+        );
+    }
+
+    wgc.shutdown();
+    stop_audio_threads(&audio_stop, &mut app_audio, &mut mic_audio);
+    finalize_recording(&opts, &gate, encoder, state.encode_error, &event_tx);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wait_for_first_frame(
+    opts: &RecorderOptions,
+    gate: &RecordGate,
+    stop_flag: &AtomicBool,
+    show_cursor: &AtomicBool,
+    smart_cursor_privacy: &AtomicBool,
+    cursor_guard: &mut SmartCursorGuard,
+    prev_cursor_policy: &mut (bool, bool),
+    wgc: &mut WgcSource,
+    event_tx: &Sender<RecorderEvent>,
+) -> Option<WgcFrame> {
+    loop {
+        poll_cursor_policy(
+            cursor_guard,
+            prev_cursor_policy,
+            show_cursor,
+            smart_cursor_privacy,
+            opts.hwnd,
+            wgc,
+        );
+
+        if wgc.is_closed() || !is_window_alive(opts.hwnd) {
+            wgc.shutdown();
+            cleanup_temp_file(&opts.output_paths.temp_path);
+            emit_event(
+                event_tx,
+                opts.notify_hwnd,
+                opts.notify_msg,
+                RecorderEvent::TargetClosed,
+            );
+            emit_event(
+                event_tx,
+                opts.notify_hwnd,
+                opts.notify_msg,
+                RecorderEvent::Failed(
+                    "target window closed before any video frame was captured".into(),
+                ),
+            );
+            return None;
+        }
+
+        if stop_flag.load(Ordering::Acquire) {
+            wgc.shutdown();
+            cleanup_temp_file(&opts.output_paths.temp_path);
+            emit_event(
+                event_tx,
+                opts.notify_hwnd,
+                opts.notify_msg,
+                RecorderEvent::Failed("recording stopped with zero video frames".into()),
+            );
+            return None;
+        }
+
+        if let Some(frame) = wgc.take_latest_frame() {
+            if gate.is_accepting() {
+                return Some(frame);
+            }
+            drop(frame);
+        }
+
+        thread::sleep(WORKER_TICK);
+    }
+}
+
+fn ensure_output_parent_dir(temp_path: &std::path::Path) -> Result<(), String> {
+    if let Some(parent) = temp_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create recording directory: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn start_requested_audio(
+    opts: &RecorderOptions,
+    gate: &Arc<RecordGate>,
+    audio_stop: &Arc<AtomicBool>,
+    app_ring: &Arc<AudioRingBuffer>,
+    mic_ring: &Arc<AudioRingBuffer>,
+    event_tx: &Sender<RecorderEvent>,
+) -> (Option<AudioCaptureHandle>, Option<AudioCaptureHandle>) {
+    let app_audio = if opts.capture_app_audio {
+        match resolve_loopback_pid(opts.target_pid, opts.hwnd) {
+            Some(pid) => match AudioCaptureHandle::start_process_loopback(
+                pid,
+                Arc::clone(app_ring),
+                Arc::clone(gate),
+                Arc::clone(audio_stop),
+            ) {
+                Ok(handle) => Some(handle),
+                Err(reason) => {
+                    tracing::warn!(pid, error = %reason, "process loopback audio unavailable; continuing without app audio");
+                    emit_event(
+                        event_tx,
+                        opts.notify_hwnd,
+                        opts.notify_msg,
+                        RecorderEvent::AudioWarning(reason),
+                    );
+                    None
+                }
+            },
+            None => {
+                let reason =
+                    "target process PID unavailable for process audio loopback".to_string();
+                tracing::warn!("{reason}");
+                emit_event(
+                    event_tx,
+                    opts.notify_hwnd,
+                    opts.notify_msg,
+                    RecorderEvent::AudioWarning(reason),
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let mic_audio = if opts.capture_mic {
+        match AudioCaptureHandle::start_mic(
+            Arc::clone(mic_ring),
+            Arc::clone(gate),
+            Arc::clone(audio_stop),
+        ) {
+            Ok(handle) => Some(handle),
+            Err(reason) => {
+                tracing::warn!(error = %reason, "microphone capture unavailable; continuing without mic");
+                emit_event(
+                    event_tx,
+                    opts.notify_hwnd,
+                    opts.notify_msg,
+                    RecorderEvent::AudioWarning(reason),
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    (app_audio, mic_audio)
+}
+
+struct RecordingLoopState {
+    last_safe_tex: Option<ID3D11Texture2D>,
+    heartbeat_tex: Option<ID3D11Texture2D>,
+    last_safe_content_size: (u32, u32),
+    last_written_video_ts_100ns: Option<i64>,
+    last_video_write_instant: Instant,
+    frame_duration_100ns: i64,
+    audio_cursor_100ns: i64,
+    app_pcm: Vec<f32>,
+    mic_pcm: Vec<f32>,
+    mixed_pcm: Vec<i16>,
+    encode_error: Option<RecordError>,
+}
+
+impl RecordingLoopState {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        d3d_device: &ID3D11Device,
+        d3d_ctx: &ID3D11DeviceContext,
+        gate: &RecordGate,
+        encoder: &mut MfEncoder,
+        first_frame: WgcFrame,
+        frame_duration_100ns: i64,
+        app_ring: &AudioRingBuffer,
+        mic_ring: &AudioRingBuffer,
+    ) -> Self {
+        gate.begin_clock(first_frame.qpc_100ns);
+        let mut state = Self {
+            last_safe_tex: None,
+            heartbeat_tex: None,
+            last_safe_content_size: first_frame.content_size,
+            last_written_video_ts_100ns: None,
+            last_video_write_instant: Instant::now(),
+            frame_duration_100ns,
+            audio_cursor_100ns: 0,
+            app_pcm: vec![0.0f32; AUDIO_CHUNK_SAMPLES],
+            mic_pcm: vec![0.0f32; AUDIO_CHUNK_SAMPLES],
+            mixed_pcm: vec![0i16; AUDIO_CHUNK_SAMPLES],
+            encode_error: None,
+        };
+
+        if let Some(ts) = gate.map_timestamp_100ns(first_frame.qpc_100ns) {
+            if let Err(err) = write_video_frame(
+                d3d_device,
+                d3d_ctx,
+                encoder,
+                &mut state.last_safe_tex,
+                &first_frame,
+                ts,
+                frame_duration_100ns,
+            ) {
+                state.encode_error = Some(err);
+            } else {
+                state.last_written_video_ts_100ns = Some(ts);
+                state.last_video_write_instant = Instant::now();
+            }
+        } else {
+            drop(first_frame);
+            drain_ring(app_ring);
+            drain_ring(mic_ring);
+        }
+        state
+    }
+
+    fn next_monotonic_ts(&self, mapped_ts: i64) -> i64 {
+        match self.last_written_video_ts_100ns {
+            Some(prev) => mapped_ts.max(prev + 1),
+            None => mapped_ts,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pump_recording_loop(
+    opts: &RecorderOptions,
+    gate: &RecordGate,
+    stop_flag: &AtomicBool,
+    show_cursor: &AtomicBool,
+    smart_cursor_privacy: &AtomicBool,
+    cursor_guard: &mut SmartCursorGuard,
+    prev_cursor_policy: &mut (bool, bool),
+    wgc: &WgcSource,
+    d3d_device: &ID3D11Device,
+    d3d_ctx: &ID3D11DeviceContext,
+    encoder: &mut MfEncoder,
+    app_ring: &AudioRingBuffer,
+    mic_ring: &AudioRingBuffer,
+    has_app_audio: bool,
+    has_mic_audio: bool,
+    event_tx: &Sender<RecorderEvent>,
+    state: &mut RecordingLoopState,
+) {
+    let has_audio = has_app_audio || has_mic_audio;
+    loop {
+        poll_cursor_policy(
+            cursor_guard,
+            prev_cursor_policy,
+            show_cursor,
+            smart_cursor_privacy,
+            opts.hwnd,
+            wgc,
+        );
+
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        if wgc.is_closed() || !is_window_alive(opts.hwnd) {
+            emit_event(
+                event_tx,
+                opts.notify_hwnd,
+                opts.notify_msg,
+                RecorderEvent::TargetClosed,
+            );
+            break;
+        }
+
+        let incoming = wgc.take_latest_frame();
+        if !gate.is_accepting() {
+            drop(incoming);
+            drain_ring(app_ring);
+            drain_ring(mic_ring);
+            thread::sleep(WORKER_TICK);
+            continue;
+        }
+
+        if let Some(frame) = incoming {
+            if let Some(mapped_ts) = gate.map_timestamp_100ns(frame.qpc_100ns) {
+                let write_ts = state.next_monotonic_ts(mapped_ts);
+                if let Err(err) = write_video_frame(
+                    d3d_device,
+                    d3d_ctx,
+                    encoder,
+                    &mut state.last_safe_tex,
+                    &frame,
+                    write_ts,
+                    state.frame_duration_100ns,
+                ) {
+                    state.encode_error = Some(err);
+                    break;
+                }
+                state.last_safe_content_size = frame.content_size;
+                state.last_written_video_ts_100ns = Some(write_ts);
+                state.last_video_write_instant = Instant::now();
+            } else {
+                drop(frame);
+                drain_ring(app_ring);
+                drain_ring(mic_ring);
+            }
+        } else if is_window_minimized(opts.hwnd)
+            && state.last_video_write_instant.elapsed() >= MINIMIZE_HEARTBEAT_INTERVAL
+        {
+            if let Err(err) = write_minimize_heartbeat(d3d_device, d3d_ctx, gate, encoder, state) {
+                state.encode_error = Some(err);
+                break;
+            }
+        }
+
+        if has_audio {
+            if let Err(err) = pump_audio_chunks(
+                gate,
+                encoder,
+                app_ring,
+                mic_ring,
+                has_app_audio,
+                has_mic_audio,
+                state,
+            ) {
+                state.encode_error = Some(err);
+                break;
+            }
+        }
+
+        thread::sleep(WORKER_TICK);
+    }
+}
+
+fn write_minimize_heartbeat(
+    d3d_device: &ID3D11Device,
+    d3d_ctx: &ID3D11DeviceContext,
+    gate: &RecordGate,
+    encoder: &mut MfEncoder,
+    state: &mut RecordingLoopState,
+) -> Result<(), RecordError> {
+    let Some(ref safe_tex) = state.last_safe_tex else {
+        return Ok(());
+    };
+    let Some(mapped_ts) = gate.map_timestamp_100ns(query_qpc_100ns()) else {
+        return Ok(());
+    };
+    let write_ts = state.next_monotonic_ts(mapped_ts);
+    let snapshot = copy_texture_snapshot(d3d_device, d3d_ctx, &mut state.heartbeat_tex, safe_tex)?;
+    encoder.write_bgra_texture(
+        d3d_ctx,
+        snapshot,
+        state.last_safe_content_size,
+        write_ts,
+        MINIMIZE_HEARTBEAT_DURATION_100NS,
+    )?;
+    state.last_written_video_ts_100ns = Some(write_ts);
+    state.last_video_write_instant = Instant::now();
+    Ok(())
+}
+
+fn pump_audio_chunks(
+    gate: &RecordGate,
+    encoder: &mut MfEncoder,
+    app_ring: &AudioRingBuffer,
+    mic_ring: &AudioRingBuffer,
+    has_app_audio: bool,
+    has_mic_audio: bool,
+    state: &mut RecordingLoopState,
+) -> Result<(), RecordError> {
+    let Some(video_ts) = state.last_written_video_ts_100ns else {
+        return Ok(());
+    };
+    while gate.is_accepting() && state.audio_cursor_100ns + AUDIO_CHUNK_DURATION_100NS <= video_ts {
+        if has_app_audio {
+            app_ring.pop_into(&mut state.app_pcm);
+        } else {
+            state.app_pcm.fill(0.0);
+        }
+        if has_mic_audio {
+            mic_ring.pop_into(&mut state.mic_pcm);
+        } else {
+            state.mic_pcm.fill(0.0);
+        }
+        mix_stereo_i16(&state.app_pcm, &state.mic_pcm, &mut state.mixed_pcm);
+        encoder.write_audio_pcm_i16(&state.mixed_pcm, state.audio_cursor_100ns)?;
+        state.audio_cursor_100ns += AUDIO_CHUNK_DURATION_100NS;
+    }
+    Ok(())
+}
+
+fn finalize_recording(
+    opts: &RecorderOptions,
+    gate: &RecordGate,
+    encoder: MfEncoder,
+    encode_error: Option<RecordError>,
+    event_tx: &Sender<RecorderEvent>,
+) {
+    if let Some(err) = encode_error {
+        drop(encoder);
+        cleanup_temp_file(&opts.output_paths.temp_path);
+        emit_event(
+            event_tx,
+            opts.notify_hwnd,
+            opts.notify_msg,
+            RecorderEvent::Failed(err.to_string()),
+        );
+        return;
+    }
+
+    match encoder.finalize() {
+        Ok(0) => {
+            cleanup_temp_file(&opts.output_paths.temp_path);
+            emit_event(
+                event_tx,
+                opts.notify_hwnd,
+                opts.notify_msg,
+                RecorderEvent::Failed("recording produced zero video frames".into()),
+            );
+        }
+        Ok(frame_count) => {
+            if let Err(err) =
+                std::fs::rename(&opts.output_paths.temp_path, &opts.output_paths.final_path)
+            {
+                cleanup_temp_file(&opts.output_paths.temp_path);
+                emit_event(
+                    event_tx,
+                    opts.notify_hwnd,
+                    opts.notify_msg,
+                    RecorderEvent::Failed(format!("failed to finalize recording file: {err}")),
+                );
+            } else {
+                let duration_ms = gate.active_elapsed_ms(query_qpc_100ns());
+                emit_event(
+                    event_tx,
+                    opts.notify_hwnd,
+                    opts.notify_msg,
+                    RecorderEvent::Finished {
+                        final_path: opts.output_paths.final_path.clone(),
+                        duration_ms,
+                        frame_count,
+                    },
+                );
+            }
+        }
+        Err(err) => {
+            cleanup_temp_file(&opts.output_paths.temp_path);
+            emit_event(
+                event_tx,
+                opts.notify_hwnd,
+                opts.notify_msg,
+                RecorderEvent::Failed(err.to_string()),
+            );
+        }
+    }
+}
+
+fn resolve_loopback_pid(target_pid: Option<u32>, hwnd: WindowId) -> Option<u32> {
+    target_pid
+        .filter(|&pid| pid != 0)
+        .or_else(|| get_window_pid(hwnd))
+}
+
+fn stop_audio_threads(
+    audio_stop: &AtomicBool,
+    app_audio: &mut Option<AudioCaptureHandle>,
+    mic_audio: &mut Option<AudioCaptureHandle>,
+) {
+    audio_stop.store(true, Ordering::Release);
+    if let Some(handle) = app_audio.take() {
+        handle.join();
+    }
+    if let Some(handle) = mic_audio.take() {
+        handle.join();
+    }
+}
+
+fn cleanup_temp_file(temp_path: &std::path::Path) {
+    if temp_path.exists() {
+        if let Err(err) = std::fs::remove_file(temp_path) {
+            tracing::warn!(path = %temp_path.display(), error = %err, "failed to remove temporary recording file");
+        }
+    }
+}
+
+fn poll_cursor_policy(
+    guard: &mut SmartCursorGuard,
+    prev_policy: &mut (bool, bool),
+    show_cursor: &AtomicBool,
+    smart_cursor_privacy: &AtomicBool,
+    hwnd: WindowId,
+    wgc: &WgcSource,
+) {
+    let cur_policy = (
+        show_cursor.load(Ordering::Acquire),
+        smart_cursor_privacy.load(Ordering::Acquire),
+    );
+    let active = [hwnd];
+    let changed = if cur_policy != *prev_policy {
+        *prev_policy = cur_policy;
+        guard.force_evaluate(Instant::now(), cur_policy.0, cur_policy.1, &active)
+    } else {
+        guard.poll_if_due(Instant::now(), cur_policy.0, cur_policy.1, &active)
+    };
+    if let Some(visible) = changed {
+        wgc.set_cursor_enabled(visible);
+    }
+}
+
+fn write_video_frame(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    encoder: &mut MfEncoder,
+    last_safe_tex: &mut Option<ID3D11Texture2D>,
+    frame: &WgcFrame,
+    timestamp_100ns: i64,
+    duration_100ns: i64,
+) -> Result<(), RecordError> {
+    let _ = copy_texture_snapshot(device, ctx, last_safe_tex, &frame.texture)?;
+    encoder.write_bgra_texture(
+        ctx,
+        &frame.texture,
+        frame.content_size,
+        timestamp_100ns,
+        duration_100ns,
+    )
+}
+
+fn copy_texture_snapshot<'a>(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    cached: &'a mut Option<ID3D11Texture2D>,
+    src: &ID3D11Texture2D,
+) -> Result<&'a ID3D11Texture2D, RecordError> {
+    let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `src` is a valid D3D11 2D texture.
+    unsafe {
+        src.GetDesc(&mut src_desc);
+    }
+    let recreate = match cached.as_ref() {
+        Some(existing) => {
+            let mut ex_desc = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: `existing` is a valid D3D11 2D texture owned by this recorder.
+            unsafe {
+                existing.GetDesc(&mut ex_desc);
+            }
+            ex_desc.Width != src_desc.Width
+                || ex_desc.Height != src_desc.Height
+                || ex_desc.Format != src_desc.Format
+        }
+        None => true,
+    };
+
+    if recreate {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: src_desc.Width,
+            Height: src_desc.Height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: src_desc.Format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut tex = None;
+        // SAFETY: `desc` is valid and `tex` is a stack out-pointer.
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(|e| {
+            RecordError::EncodeFailed(format!("CreateTexture2D snapshot failed: {e}"))
+        })?;
+        *cached = Some(tex.ok_or_else(|| {
+            RecordError::EncodeFailed("CreateTexture2D snapshot returned None".into())
+        })?);
+    }
+
+    let dst = cached.as_ref().expect("snapshot texture just initialized");
+    // SAFETY: Both textures are on `device` with identical dimensions, format, and mip count.
+    unsafe {
+        ctx.CopyResource(dst, src);
+    }
+    Ok(dst)
+}
+
+fn create_recorder_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext), RecordError> {
+    let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+    let attempts = [
+        (
+            D3D_DRIVER_TYPE_HARDWARE,
+            (D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT).0,
+        ),
+        (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT.0),
+        (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT.0),
+    ];
+
+    let mut last_err = None;
+    for (driver, flags) in attempts {
+        let mut dev = None;
+        let mut ctx = None;
+        // SAFETY: Stack out-pointers for `D3D11CreateDevice`.
+        let res = unsafe {
+            D3D11CreateDevice(
+                None,
+                driver,
+                Default::default(),
+                windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_FLAG(flags),
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                Some(&mut ctx),
+            )
+        };
+        match res {
+            Ok(()) => {
+                if let (Some(device), Some(context)) = (dev, ctx) {
+                    if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+                        // SAFETY: `mt` is queried directly from `device`.
+                        unsafe {
+                            let _ = mt.SetMultithreadProtected(true);
+                        }
+                    }
+                    return Ok((device, context));
+                }
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+
+    Err(RecordError::DeviceInit(format!(
+        "D3D11CreateDevice failed for hardware and WARP: {:?}",
+        last_err
+    )))
+}
+
+fn emit_event(
+    tx: &Sender<RecorderEvent>,
+    notify_hwnd: isize,
+    notify_msg: u32,
+    event: RecorderEvent,
+) {
+    let _ = tx.send(event);
+    if notify_hwnd != 0 && notify_msg != 0 {
+        let hwnd = HWND(notify_hwnd as *mut c_void);
+        // SAFETY: `notify_hwnd` is an application-owned message window handle when non-zero.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), notify_msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_qpc_100ns_is_non_decreasing() {
+        let mut prev = query_qpc_100ns();
+        assert!(prev >= 0);
+        for _ in 0..1_000 {
+            let next = query_qpc_100ns();
+            assert!(
+                next >= prev,
+                "QPC timestamp regressed: prev={prev}, next={next}"
+            );
+            prev = next;
+        }
+    }
+}
+
+#[cfg(all(test, feature = "win-integration"))]
+mod win_tests {
+    use super::*;
+    use std::time::SystemTime;
+    use std::time::UNIX_EPOCH;
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
+        UpdateWindow, PAINTSTRUCT,
+    };
+    use windows::Win32::Media::MediaFoundation::{
+        MFCreateSourceReaderFromURL, MFShutdown, MFStartup, MFVideoFormat_H264, MFSTARTUP_NOSOCKET,
+        MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
+    };
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
+        RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, MSG,
+        PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE,
+        SW_SHOWNOACTIVATE, WM_APP, WM_PAINT, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "sharestage-recorder-{name}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct ComStaGuard(bool);
+    impl ComStaGuard {
+        fn init() -> Self {
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            Self(hr.is_ok())
+        }
+    }
+    impl Drop for ComStaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    struct MfGuard;
+    impl MfGuard {
+        fn init() -> Self {
+            unsafe {
+                MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).expect("MFStartup");
+            }
+            Self
+        }
+    }
+    impl Drop for MfGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = MFShutdown();
+            }
+        }
+    }
+
+    struct SyntheticPaintWindow {
+        hwnd: Option<HWND>,
+        class_name: Vec<u16>,
+        hinstance: HINSTANCE,
+    }
+
+    impl SyntheticPaintWindow {
+        fn new(tag: &str, width: i32, height: i32) -> Self {
+            unsafe extern "system" fn wnd_proc(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+            ) -> LRESULT {
+                if msg == WM_PAINT {
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = BeginPaint(hwnd, &mut ps);
+                    let brush = CreateSolidBrush(COLORREF(0x0022_88CC));
+                    let _ = FillRect(hdc, &ps.rcPaint, brush);
+                    let _ = DeleteObject(brush.into());
+                    let _ = EndPaint(hwnd, &ps);
+                    return LRESULT(0);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos();
+            let class_name: Vec<u16> = format!(
+                "ShareStageRecordTest_{tag}_{}_{nanos}\0",
+                std::process::id()
+            )
+            .encode_utf16()
+            .collect();
+            let title: Vec<u16> = format!("ShareStage Record Test {tag}\0")
+                .encode_utf16()
+                .collect();
+            let hinstance: HINSTANCE =
+                unsafe { GetModuleHandleW(None).expect("GetModuleHandleW") }.into();
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinstance,
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            let atom = unsafe { RegisterClassExW(&wc) };
+            assert_ne!(atom, 0, "RegisterClassExW should succeed");
+
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    PCWSTR(class_name.as_ptr()),
+                    PCWSTR(title.as_ptr()),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    100,
+                    100,
+                    width,
+                    height,
+                    None,
+                    None,
+                    Some(hinstance),
+                    None::<*const c_void>,
+                )
+                .expect("CreateWindowExW should succeed")
+            };
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = UpdateWindow(hwnd);
+            }
+            Self {
+                hwnd: Some(hwnd),
+                class_name,
+                hinstance,
+            }
+        }
+
+        fn hwnd(&self) -> HWND {
+            self.hwnd.expect("window still alive")
+        }
+
+        fn window_id(&self) -> WindowId {
+            WindowId(self.hwnd().0 as usize as u64)
+        }
+
+        fn destroy_now(&mut self) {
+            if let Some(h) = self.hwnd.take() {
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+
+        fn pump_and_paint_for(&self, duration: Duration) {
+            self.pump_and_paint_until(duration, || false);
+        }
+
+        fn pump_and_paint_until<F>(&self, timeout: Duration, mut stop_when: F)
+        where
+            F: FnMut() -> bool,
+        {
+            let deadline = Instant::now() + timeout;
+            let mut msg = MSG::default();
+            while Instant::now() < deadline {
+                if let Some(h) = self.hwnd {
+                    unsafe {
+                        let _ = InvalidateRect(Some(h), None, false);
+                        let _ = UpdateWindow(h);
+                    }
+                }
+                unsafe {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                if stop_when() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        }
+    }
+
+    impl Drop for SyntheticPaintWindow {
+        fn drop(&mut self) {
+            if let Some(h) = self.hwnd.take() {
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+            }
+            unsafe {
+                let _ = UnregisterClassW(PCWSTR(self.class_name.as_ptr()), Some(self.hinstance));
+            }
+        }
+    }
+
+    #[test]
+    fn active_recorder_records_window_through_privacy_pause_and_saves_playable_mp4() {
+        let _com = ComStaGuard::init();
+        let _mf = MfGuard::init();
+        let dir = TempDirGuard::new("pause-resume");
+        let win = SyntheticPaintWindow::new("PauseResume", 360, 240);
+
+        let paths = RecordingPaths {
+            temp_path: dir.0.join("clip.recording.mp4"),
+            final_path: dir.0.join("clip.mp4"),
+        };
+        let gate = Arc::new(RecordGate::new_accepting());
+
+        let rec = ActiveRecorder::start(
+            RecorderOptions {
+                hwnd: win.window_id(),
+                target_pid: Some(std::process::id()),
+                output_paths: paths.clone(),
+                fps: 60,
+                capture_app_audio: true,
+                capture_mic: false,
+                show_cursor: true,
+                smart_cursor_privacy: true,
+                notify_hwnd: win.hwnd().0 as isize,
+                notify_msg: WM_APP + 50,
+            },
+            Arc::clone(&gate),
+        )
+        .expect("ActiveRecorder::start should succeed");
+
+        // Ensure initial frames are encoded before privacy pause.
+        win.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 400);
+        assert!(
+            rec.active_elapsed_ms() >= 200,
+            "expected active recording elapsed >= 200ms before pause, got {}ms",
+            rec.active_elapsed_ms()
+        );
+
+        // Privacy pause for 200 ms while window keeps repainting.
+        gate.set_accepting(false, query_qpc_100ns());
+        let elapsed_at_pause = rec.active_elapsed_ms();
+        win.pump_and_paint_for(Duration::from_millis(220));
+        let elapsed_during_pause = rec.active_elapsed_ms();
+        assert!(
+            elapsed_during_pause <= elapsed_at_pause + 20,
+            "active_elapsed_ms should freeze during pause: before={elapsed_at_pause}, during={elapsed_during_pause}"
+        );
+
+        // Resume and record ~400 ms more.
+        gate.set_accepting(true, query_qpc_100ns());
+        win.pump_and_paint_for(Duration::from_millis(400));
+
+        rec.request_stop();
+        let mut events = Vec::new();
+        let finish_deadline = Instant::now() + Duration::from_secs(3);
+        let mut finished_event = None;
+        while Instant::now() < finish_deadline {
+            while let Some(ev) = rec.try_recv_event() {
+                if let RecorderEvent::Finished {
+                    ref final_path,
+                    duration_ms,
+                    frame_count,
+                } = ev
+                {
+                    finished_event = Some((final_path.clone(), duration_ms, frame_count));
+                }
+                events.push(ev);
+            }
+            if finished_event.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        rec.stop_and_join(Duration::from_secs(3));
+        assert!(
+            events.iter().any(|e| matches!(e, RecorderEvent::Started)),
+            "expected RecorderEvent::Started, got {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, RecorderEvent::Failed(_))),
+            "unexpected RecorderEvent::Failed: {events:?}"
+        );
+        let (finished_path, finished_duration_ms, finished_frames) =
+            finished_event.expect("expected RecorderEvent::Finished after request_stop");
+        assert_eq!(finished_path, paths.final_path);
+        assert!(finished_frames > 0, "expected frame_count > 0");
+        assert!(finished_duration_ms > 0, "expected duration_ms > 0");
+        assert!(
+            !paths.temp_path.exists(),
+            "temp_path must not remain after finish"
+        );
+        assert!(
+            paths.final_path.exists(),
+            "final_path must exist after finish"
+        );
+        let meta = std::fs::metadata(&paths.final_path).expect("final_path metadata");
+        assert!(meta.len() > 0, "final MP4 must be non-empty");
+
+        let url = HSTRING::from(paths.final_path.as_os_str());
+        let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
+            .expect("MFCreateSourceReaderFromURL should open recorded MP4");
+        let video_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) }
+                .expect("video native media type");
+        let subtype = unsafe { video_type.GetGUID(&MF_MT_SUBTYPE) }.expect("video subtype");
+        assert_eq!(subtype, MFVideoFormat_H264);
+        let packed_size =
+            unsafe { video_type.GetUINT64(&MF_MT_FRAME_SIZE) }.expect("video frame size");
+        assert!((packed_size >> 32) >= 64 && (packed_size & 0xFFFF_FFFF) >= 64);
+
+        let mut flags = 0u32;
+        let mut sample = None;
+        unsafe {
+            reader.ReadSample(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                0,
+                None,
+                Some(&mut flags),
+                None,
+                Some(&mut sample),
+            )
+        }
+        .expect("ReadSample video should succeed");
+        assert!(
+            sample.is_some(),
+            "recorded MP4 must contain readable video sample"
+        );
+    }
+
+    #[test]
+    fn active_recorder_cleans_up_temp_file_when_stopped_with_zero_frames_or_invalid_hwnd() {
+        let _com = ComStaGuard::init();
+        let dir = TempDirGuard::new("zero-invalid");
+
+        // (a) Null HWND returns Err cleanly and writes nothing on disk.
+        let null_paths = RecordingPaths {
+            temp_path: dir.0.join("null.recording.mp4"),
+            final_path: dir.0.join("null.mp4"),
+        };
+        let gate_null = Arc::new(RecordGate::new_accepting());
+        let err_null = ActiveRecorder::start(
+            RecorderOptions {
+                hwnd: WindowId(0),
+                target_pid: None,
+                output_paths: null_paths.clone(),
+                fps: 60,
+                capture_app_audio: false,
+                capture_mic: false,
+                show_cursor: true,
+                smart_cursor_privacy: false,
+                notify_hwnd: 0,
+                notify_msg: 0,
+            },
+            gate_null,
+        );
+        assert!(
+            matches!(err_null, Err(RecordError::CaptureInit(_))),
+            "expected CaptureInit for null HWND, got {err_null:?}"
+        );
+        assert!(!null_paths.temp_path.exists());
+        assert!(!null_paths.final_path.exists());
+
+        // (a2) Invalid non-zero HWND returns Err cleanly and leaves no temp/final file.
+        let bad_paths = RecordingPaths {
+            temp_path: dir.0.join("bad.recording.mp4"),
+            final_path: dir.0.join("bad.mp4"),
+        };
+        let err_bad = ActiveRecorder::start(
+            RecorderOptions {
+                hwnd: WindowId(0xDEAD_BEEF),
+                target_pid: None,
+                output_paths: bad_paths.clone(),
+                fps: 60,
+                capture_app_audio: false,
+                capture_mic: false,
+                show_cursor: true,
+                smart_cursor_privacy: false,
+                notify_hwnd: 0,
+                notify_msg: 0,
+            },
+            Arc::new(RecordGate::new_accepting()),
+        );
+        assert!(
+            matches!(err_bad, Err(RecordError::CaptureInit(_))),
+            "expected CaptureInit for invalid HWND, got {err_bad:?}"
+        );
+        assert!(!bad_paths.temp_path.exists());
+        assert!(!bad_paths.final_path.exists());
+
+        // (b) Valid window stopped before any frame is encoded leaves neither temp nor 0-byte MP4.
+        let win = SyntheticPaintWindow::new("ZeroFrames", 320, 200);
+        let zero_paths = RecordingPaths {
+            temp_path: dir.0.join("zero.recording.mp4"),
+            final_path: dir.0.join("zero.mp4"),
+        };
+        let gate_zero = Arc::new(RecordGate::new_accepting());
+        gate_zero.set_accepting(false, query_qpc_100ns());
+        let rec = ActiveRecorder::start(
+            RecorderOptions {
+                hwnd: win.window_id(),
+                target_pid: None,
+                output_paths: zero_paths.clone(),
+                fps: 60,
+                capture_app_audio: false,
+                capture_mic: false,
+                show_cursor: true,
+                smart_cursor_privacy: false,
+                notify_hwnd: 0,
+                notify_msg: 0,
+            },
+            gate_zero,
+        )
+        .expect("ActiveRecorder::start on valid window should succeed");
+
+        rec.request_stop();
+        let mut events = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            while let Some(ev) = rec.try_recv_event() {
+                let done = matches!(
+                    ev,
+                    RecorderEvent::Failed(_) | RecorderEvent::Finished { .. }
+                );
+                events.push(ev);
+                if done {
+                    break;
+                }
+            }
+            if events
+                .iter()
+                .any(|e| matches!(e, RecorderEvent::Failed(_) | RecorderEvent::Finished { .. }))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        rec.stop_and_join(Duration::from_secs(3));
+        assert!(
+            !zero_paths.temp_path.exists(),
+            "temp_path must be cleaned up on zero frames"
+        );
+        assert!(
+            !zero_paths.final_path.exists(),
+            "final_path must never be created on zero frames"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, RecorderEvent::Started)),
+            "expected Started event before zero-frame stop: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, RecorderEvent::Failed(_))),
+            "expected Failed event on zero-frame stop: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, RecorderEvent::Finished { .. })),
+            "zero-frame stop must never emit Finished: {events:?}"
+        );
+    }
+
+    #[test]
+    fn active_recorder_handles_resize_minimize_heartbeat_cursor_policy_and_target_closed() {
+        let _com = ComStaGuard::init();
+        let _mf = MfGuard::init();
+        let dir = TempDirGuard::new("resize-min-close");
+        let mut win = SyntheticPaintWindow::new("ResizeMin", 320, 240);
+
+        let paths = RecordingPaths {
+            temp_path: dir.0.join("resize.recording.mp4"),
+            final_path: dir.0.join("resize.mp4"),
+        };
+        let gate = Arc::new(RecordGate::new_accepting());
+        let rec = ActiveRecorder::start(
+            RecorderOptions {
+                hwnd: win.window_id(),
+                target_pid: None,
+                output_paths: paths.clone(),
+                fps: 30,
+                capture_app_audio: false,
+                capture_mic: false,
+                show_cursor: true,
+                smart_cursor_privacy: true,
+                notify_hwnd: 0,
+                notify_msg: 0,
+            },
+            Arc::clone(&gate),
+        )
+        .expect("ActiveRecorder::start should succeed");
+
+        win.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 150);
+        assert!(rec.active_elapsed_ms() >= 100);
+
+        // Exercise live cursor policy update + dynamic resize.
+        rec.update_cursor_policy(false, false);
+        unsafe {
+            SetWindowPos(
+                win.hwnd(),
+                None,
+                0,
+                0,
+                480,
+                320,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .expect("SetWindowPos resize should succeed");
+        }
+        win.pump_and_paint_for(Duration::from_millis(200));
+
+        // Minimize window for > 550 ms so minimize heartbeat emits frames, then restore.
+        unsafe {
+            let _ = ShowWindow(win.hwnd(), SW_MINIMIZE);
+        }
+        win.pump_and_paint_for(Duration::from_millis(600));
+        unsafe {
+            let _ = ShowWindow(win.hwnd(), SW_RESTORE);
+        }
+        win.pump_and_paint_for(Duration::from_millis(150));
+
+        // Destroy target window and verify TargetClosed + finalization completes.
+        win.destroy_now();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_closed = false;
+        let mut saw_finished = false;
+        let mut seen_events = Vec::new();
+        win.pump_and_paint_until(Duration::from_secs(5), || {
+            while let Some(ev) = rec.try_recv_event() {
+                match &ev {
+                    RecorderEvent::TargetClosed => saw_closed = true,
+                    RecorderEvent::Finished {
+                        final_path,
+                        frame_count,
+                        ..
+                    } => {
+                        assert_eq!(final_path, &paths.final_path);
+                        assert!(*frame_count >= 2);
+                        saw_finished = true;
+                    }
+                    RecorderEvent::Failed(msg) => panic!("unexpected failure: {msg}"),
+                    _ => {}
+                }
+                seen_events.push(ev);
+            }
+            (saw_closed && saw_finished) || Instant::now() >= deadline
+        });
+
+        rec.stop_and_join(Duration::from_secs(3));
+        assert!(
+            saw_closed,
+            "expected RecorderEvent::TargetClosed when target window destroyed; events={seen_events:?}"
+        );
+        assert!(
+            saw_finished,
+            "expected RecorderEvent::Finished after TargetClosed; events={seen_events:?}"
+        );
+        assert!(paths.final_path.exists());
+        assert!(!paths.temp_path.exists());
+    }
+}

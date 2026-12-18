@@ -45,6 +45,16 @@ impl AudioRingBuffer {
         dst[count..].fill(0.0);
         count
     }
+
+    /// Returns the number of samples currently queued in the ring buffer.
+    pub fn len(&self) -> usize {
+        self.buf.lock().len()
+    }
+
+    /// Returns `true` when the ring buffer contains no queued samples.
+    pub fn is_empty(&self) -> bool {
+        self.buf.lock().is_empty()
+    }
 }
 
 fn sanitize_sample(sample: f32) -> f32 {
@@ -142,5 +152,20 @@ mod tests {
         let mut empty = [5.0f32; 2];
         assert_eq!(zero_rb.pop_into(&mut empty), 0);
         assert_eq!(empty, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn ring_buffer_len_and_is_empty_track_queued_samples() {
+        let rb = AudioRingBuffer::new(8);
+        assert!(rb.is_empty());
+        assert_eq!(rb.len(), 0);
+        rb.push(&[1.0, 2.0, 3.0]);
+        assert!(!rb.is_empty());
+        assert_eq!(rb.len(), 3);
+        let mut dst = [0.0f32; 2];
+        assert_eq!(rb.pop_into(&mut dst), 2);
+        assert_eq!(rb.len(), 1);
+        assert_eq!(rb.pop_into(&mut dst), 1);
+        assert!(rb.is_empty());
     }
 }

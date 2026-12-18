@@ -39,9 +39,10 @@ use crate::RecordError;
 const AUDIO_RING_CAPACITY_SAMPLES: usize = (AUDIO_SAMPLE_RATE as usize) * 2;
 const AUDIO_CHUNK_SAMPLES: usize = 1920; // 20 ms * 48 kHz * 2 channels
 const AUDIO_CHUNK_DURATION_100NS: i64 = 200_000;
+const AUDIO_CATCHUP_LAG_100NS: i64 = 600_000;
 const WORKER_TICK: Duration = Duration::from_millis(10);
-const MINIMIZE_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(250);
-const MINIMIZE_HEARTBEAT_DURATION_100NS: i64 = 2_500_000;
+const VIDEO_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(250);
+const VIDEO_HEARTBEAT_DURATION_100NS: i64 = 2_500_000;
 
 static QPC_FREQ: OnceLock<i64> = OnceLock::new();
 
@@ -748,10 +749,10 @@ fn pump_recording_loop(
                 drain_ring(app_ring);
                 drain_ring(mic_ring);
             }
-        } else if is_window_minimized(opts.hwnd)
-            && state.last_video_write_instant.elapsed() >= MINIMIZE_HEARTBEAT_INTERVAL
+        } else if (has_audio || is_window_minimized(opts.hwnd))
+            && state.last_video_write_instant.elapsed() >= VIDEO_HEARTBEAT_INTERVAL
         {
-            if let Err(err) = write_minimize_heartbeat(d3d_device, d3d_ctx, gate, encoder, state) {
+            if let Err(err) = write_heartbeat_frame(d3d_device, d3d_ctx, gate, encoder, state) {
                 state.encode_error = Some(err);
                 break;
             }
@@ -776,7 +777,7 @@ fn pump_recording_loop(
     }
 }
 
-fn write_minimize_heartbeat(
+fn write_heartbeat_frame(
     d3d_device: &ID3D11Device,
     d3d_ctx: &ID3D11DeviceContext,
     gate: &RecordGate,
@@ -796,11 +797,28 @@ fn write_minimize_heartbeat(
         snapshot,
         state.last_safe_content_size,
         write_ts,
-        MINIMIZE_HEARTBEAT_DURATION_100NS,
+        VIDEO_HEARTBEAT_DURATION_100NS,
     )?;
     state.last_written_video_ts_100ns = Some(write_ts);
     state.last_video_write_instant = Instant::now();
     Ok(())
+}
+
+fn should_emit_audio_chunk(
+    audio_cursor_100ns: i64,
+    video_ts_100ns: i64,
+    app_len: Option<usize>,
+    mic_len: Option<usize>,
+) -> bool {
+    if audio_cursor_100ns + AUDIO_CHUNK_DURATION_100NS > video_ts_100ns {
+        return false;
+    }
+    if audio_cursor_100ns + AUDIO_CATCHUP_LAG_100NS <= video_ts_100ns {
+        return true;
+    }
+    (app_len.is_some() || mic_len.is_some())
+        && app_len.is_none_or(|len| len >= AUDIO_CHUNK_SAMPLES)
+        && mic_len.is_none_or(|len| len >= AUDIO_CHUNK_SAMPLES)
 }
 
 fn pump_audio_chunks(
@@ -815,7 +833,12 @@ fn pump_audio_chunks(
     let Some(video_ts) = state.last_written_video_ts_100ns else {
         return Ok(());
     };
-    while gate.is_accepting() && state.audio_cursor_100ns + AUDIO_CHUNK_DURATION_100NS <= video_ts {
+    while gate.is_accepting() {
+        let app_len = has_app_audio.then(|| app_ring.len());
+        let mic_len = has_mic_audio.then(|| mic_ring.len());
+        if !should_emit_audio_chunk(state.audio_cursor_100ns, video_ts, app_len, mic_len) {
+            break;
+        }
         if has_app_audio {
             app_ring.pop_into(&mut state.app_pcm);
         } else {
@@ -1115,6 +1138,36 @@ mod tests {
             prev = next;
         }
     }
+
+    #[test]
+    fn audio_pacing_avoids_premature_zero_fill_and_catches_up_past_60ms() {
+        // Video at 33.3 ms, audio cursor at 0, ring only has 10 ms (960 samples): wait for WASAPI.
+        assert!(!should_emit_audio_chunk(0, 333_333, Some(960), None));
+        // Once a full 20 ms chunk (1920 samples) arrives, emit immediately.
+        assert!(should_emit_audio_chunk(0, 333_333, Some(1_920), None));
+        // Never run ahead of the latest written video timestamp even if audio is buffered.
+        assert!(!should_emit_audio_chunk(
+            200_000,
+            333_333,
+            Some(4_000),
+            None
+        ));
+        // If audio is silent/stalled (< 1920 samples) and lag reaches 60 ms, zero-fill catch-up fires.
+        assert!(should_emit_audio_chunk(0, AUDIO_CATCHUP_LAG_100NS, Some(0), None));
+        // Dual active streams wait until both rings have >= 1920 samples unless lag >= 60 ms.
+        assert!(!should_emit_audio_chunk(
+            0,
+            333_333,
+            Some(1_920),
+            Some(960)
+        ));
+        assert!(should_emit_audio_chunk(
+            0,
+            333_333,
+            Some(1_920),
+            Some(1_920)
+        ));
+    }
 }
 
 #[cfg(all(test, feature = "win-integration"))]
@@ -1129,8 +1182,9 @@ mod win_tests {
         UpdateWindow, PAINTSTRUCT,
     };
     use windows::Win32::Media::MediaFoundation::{
-        MFCreateSourceReaderFromURL, MFShutdown, MFStartup, MFVideoFormat_H264, MFSTARTUP_NOSOCKET,
-        MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
+        MFAudioFormat_AAC, MFCreateSourceReaderFromURL, MFShutdown, MFStartup, MFVideoFormat_H264,
+        MFSTARTUP_NOSOCKET, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+        MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -1383,9 +1437,9 @@ mod win_tests {
             "active_elapsed_ms should freeze during pause: before={elapsed_at_pause}, during={elapsed_during_pause}"
         );
 
-        // Resume and record ~400 ms more.
+        // Resume and record ~500 ms more so audio/video frames flush cleanly after resume.
         gate.set_accepting(true, query_qpc_100ns());
-        win.pump_and_paint_for(Duration::from_millis(400));
+        win.pump_and_paint_for(Duration::from_millis(500));
 
         rec.request_stop();
         let mut events = Vec::new();
@@ -1412,6 +1466,12 @@ mod win_tests {
         assert!(
             events.iter().any(|e| matches!(e, RecorderEvent::Started)),
             "expected RecorderEvent::Started, got {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, RecorderEvent::AudioWarning(_))),
+            "unexpected RecorderEvent::AudioWarning during process loopback recording: {events:?}"
         );
         assert!(
             !events.iter().any(|e| matches!(e, RecorderEvent::Failed(_))),
@@ -1445,6 +1505,12 @@ mod win_tests {
             unsafe { video_type.GetUINT64(&MF_MT_FRAME_SIZE) }.expect("video frame size");
         assert!((packed_size >> 32) >= 64 && (packed_size & 0xFFFF_FFFF) >= 64);
 
+        let audio_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0) }
+                .expect("audio native media type");
+        let audio_subtype = unsafe { audio_type.GetGUID(&MF_MT_SUBTYPE) }.expect("audio subtype");
+        assert_eq!(audio_subtype, MFAudioFormat_AAC);
+
         let mut flags = 0u32;
         let mut sample = None;
         unsafe {
@@ -1461,6 +1527,24 @@ mod win_tests {
         assert!(
             sample.is_some(),
             "recorded MP4 must contain readable video sample"
+        );
+
+        let mut audio_flags = 0u32;
+        let mut audio_sample = None;
+        unsafe {
+            reader.ReadSample(
+                MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+                0,
+                None,
+                Some(&mut audio_flags),
+                None,
+                Some(&mut audio_sample),
+            )
+        }
+        .expect("ReadSample audio should succeed");
+        assert!(
+            audio_sample.is_some(),
+            "recorded MP4 must contain readable AAC audio sample"
         );
     }
 

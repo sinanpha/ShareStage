@@ -352,7 +352,7 @@ fn run_wasapi_capture<F>(
 
             if should_push && gate.is_accepting() {
                 ring.push(&scratch);
-            } else if !accepting {
+            } else if !accepting || !gate.is_accepting() {
                 drain_ring(ring);
             }
         }
@@ -672,7 +672,10 @@ fn activate_process_loopback_client(pid: u32) -> Result<IAudioClient, String> {
     let deadline = std::time::Instant::now() + LOOPBACK_ACTIVATE_TIMEOUT;
     while !guard.done {
         let now = std::time::Instant::now();
-        if now >= deadline || cvar.wait_for(&mut guard, deadline - now).timed_out() {
+        if now >= deadline {
+            return Err("process loopback activation timed out".into());
+        }
+        if cvar.wait_for(&mut guard, deadline - now).timed_out() && !guard.done {
             return Err("process loopback activation timed out".into());
         }
     }

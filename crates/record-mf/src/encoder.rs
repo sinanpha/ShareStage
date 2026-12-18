@@ -63,7 +63,13 @@ impl<'a> BufferLockGuard<'a> {
         // SAFETY: `buf` is a valid `IMFMediaBuffer` and `ptr`/`max_len` are valid out-pointers.
         unsafe { buf.Lock(&mut ptr, Some(&mut max_len), None) }
             .map_err(|e| RecordError::EncodeFailed(format!("IMFMediaBuffer::Lock failed: {e}")))?;
-        Ok((Self { buf, locked: true }, ptr, max_len))
+        let guard = Self { buf, locked: true };
+        if ptr.is_null() {
+            return Err(RecordError::EncodeFailed(
+                "IMFMediaBuffer::Lock returned null pointer".into(),
+            ));
+        }
+        Ok((guard, ptr, max_len))
     }
 
     fn unlock(mut self) -> Result<(), RecordError> {
@@ -112,6 +118,11 @@ impl Drop for TextureMapGuard<'_> {
     }
 }
 
+enum GpuWriteFailure {
+    PreSubmit(RecordError),
+    WriteSample(RecordError),
+}
+
 /// Media Foundation H.264/AAC MP4 sink-writer encoder with GPU conversion and CPU fallback.
 pub struct MfEncoder {
     temp_path: PathBuf,
@@ -124,6 +135,8 @@ pub struct MfEncoder {
     cpu_staging: Option<CpuStagingTexture>,
     video_frame_count: u64,
     audio_written: bool,
+    #[cfg(all(test, feature = "win-integration"))]
+    fail_next_gpu_write_sample: bool,
 }
 
 impl MfEncoder {
@@ -174,6 +187,8 @@ impl MfEncoder {
                     cpu_staging: None,
                     video_frame_count: 0,
                     audio_written: false,
+                    #[cfg(all(test, feature = "win-integration"))]
+                    fail_next_gpu_write_sample: false,
                 })
             }
             Err(gpu_err) => {
@@ -202,6 +217,8 @@ impl MfEncoder {
                     cpu_staging: None,
                     video_frame_count: 0,
                     audio_written: false,
+                    #[cfg(all(test, feature = "win-integration"))]
+                    fail_next_gpu_write_sample: false,
                 })
             }
         }
@@ -222,7 +239,9 @@ impl MfEncoder {
                     self.video_frame_count += 1;
                     return Ok(());
                 }
-                Err(gpu_err) if self.video_frame_count == 0 && !self.audio_written => {
+                Err(GpuWriteFailure::PreSubmit(gpu_err) | GpuWriteFailure::WriteSample(gpu_err))
+                    if self.video_frame_count == 0 && !self.audio_written =>
+                {
                     tracing::warn!(
                         error = %gpu_err,
                         "first-frame GPU video write failed; switching to CPU sink writer fallback"
@@ -237,13 +256,16 @@ impl MfEncoder {
                     self.video_stream = video_stream;
                     self.audio_stream = audio_stream;
                 }
-                Err(gpu_err) => {
+                Err(GpuWriteFailure::PreSubmit(gpu_err)) => {
                     tracing::warn!(
                         error = %gpu_err,
                         frame = self.video_frame_count,
-                        "mid-stream GPU video write failed; falling back to CPU staging for frame"
+                        "mid-stream GPU video conversion failed; falling back to CPU staging for frame"
                     );
                     self.gpu_proc = None;
+                }
+                Err(GpuWriteFailure::WriteSample(write_err)) => {
+                    return Err(write_err);
                 }
             }
         }
@@ -302,6 +324,13 @@ impl MfEncoder {
             .writer
             .as_ref()
             .ok_or_else(|| RecordError::EncodeFailed("sink writer is closed".into()))?;
+        #[cfg(all(test, feature = "win-integration"))]
+        if self.fail_next_gpu_write_sample {
+            self.fail_next_gpu_write_sample = false;
+            return Err(RecordError::EncodeFailed(
+                "injected GPU WriteSample failure".into(),
+            ));
+        }
         submit_sample(
             writer,
             audio_stream,
@@ -324,6 +353,18 @@ impl MfEncoder {
     #[cfg(all(test, feature = "win-integration"))]
     pub(crate) fn is_gpu_active(&self) -> bool {
         self.gpu_proc.is_some()
+    }
+
+    #[cfg(all(test, feature = "win-integration"))]
+    pub(crate) fn inject_next_gpu_convert_failure(&mut self) {
+        if let Some(proc) = self.gpu_proc.as_mut() {
+            proc.fail_next_convert = true;
+        }
+    }
+
+    #[cfg(all(test, feature = "win-integration"))]
+    pub(crate) fn inject_next_gpu_write_sample_failure(&mut self) {
+        self.fail_next_gpu_write_sample = true;
     }
 
     /// Finalizes the MP4 container and returns the written video frame count.
@@ -400,7 +441,7 @@ impl MfEncoder {
 
         let gpu_proc = GpuVideoProcessor::new(d3d_device, cfg.width, cfg.height)?;
         let (writer, video_stream, audio_stream) =
-            Self::create_and_begin_writer(temp_path, &attrs, cfg, false)?;
+            Self::create_and_begin_writer(temp_path, &attrs, cfg)?;
         Ok((writer, video_stream, audio_stream, gpu_proc))
     }
 
@@ -431,14 +472,13 @@ impl MfEncoder {
                 })?;
         }
 
-        Self::create_and_begin_writer(temp_path, &attrs, cfg, true)
+        Self::create_and_begin_writer(temp_path, &attrs, cfg)
     }
 
     fn create_and_begin_writer(
         temp_path: &Path,
         attrs: &IMFAttributes,
         cfg: VideoEncoderConfig,
-        set_default_stride: bool,
     ) -> Result<(IMFSinkWriter, u32, Option<u32>), RecordError> {
         let url = HSTRING::from(temp_path.as_os_str());
         // SAFETY: `url` is a valid null-terminated UTF-16 `HSTRING` and `attrs` is initialized.
@@ -447,7 +487,7 @@ impl MfEncoder {
         })?;
 
         let video_out = build_h264_output_type(cfg)?;
-        let video_in = build_nv12_input_type(cfg, set_default_stride)?;
+        let video_in = build_nv12_input_type(cfg)?;
         // SAFETY: `writer`, `video_out`, and `video_in` are valid MF COM interfaces.
         let video_stream = unsafe { writer.AddStream(&video_out) }
             .map_err(|e| RecordError::EncoderInit(format!("AddStream(H264) failed: {e}")))?;
@@ -484,18 +524,21 @@ impl MfEncoder {
         content_size: (u32, u32),
         timestamp_100ns: i64,
         duration_100ns: i64,
-    ) -> Result<(), RecordError> {
+    ) -> Result<(), GpuWriteFailure> {
         let nv12_tex = self
             .gpu_proc
             .as_mut()
             .expect("gpu_proc checked before try_write_bgra_gpu")
-            .convert_bgra_to_nv12(tex, content_size)?;
+            .convert_bgra_to_nv12(tex, content_size)
+            .map_err(GpuWriteFailure::PreSubmit)?;
 
         // SAFETY: `nv12_tex` is a valid single-subresource DXGI texture on `d3d_device`.
         let buf =
             unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &nv12_tex, 0, false) }
                 .map_err(|e| {
-                    RecordError::EncodeFailed(format!("MFCreateDXGISurfaceBuffer failed: {e}"))
+                    GpuWriteFailure::PreSubmit(RecordError::EncodeFailed(format!(
+                        "MFCreateDXGISurfaceBuffer failed: {e}"
+                    )))
                 })?;
 
         if let Ok(buf_2d) = buf.cast::<IMF2DBuffer>() {
@@ -507,18 +550,24 @@ impl MfEncoder {
             }
         }
 
-        let writer = self
-            .writer
-            .as_ref()
-            .ok_or_else(|| RecordError::EncodeFailed("sink writer is closed".into()))?;
-        submit_sample(
-            writer,
-            self.video_stream,
-            &buf,
-            timestamp_100ns,
-            duration_100ns,
-            "video GPU",
-        )
+        let sample = prepare_sample(&buf, timestamp_100ns, duration_100ns, "video GPU")
+            .map_err(GpuWriteFailure::PreSubmit)?;
+        let writer = self.writer.as_ref().ok_or_else(|| {
+            GpuWriteFailure::WriteSample(RecordError::EncodeFailed("sink writer is closed".into()))
+        })?;
+        #[cfg(all(test, feature = "win-integration"))]
+        if self.fail_next_gpu_write_sample {
+            self.fail_next_gpu_write_sample = false;
+            return Err(GpuWriteFailure::WriteSample(RecordError::EncodeFailed(
+                "injected GPU WriteSample failure".into(),
+            )));
+        }
+        // SAFETY: `writer` and `sample` are valid MF COM objects and `video_stream` is open.
+        unsafe { writer.WriteSample(self.video_stream, &sample) }.map_err(|e| {
+            GpuWriteFailure::WriteSample(RecordError::EncodeFailed(format!(
+                "video GPU WriteSample failed: {e}"
+            )))
+        })
     }
 
     fn write_bgra_cpu(
@@ -537,7 +586,15 @@ impl MfEncoder {
         let clamped_w = content_size.0.min(src_desc.Width);
         let clamped_h = content_size.1.min(src_desc.Height);
 
-        let nv12_len = (self.cfg.width as usize) * (self.cfg.height as usize) * 3 / 2;
+        let y_len = (self.cfg.width as usize)
+            .checked_mul(self.cfg.height as usize)
+            .ok_or_else(|| RecordError::EncodeFailed("NV12 Y-plane size overflow".into()))?;
+        let uv_len = (self.cfg.width as usize)
+            .checked_mul((self.cfg.height / 2) as usize)
+            .ok_or_else(|| RecordError::EncodeFailed("NV12 UV-plane size overflow".into()))?;
+        let nv12_len = y_len
+            .checked_add(uv_len)
+            .ok_or_else(|| RecordError::EncodeFailed("NV12 total size overflow".into()))?;
         let nv12_len_u32 = u32::try_from(nv12_len).map_err(|_| {
             RecordError::EncodeFailed("NV12 frame byte length exceeds u32".into())
         })?;
@@ -554,7 +611,7 @@ impl MfEncoder {
                     "video IMFMediaBuffer smaller than NV12 frame size".into(),
                 ));
             }
-            // SAFETY: `ptr` is valid for `nv12_len` bytes while `guard` holds the buffer lock.
+            // SAFETY: `ptr` is non-null and valid for `nv12_len` bytes while `guard` holds the lock.
             let dst_nv12 = unsafe { std::slice::from_raw_parts_mut(ptr, nv12_len) };
 
             if clamped_w == 0 || clamped_h == 0 {
@@ -575,9 +632,27 @@ impl MfEncoder {
                 }
 
                 let (_map_guard, mapped) = TextureMapGuard::map_read(ctx, &staging)?;
+                if mapped.pData.is_null() {
+                    return Err(RecordError::EncodeFailed(
+                        "ID3D11DeviceContext::Map returned null pData".into(),
+                    ));
+                }
                 let row_pitch = mapped.RowPitch as usize;
-                let required = (clamped_h as usize - 1) * row_pitch + (clamped_w as usize) * 4;
-                // SAFETY: `mapped.pData` remains mapped for reading until `_map_guard` drops.
+                let min_row_bytes = (clamped_w as usize)
+                    .checked_mul(4)
+                    .ok_or_else(|| RecordError::EncodeFailed("BGRA row bytes overflow".into()))?;
+                if row_pitch < min_row_bytes {
+                    return Err(RecordError::EncodeFailed(format!(
+                        "mapped staging RowPitch ({row_pitch}) smaller than row bytes ({min_row_bytes})"
+                    )));
+                }
+                let required = (clamped_h as usize - 1)
+                    .checked_mul(row_pitch)
+                    .and_then(|off| off.checked_add(min_row_bytes))
+                    .ok_or_else(|| {
+                        RecordError::EncodeFailed("mapped BGRA slice size overflow".into())
+                    })?;
+                // SAFETY: `mapped.pData` is non-null and valid for `required` bytes until `_map_guard` drops.
                 let bgra = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), required) };
                 bgra_to_nv12_bt709_cpu(
                     bgra,
@@ -602,6 +677,13 @@ impl MfEncoder {
             .writer
             .as_ref()
             .ok_or_else(|| RecordError::EncodeFailed("sink writer is closed".into()))?;
+        #[cfg(all(test, feature = "win-integration"))]
+        if self.fail_next_gpu_write_sample {
+            self.fail_next_gpu_write_sample = false;
+            return Err(RecordError::EncodeFailed(
+                "injected GPU WriteSample failure".into(),
+            ));
+        }
         submit_sample(
             writer,
             self.video_stream,
@@ -663,15 +745,13 @@ impl MfEncoder {
     }
 }
 
-fn submit_sample(
-    writer: &IMFSinkWriter,
-    stream_index: u32,
+fn prepare_sample(
     buf: &IMFMediaBuffer,
     timestamp_100ns: i64,
     duration_100ns: i64,
     label: &str,
-) -> Result<(), RecordError> {
-    // SAFETY: `buf` and `sample` are valid MF COM objects and `writer` is open for writing.
+) -> Result<windows::Win32::Media::MediaFoundation::IMFSample, RecordError> {
+    // SAFETY: `buf` and `sample` are valid MF COM objects.
     let sample = unsafe { MFCreateSample() }
         .map_err(|e| RecordError::EncodeFailed(format!("MFCreateSample {label} failed: {e}")))?;
     unsafe {
@@ -684,11 +764,23 @@ fn submit_sample(
         sample.SetSampleDuration(duration_100ns).map_err(|e| {
             RecordError::EncodeFailed(format!("{label} SetSampleDuration failed: {e}"))
         })?;
-        writer.WriteSample(stream_index, &sample).map_err(|e| {
-            RecordError::EncodeFailed(format!("{label} WriteSample failed: {e}"))
-        })?;
     }
-    Ok(())
+    Ok(sample)
+}
+
+fn submit_sample(
+    writer: &IMFSinkWriter,
+    stream_index: u32,
+    buf: &IMFMediaBuffer,
+    timestamp_100ns: i64,
+    duration_100ns: i64,
+    label: &str,
+) -> Result<(), RecordError> {
+    let sample = prepare_sample(buf, timestamp_100ns, duration_100ns, label)?;
+    // SAFETY: `writer` is open for writing and `sample` is prepared.
+    unsafe { writer.WriteSample(stream_index, &sample) }.map_err(|e| {
+        RecordError::EncodeFailed(format!("{label} WriteSample failed: {e}"))
+    })
 }
 
 #[inline]
@@ -746,17 +838,12 @@ fn build_h264_output_type(cfg: VideoEncoderConfig) -> Result<IMFMediaType, Recor
     Ok(mt)
 }
 
-fn build_nv12_input_type(
-    cfg: VideoEncoderConfig,
-    set_default_stride: bool,
-) -> Result<IMFMediaType, RecordError> {
+fn build_nv12_input_type(cfg: VideoEncoderConfig) -> Result<IMFMediaType, RecordError> {
     let mt = build_base_video_type(&MFVideoFormat_NV12, cfg, "NV12")?;
-    if set_default_stride {
-        // SAFETY: `mt` is a valid video `IMFMediaType`.
-        unsafe {
-            mt.SetUINT32(&MF_MT_DEFAULT_STRIDE, cfg.width)
-                .map_err(|e| RecordError::EncoderInit(format!("NV12 DEFAULT_STRIDE failed: {e}")))?;
-        }
+    // SAFETY: `mt` is a valid video `IMFMediaType`.
+    unsafe {
+        mt.SetUINT32(&MF_MT_DEFAULT_STRIDE, cfg.width)
+            .map_err(|e| RecordError::EncoderInit(format!("NV12 DEFAULT_STRIDE failed: {e}")))?;
     }
     Ok(mt)
 }
@@ -1159,6 +1246,199 @@ mod tests {
         assert_eq!(
             unsafe { video_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
             MFVideoFormat_H264
+        );
+    }
+
+    #[test]
+    fn mf_encoder_first_frame_gpu_fallback_reopens_cpu_writer_and_writes_valid_mp4() {
+        let _com = ComMtaGuard::init();
+        let _mf = MfStartupGuard::init();
+        let (device, ctx) = create_test_d3d_device();
+
+        let path = unique_temp_mp4("gpu-first-frame-fallback");
+        let _cleanup = TempFileCleanup(path.clone());
+
+        let cfg = VideoEncoderConfig {
+            width: 320,
+            height: 180,
+            fps: 60,
+            bitrate: 1_500_000,
+            has_audio: true,
+        };
+        let mut encoder = MfEncoder::create(&path, &device, cfg).expect("MfEncoder::create");
+        encoder.inject_next_gpu_convert_failure();
+
+        let tex_full = create_bgra_texture(&device, 320, 180, 255, 0, 0);
+        let tex_resized = create_bgra_texture(&device, 200, 180, 0, 0, 255);
+        let dur = 10_000_000i64 / 60;
+        let silence_20ms = vec![0i16; 1920];
+
+        let mut audio_ts = 0i64;
+        for i in 0..5i64 {
+            encoder
+                .write_bgra_texture(&ctx, &tex_full, (320, 180), i * dur, dur)
+                .expect("first-frame fallback frame should succeed");
+            encoder
+                .write_audio_pcm_i16(&silence_20ms, audio_ts)
+                .expect("audio after fallback should succeed");
+            audio_ts += 200_000;
+        }
+        for i in 5..10i64 {
+            encoder
+                .write_bgra_texture(&ctx, &tex_resized, (200, 180), i * dur, dur)
+                .expect("resized CPU frame after fallback should succeed");
+            encoder
+                .write_audio_pcm_i16(&silence_20ms, audio_ts)
+                .expect("audio after resize should succeed");
+            audio_ts += 200_000;
+        }
+
+        assert!(
+            !encoder.is_gpu_active(),
+            "first-frame GPU failure should switch encoder to CPU path"
+        );
+        assert_eq!(encoder.finalize().expect("finalize should succeed"), 10);
+
+        let url = HSTRING::from(path.as_os_str());
+        let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
+            .expect("SourceReader should open first-frame fallback MP4");
+        let video_type = unsafe {
+            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
+        }
+        .expect("video native type");
+        assert_eq!(
+            unsafe { video_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
+            MFVideoFormat_H264
+        );
+        let audio_type = unsafe {
+            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0)
+        }
+        .expect("audio native type");
+        assert_eq!(
+            unsafe { audio_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
+            MFAudioFormat_AAC
+        );
+    }
+
+    #[test]
+    fn mf_encoder_mid_stream_gpu_convert_failure_falls_back_to_cpu_into_existing_writer() {
+        let _com = ComMtaGuard::init();
+        let _mf = MfStartupGuard::init();
+        let (device, ctx) = create_test_d3d_device();
+
+        let path = unique_temp_mp4("gpu-mid-stream-fallback");
+        let _cleanup = TempFileCleanup(path.clone());
+
+        let cfg = VideoEncoderConfig {
+            width: 320,
+            height: 180,
+            fps: 60,
+            bitrate: 1_500_000,
+            has_audio: true,
+        };
+        let mut encoder = MfEncoder::create(&path, &device, cfg).expect("MfEncoder::create");
+        let tex_full = create_bgra_texture(&device, 320, 180, 0, 255, 0);
+        let tex_resized = create_bgra_texture(&device, 200, 180, 0, 0, 255);
+        let dur = 10_000_000i64 / 60;
+        let silence_20ms = vec![0i16; 1920];
+
+        let mut audio_ts = 0i64;
+        for i in 0..5i64 {
+            encoder
+                .write_bgra_texture(&ctx, &tex_full, (320, 180), i * dur, dur)
+                .expect("initial GPU frames should succeed");
+            encoder
+                .write_audio_pcm_i16(&silence_20ms, audio_ts)
+                .expect("initial audio should succeed");
+            audio_ts += 200_000;
+        }
+
+        // Simulate mid-stream GpuVideoProcessor failure after frames and audio are committed.
+        encoder.inject_next_gpu_convert_failure();
+        for i in 5..10i64 {
+            encoder
+                .write_bgra_texture(&ctx, &tex_resized, (200, 180), i * dur, dur)
+                .expect("mid-stream CPU fallback frame into existing writer should succeed");
+            encoder
+                .write_audio_pcm_i16(&silence_20ms, audio_ts)
+                .expect("audio after mid-stream fallback should succeed");
+            audio_ts += 200_000;
+        }
+
+        assert!(
+            !encoder.is_gpu_active(),
+            "mid-stream gpu_proc failure should disable GPU path"
+        );
+        assert_eq!(encoder.finalize().expect("finalize should succeed"), 10);
+
+        let url = HSTRING::from(path.as_os_str());
+        let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
+            .expect("SourceReader should open mid-stream fallback MP4");
+        let video_type = unsafe {
+            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
+        }
+        .expect("video native type");
+        assert_eq!(
+            unsafe { video_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
+            MFVideoFormat_H264
+        );
+        let audio_type = unsafe {
+            reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0)
+        }
+        .expect("audio native type");
+        assert_eq!(
+            unsafe { audio_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap(),
+            MFAudioFormat_AAC
+        );
+
+        let mut flags = 0u32;
+        let mut sample = None;
+        unsafe {
+            reader.ReadSample(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                0,
+                None,
+                Some(&mut flags),
+                None,
+                Some(&mut sample),
+            )
+        }
+        .expect("ReadSample video after mid-stream fallback");
+        assert!(sample.is_some(), "MP4 must contain readable video sample");
+    }
+
+    #[test]
+    fn mf_encoder_mid_stream_gpu_write_sample_failure_propagates_error() {
+        let _com = ComMtaGuard::init();
+        let _mf = MfStartupGuard::init();
+        let (device, ctx) = create_test_d3d_device();
+
+        let path = unique_temp_mp4("gpu-mid-stream-writesample-err");
+        let _cleanup = TempFileCleanup(path.clone());
+
+        let cfg = VideoEncoderConfig {
+            width: 320,
+            height: 180,
+            fps: 60,
+            bitrate: 1_500_000,
+            has_audio: false,
+        };
+        let mut encoder = MfEncoder::create(&path, &device, cfg).expect("MfEncoder::create");
+        if !encoder.is_gpu_active() {
+            return;
+        }
+
+        let tex = create_bgra_texture(&device, 320, 180, 0, 255, 0);
+        let dur = 10_000_000i64 / 60;
+        encoder
+            .write_bgra_texture(&ctx, &tex, (320, 180), 0, dur)
+            .expect("frame 0 GPU should succeed");
+
+        encoder.inject_next_gpu_write_sample_failure();
+        let res = encoder.write_bgra_texture(&ctx, &tex, (320, 180), dur, dur);
+        assert!(
+            matches!(res, Err(RecordError::EncodeFailed(_))),
+            "mid-stream WriteSample failure must propagate instead of masking: {res:?}"
         );
     }
 }

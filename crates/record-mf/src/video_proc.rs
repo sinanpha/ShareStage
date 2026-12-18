@@ -188,6 +188,8 @@ pub(crate) struct GpuVideoProcessor {
     nv12_bind_flags: u32,
     copy_bgra_tex: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)>,
     black_bgra_tex: Option<ID3D11Texture2D>,
+    #[cfg(all(test, feature = "win-integration"))]
+    pub(crate) fail_next_convert: bool,
 }
 
 impl GpuVideoProcessor {
@@ -291,6 +293,8 @@ impl GpuVideoProcessor {
             nv12_bind_flags,
             copy_bgra_tex: None,
             black_bgra_tex: None,
+            #[cfg(all(test, feature = "win-integration"))]
+            fail_next_convert: false,
         })
     }
 
@@ -301,6 +305,14 @@ impl GpuVideoProcessor {
         src_tex: &ID3D11Texture2D,
         content_size: (u32, u32),
     ) -> Result<ID3D11Texture2D, RecordError> {
+        #[cfg(all(test, feature = "win-integration"))]
+        if self.fail_next_convert {
+            self.fail_next_convert = false;
+            return Err(RecordError::EncodeFailed(
+                "injected gpu_proc conversion failure".into(),
+            ));
+        }
+
         let mut src_desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `src_tex` is a valid `ID3D11Texture2D` and `src_desc` is stack-allocated.
         unsafe {

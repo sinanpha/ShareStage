@@ -910,10 +910,20 @@ impl HudWindowSet {
             let (cw, ch) = client_size_f32(s.cc.hwnd);
             let max_scroll = compute_control_center_max_scroll(&s.model, cw, ch, s.cc.scale);
             s.model.clamp_scroll_y(max_scroll);
+            let pill_tip_target_present = s.model.pill_tooltip().is_some()
+                && s.model.hover.is_some_and(|target| {
+                    compute_pill_layout(&s.model, s.pill.scale)
+                        .2
+                        .iter()
+                        .any(|r| r.target == target)
+                });
+            if s.model.pill_tooltip().is_some() && !pill_tip_target_present {
+                s.model.hover = None;
+            }
             (
                 [s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd],
                 !s.pill.hwnd.is_invalid(),
-                s.model.pip_hovered || s.model.pill_tooltip().is_some(),
+                s.model.pip_hovered || pill_tip_target_present,
             )
         };
         if need_pill_resize {
@@ -1483,7 +1493,7 @@ fn sync_cc_width(storage: &Rc<HudStorage>) {
         let w = (control_center_logical_width(&s.model) * s.cc.scale).round() as i32;
         (s.cc.hwnd, w)
     };
-    if hwnd.is_invalid() || unsafe { IsZoomed(hwnd).as_bool() } {
+    if hwnd.is_invalid() || unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
         return;
     }
     let mut rc = RECT::default();
@@ -1524,6 +1534,9 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
         return;
     }
     apply_window_opacity(hwnd, opacity);
+    if unsafe { IsIconic(hwnd).as_bool() } {
+        return;
+    }
     // The bar grows with its state (a minimized source adds a Restore button): keep the grown
     // bar inside its monitor's work area, or its last buttons end up off the screen edge.
     let mut cur_rc = RECT::default();
@@ -1734,16 +1747,29 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
 
     // A hover hint: small, centered under the button it names.
     let (w, h, x, y) = if let Some((text, target)) = tip {
-        let (tw, th) = tooltip_size(&text, scale);
-        let (tw, th) = (tw as i32, th as i32);
         let btn_cx = {
             let s = unsafe { &*storage.inner.get() };
             compute_pill_layout(&s.model, scale)
                 .2
                 .iter()
                 .find(|r| r.target == target)
-                .map_or(0, |r| (r.rect.x + r.rect.width / 2.0).round() as i32)
+                .map(|r| (r.rect.x + r.rect.width / 2.0).round() as i32)
         };
+        let Some(btn_cx) = btn_cx else {
+            storage.with_mut(|s| {
+                if s.model.hover == Some(target) {
+                    s.model.hover = None;
+                }
+            });
+            if unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
+                unsafe {
+                    let _ = ShowWindow(pip_hwnd, SW_HIDE);
+                }
+            }
+            return;
+        };
+        let (tw, th) = tooltip_size(&text, scale);
+        let (tw, th) = (tw as i32, th as i32);
         let (x, y) = clamp_rect_origin(
             pill_rc.left + btn_cx - tw / 2,
             below_or_above(th),
@@ -2949,6 +2975,155 @@ mod tests {
         hud.model_mut().record_status = RecordUiStatus::Idle;
         hud.invalidate_all();
         assert_eq!(win_w(pill_hwnd), w_idle);
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn sync_ignores_minimized_windows_and_hides_stale_recording_tooltip() {
+        use crate::model::RecordUiStatus;
+        use std::path::PathBuf;
+
+        let mut model = UiModel::new_for_test();
+        model.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 15_000,
+        };
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let (cc_hwnd, pill_hwnd, pip_hwnd) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            (s.cc.hwnd, s.pill.hwnd, s.pip.hwnd)
+        };
+        let rect_of = |hwnd: HWND| {
+            let mut rc = RECT::default();
+            unsafe { GetWindowRect(hwnd, &mut rc).expect("GetWindowRect") };
+            rc
+        };
+
+        // 1. Minimized Control Center keeps its iconic bounds when recording status widens header.
+        hud.show_control_center();
+        unsafe {
+            let _ = ShowWindow(cc_hwnd, SW_MINIMIZE);
+        }
+        assert!(unsafe { IsIconic(cc_hwnd).as_bool() });
+        let cc_iconic_rc = rect_of(cc_hwnd);
+        hud.model_mut().record_status = RecordUiStatus::Idle;
+        hud.invalidate_all();
+        assert!(unsafe { IsIconic(cc_hwnd).as_bool() });
+        assert_eq!(rect_of(cc_hwnd), cc_iconic_rc);
+
+        // 2. Minimized Floating Pill keeps its iconic bounds when recording status changes.
+        hud.collapse_to_pill();
+        unsafe {
+            let _ = ShowWindow(pill_hwnd, SW_SHOWMINNOACTIVE);
+        }
+        assert!(unsafe { IsIconic(pill_hwnd).as_bool() });
+        let pill_iconic_rc = rect_of(pill_hwnd);
+        hud.model_mut().record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 25_000,
+        };
+        hud.invalidate_all();
+        assert!(unsafe { IsIconic(pill_hwnd).as_bool() });
+        assert_eq!(rect_of(pill_hwnd), pill_iconic_rc);
+
+        // 3. Tooltip on PillRecordStop hides cleanly when PillRecordStop disappears.
+        hud.show_pill();
+        let stop_rect = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            s.layout_rects_for_hwnd(SurfaceKind::FloatingPill)
+                .into_iter()
+                .find(|r| r.target == Target::PillRecordStop)
+                .expect("PillRecordStop")
+                .rect
+        };
+        let lp = |x: f32, y: f32| {
+            LPARAM((((y as i32) & 0xFFFF) << 16) as isize | ((x as i32) & 0xFFFF) as isize)
+        };
+        unsafe {
+            SendMessageW(
+                pill_hwnd,
+                WM_MOUSEMOVE,
+                None,
+                Some(lp(
+                    stop_rect.x + stop_rect.width * 0.5,
+                    stop_rect.y + stop_rect.height * 0.5,
+                )),
+            );
+        }
+        assert_eq!(hud.model().hover, Some(Target::PillRecordStop));
+        assert!(hud.is_pip_visible());
+        assert!(unsafe { IsWindowVisible(pip_hwnd).as_bool() });
+
+        hud.model_mut().record_status = RecordUiStatus::Saved {
+            path: PathBuf::from(r"C:\Videos\ShareStage\demo.mp4"),
+        };
+        hud.invalidate_all();
+        assert_eq!(hud.model().hover, None);
+        assert!(!hud.is_pip_visible());
+        assert!(
+            !unsafe { IsWindowVisible(pip_hwnd).as_bool() },
+            "stale PillRecordStop tooltip must hide when switching to Saved"
+        );
+
+        // Also verify hovering PillRecordSavedOpen -> Idle hides tooltip, and calling
+        // sync_pip_flyout directly with a stale missing target hides pip_hwnd rather than x=0.
+        let saved_rect = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            s.layout_rects_for_hwnd(SurfaceKind::FloatingPill)
+                .into_iter()
+                .find(|r| r.target == Target::PillRecordSavedOpen)
+                .expect("PillRecordSavedOpen")
+                .rect
+        };
+        unsafe {
+            SendMessageW(
+                pill_hwnd,
+                WM_MOUSEMOVE,
+                None,
+                Some(lp(
+                    saved_rect.x + saved_rect.width * 0.5,
+                    saved_rect.y + saved_rect.height * 0.5,
+                )),
+            );
+        }
+        assert!(hud.is_pip_visible());
+
+        hud.model_mut().record_status = RecordUiStatus::Idle;
+        // Direct sync_pip_flyout with stale hover must hide pip_hwnd cleanly and clear hover.
+        sync_pip_flyout(&hud.storage);
+        assert_eq!(hud.model().hover, None);
+        assert!(!hud.is_pip_visible());
+        assert!(!unsafe { IsWindowVisible(pip_hwnd).as_bool() });
+
+        // Show tooltip on PillPin, then switch hover to a stale recording target and verify invalidate_all hides it.
+        let pin_rect = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            s.layout_rects_for_hwnd(SurfaceKind::FloatingPill)
+                .into_iter()
+                .find(|r| r.target == Target::PillPin)
+                .expect("PillPin")
+                .rect
+        };
+        unsafe {
+            SendMessageW(
+                pill_hwnd,
+                WM_MOUSEMOVE,
+                None,
+                Some(lp(
+                    pin_rect.x + pin_rect.width * 0.5,
+                    pin_rect.y + pin_rect.height * 0.5,
+                )),
+            );
+        }
+        assert!(hud.is_pip_visible());
+        hud.model_mut().hover = Some(Target::PillRecordStop);
+        hud.invalidate_all();
+        assert_eq!(hud.model().hover, None);
+        assert!(!hud.is_pip_visible());
+        assert!(!unsafe { IsWindowVisible(pip_hwnd).as_bool() });
     }
 
     #[cfg(feature = "win-integration")]

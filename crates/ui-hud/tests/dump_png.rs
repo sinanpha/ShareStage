@@ -251,8 +251,10 @@ fn dump_png() {
                     &out,
                 );
             }
-            {
+            // While recording, with the bar's mic button on and off.
+            for (mic_on, name) in [(true, "pill_recording"), (false, "pill_recording_mic_off")] {
                 let mut m = populated_model();
+                m.config.recording.capture_mic = mic_on;
                 m.record_status = RecordUiStatus::Recording {
                     hwnd: WindowId(101),
                     title: sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel"),
@@ -263,7 +265,7 @@ fn dump_png() {
                 paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
-                    &out_dir.join(format!("pill_recording-{theme_name}-{scale_name}.png")),
+                    &out_dir.join(format!("{name}-{theme_name}-{scale_name}.png")),
                     &out,
                 );
             }

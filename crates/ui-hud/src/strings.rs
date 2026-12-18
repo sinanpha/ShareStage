@@ -320,6 +320,8 @@ define_strings! {
     TIP_RECORD_PAUSED = "Đang tạm dừng vì phát hiện nội dung riêng tư" | "Paused automatically for a private window title" | "检测到私密窗口标题，已自动暂停录制" | "非公開のウィンドウタイトルを検出したため自動一時停止中" | "비공개 창 제목이 감지되어 자동으로 일시 중지됨";
     TIP_RECORD_FINALIZING = "Đang hoàn tất và lưu file MP4" | "Finalizing and saving the MP4 file" | "正在完成并保存 MP4 文件" | "MP4 ファイルを仕上げて保存中" | "MP4 파일을 마무리하고 저장하는 중";
     TIP_RECORD_STOP = "Dừng quay" | "Stop recording" | "停止录制" | "録画を停止" | "녹화 중지";
+    TIP_MIC_TURN_OFF = "Tắt mic" | "Turn off mic" | "关闭麦克风" | "マイクをオフ" | "마이크 끄기";
+    TIP_MIC_TURN_ON = "Bật mic" | "Turn on mic" | "打开麦克风" | "マイクをオン" | "마이크 켜기";
     TIP_RECORD_SAVED_OPEN = "Đã lưu video — mở thư mục chứa file" | "Video saved — open folder" | "视频已保存 — 打开所在文件夹" | "動画を保存しました — フォルダーを開く" | "동영상 저장됨 — 폴더 열기";
     PIP_OUTPUT_BOTH = "Đang phát tới HDMI và Meet" | "Presenting to HDMI and Meet" | "正在输出到 HDMI 和 Meet" | "HDMI と Meet に出力中" | "HDMI와 Meet로 출력 중";
     PIP_OUTPUT_HDMI = "Đang phát tới HDMI" | "Presenting to HDMI" | "正在输出到 HDMI" | "HDMI に出力中" | "HDMI로 출력 중";

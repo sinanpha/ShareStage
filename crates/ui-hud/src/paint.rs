@@ -74,6 +74,7 @@ const GLYPH_PAUSE: char = '\u{E769}';
 const GLYPH_PLAY: char = '\u{E768}';
 const GLYPH_HIDE: char = '\u{ED1A}';
 const GLYPH_MIC: char = '\u{E720}';
+const GLYPH_MIC_OFF: char = '\u{EC54}';
 const GLYPH_CHECK: char = '\u{E73E}';
 const GLYPH_FOLDER: char = '\u{E8B7}';
 
@@ -2680,6 +2681,28 @@ fn paint_pill_controls(
         }
     }
 
+    if let Some(r) = find_rect(rects, Target::PillRecordMic) {
+        // On: the plain mic in the text color; off: the struck-through mic, dimmed.
+        let mic_on = model.config.recording.capture_mic;
+        let finalizing = matches!(model.record_status, RecordUiStatus::Finalizing);
+        let (kind, ink) = if finalizing {
+            (ButtonKind::Disabled, cx.pal.text_on_accent_disabled)
+        } else if mic_on {
+            (ButtonKind::Secondary, cx.pal.text)
+        } else {
+            (ButtonKind::Secondary, cx.pal.text2)
+        };
+        draw_button(pm, cx, r, "", kind, Target::PillRecordMic);
+        draw_glyph_centered(
+            pm,
+            cx.fs(13.0),
+            if mic_on { GLYPH_MIC } else { GLYPH_MIC_OFF },
+            r.x + r.width * 0.5,
+            r.y + r.height * 0.5,
+            ink,
+        );
+    }
+
     if let Some(r) = find_rect(rects, Target::PillRecordStop) {
         let finalizing = matches!(model.record_status, RecordUiStatus::Finalizing);
         let kind = if finalizing {
@@ -3282,7 +3305,7 @@ fn paint_quick_switcher_inner(
 
             if let Some(mic_r) = find_rect(rects, Target::SwitcherToggleMic) {
                 let mic_on = model.config.recording.capture_mic;
-                let mic_disabled = model.record_status.is_active();
+                let mic_disabled = matches!(model.record_status, RecordUiStatus::Finalizing);
                 let mic_label = if mic_on {
                     strings::SWITCHER_MIC_ON.get()
                 } else {

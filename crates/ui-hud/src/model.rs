@@ -272,6 +272,8 @@ pub enum Target {
     PillFreeze,
     PillCurtain,
     PillRecordChip,
+    /// Recording cluster on the bar: turns the microphone on or off, also mid-recording.
+    PillRecordMic,
     PillRecordStop,
     PillRecordSavedOpen,
     /// Switcher top row: HDMI projector on/off.
@@ -490,6 +492,10 @@ impl UiModel {
                 };
                 (tip, "")
             }
+            Target::PillRecordMic if self.config.recording.capture_mic => {
+                (strings::TIP_MIC_TURN_OFF.get(), "")
+            }
+            Target::PillRecordMic => (strings::TIP_MIC_TURN_ON.get(), ""),
             Target::PillRecordStop => (strings::TIP_RECORD_STOP.get(), keys.toggle_record.as_str()),
             Target::PillRecordSavedOpen => (strings::TIP_RECORD_SAVED_OPEN.get(), ""),
             Target::PillPin if self.config.general.pill_pinned => {
@@ -633,6 +639,17 @@ impl UiModel {
         self.is_app_hidden(entry)
             || (matches!(entry.decision, PrivacyDecision::Blocked { .. })
                 && self.unlock_rule(entry).is_none())
+    }
+
+    /// Turns the recording microphone on or off and saves the config right away; works
+    /// before and during a recording, but not while the file is being saved.
+    pub fn toggle_record_mic(&mut self) -> Vec<UiCommand> {
+        if matches!(self.record_status, RecordUiStatus::Finalizing) {
+            return Vec::new();
+        }
+        vec![self.persist_config(|cfg| {
+            cfg.recording.capture_mic = !cfg.recording.capture_mic;
+        })]
     }
 
     /// Applies `mutate` to the config at once (the switcher reflects it immediately) and asks
@@ -1504,15 +1521,7 @@ impl UiModel {
                 };
                 Vec::new()
             }
-            Target::SwitcherToggleMic => {
-                if self.record_status.is_active() {
-                    Vec::new()
-                } else {
-                    vec![self.persist_config(|cfg| {
-                        cfg.recording.capture_mic = !cfg.recording.capture_mic;
-                    })]
-                }
-            }
+            Target::SwitcherToggleMic | Target::PillRecordMic => self.toggle_record_mic(),
             Target::SwitcherHeaderStopRecord => {
                 let mut cmds = vec![UiCommand::StopRecording];
                 self.close_switcher(&mut cmds);
@@ -3218,14 +3227,15 @@ mod tests {
         assert_eq!(mic_cmds, vec![UiCommand::SaveConfig(m.config.clone())]);
         m.busy_keys.clear();
 
-        // Mic toggle is ignored while actively recording / paused / finalizing.
+        // Mic toggle keeps working while recording (see `mic_toggles_any_time_except_while_saving`).
         m.record_status = RecordUiStatus::Recording {
             hwnd: WindowId(101),
             title: "Bao_cao_Q4.xlsx - Excel".to_string(),
             elapsed_ms: 5_000,
         };
-        assert!(m.activate_target(Target::SwitcherToggleMic).is_empty());
-        assert!(m.config.recording.capture_mic);
+        assert_eq!(m.activate_target(Target::SwitcherToggleMic).len(), 1);
+        assert!(!m.config.recording.capture_mic);
+        m.busy_keys.clear();
 
         // A click on the row itself does nothing in the Record tab, even on the row being recorded.
         assert!(m.activate_target(Target::SwitcherSelectSafe(0)).is_empty());
@@ -3547,5 +3557,76 @@ mod tests {
         m.hover = Some(Target::PillRecordSavedOpen);
         let tip_saved = m.pill_tooltip().expect("saved folder tooltip");
         assert!(!tip_saved.is_empty() && !tip_saved.contains('!'));
+    }
+
+    #[test]
+    fn mic_toggles_any_time_except_while_saving() {
+        let mut m = UiModel::new_for_test();
+        m.switcher_mode = SwitcherMode::Record;
+
+        // Flips `capture_mic` once and saves the config right away.
+        let expect_flip = |m: &mut UiModel, target: Target, ctx: &str| {
+            let before = m.config.recording.capture_mic;
+            let cmds = m.activate_target(target);
+            assert_eq!(m.config.recording.capture_mic, !before, "{ctx}: {target:?}");
+            assert_eq!(
+                cmds,
+                vec![UiCommand::SaveConfig(m.config.clone())],
+                "{ctx}: {target:?}"
+            );
+            m.busy_keys.clear();
+        };
+
+        // Idle: the switcher toggle works.
+        assert!(!m.config.recording.capture_mic);
+        expect_flip(&mut m, Target::SwitcherToggleMic, "idle");
+        assert!(m.config.recording.capture_mic);
+
+        // Recording and auto-paused: both the switcher toggle and the bar button work.
+        for status in [
+            RecordUiStatus::Recording {
+                hwnd: WindowId(101),
+                title: "Excel".to_string(),
+                elapsed_ms: 12_000,
+            },
+            RecordUiStatus::AutoPausedPrivacy {
+                hwnd: WindowId(101),
+                title: "Zalo".to_string(),
+                elapsed_ms: 12_000,
+                rule_label: "zalo.exe".to_string(),
+            },
+        ] {
+            m.record_status = status.clone();
+            let ctx = format!("{status:?}");
+            expect_flip(&mut m, Target::SwitcherToggleMic, &ctx);
+            expect_flip(&mut m, Target::PillRecordMic, &ctx);
+            expect_flip(&mut m, Target::PillRecordMic, &ctx);
+        }
+
+        // Saving the file: neither does anything.
+        m.record_status = RecordUiStatus::Finalizing;
+        let before = m.config.recording.capture_mic;
+        assert!(m.activate_target(Target::SwitcherToggleMic).is_empty());
+        assert!(m.activate_target(Target::PillRecordMic).is_empty());
+        assert!(m.toggle_record_mic().is_empty());
+        assert_eq!(m.config.recording.capture_mic, before);
+
+        // The bar button's tooltip names what a click does.
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 12_000,
+        };
+        m.hover = Some(Target::PillRecordMic);
+        m.config.recording.capture_mic = true;
+        assert_eq!(
+            m.pill_tooltip().as_deref(),
+            Some(strings::TIP_MIC_TURN_OFF.get())
+        );
+        m.config.recording.capture_mic = false;
+        assert_eq!(
+            m.pill_tooltip().as_deref(),
+            Some(strings::TIP_MIC_TURN_ON.get())
+        );
     }
 }

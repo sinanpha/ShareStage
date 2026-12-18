@@ -287,9 +287,20 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                         &mut local_overlaps,
                     );
                     if n == 80 {
-                        let mut ppm =
-                            Pixmap::new(pw.ceil() as u32, ph.ceil() as u32).expect("pill pixmap");
-                        paint_floating_pill(&mut ppm.as_mut(), &m, &prects, &theme, true, scale);
+                        // The recording cluster's mic button in both states.
+                        for mic_on in [true, false] {
+                            m.config.recording.capture_mic = mic_on;
+                            let mut ppm = Pixmap::new(pw.ceil() as u32, ph.ceil() as u32)
+                                .expect("pill pixmap");
+                            paint_floating_pill(
+                                &mut ppm.as_mut(),
+                                &m,
+                                &prects,
+                                &theme,
+                                true,
+                                scale,
+                            );
+                        }
                     }
 
                     for tab in [

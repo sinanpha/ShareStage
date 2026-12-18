@@ -792,6 +792,7 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
         curtain_w: f32,
         extra_w: f32,
         rec_chip_w: f32,
+        rec_mic_w: f32,
         rec_stop_w: f32,
         rec_saved_w: f32,
         gap: f32,
@@ -810,6 +811,7 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
             curtain_w: 28.0,
             extra_w: 74.0,
             rec_chip_w: 74.0,
+            rec_mic_w: 28.0,
             rec_stop_w: 28.0,
             rec_saved_w: 56.0,
             gap: 3.0,
@@ -828,6 +830,7 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
             curtain_w: 50.0,
             extra_w: 74.0,
             rec_chip_w: 88.0,
+            rec_mic_w: 32.0,
             rec_stop_w: 32.0,
             rec_saved_w: 136.0,
             gap: 4.0,
@@ -889,10 +892,17 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
                 focusable: true,
             });
             x += r.rec_chip_w + r.gap;
+            let saving = matches!(model.record_status, RecordUiStatus::Finalizing);
+            rects.push(LayoutRect {
+                target: Target::PillRecordMic,
+                rect: snap_rect(x, r.btn_y, r.rec_mic_w, r.btn_h, scale),
+                focusable: !saving,
+            });
+            x += r.rec_mic_w + r.gap;
             rects.push(LayoutRect {
                 target: Target::PillRecordStop,
                 rect: snap_rect(x, r.btn_y, r.rec_stop_w, r.btn_h, scale),
-                focusable: !matches!(model.record_status, RecordUiStatus::Finalizing),
+                focusable: !saving,
             });
             x += r.rec_stop_w + r.gap;
         }
@@ -1003,7 +1013,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             header_controls.push(LayoutRect {
                 target: Target::SwitcherToggleMic,
                 rect: snap_rect(mic_x, y + 4.0, SWITCHER_MIC_W, 32.0, scale),
-                focusable: !model.record_status.is_active(),
+                focusable: !matches!(model.record_status, RecordUiStatus::Finalizing),
             });
         }
     }
@@ -1546,7 +1556,20 @@ mod tests {
                 assert!(arects
                     .iter()
                     .any(|r| r.target == Target::SwitcherRecordSafe(0)));
+                // The mic stays usable while recording.
+                assert!(arects
+                    .iter()
+                    .any(|r| r.target == Target::SwitcherToggleMic && r.focusable));
             }
+
+            // While the file is saving the mic toggle is shown but inert.
+            let mut m_saving = UiModel::new_for_test();
+            m_saving.switcher_mode = SwitcherMode::Record;
+            m_saving.record_status = RecordUiStatus::Finalizing;
+            let (_, _, frects) = compute_switcher_layout(&m_saving, scale);
+            assert!(frects
+                .iter()
+                .any(|r| r.target == Target::SwitcherToggleMic && !r.focusable));
         }
     }
 
@@ -1644,6 +1667,7 @@ mod tests {
                     match status {
                         RecordUiStatus::Idle => {
                             assert!(!bar_order.contains(&Target::PillRecordChip));
+                            assert!(!bar_order.contains(&Target::PillRecordMic));
                             assert!(!bar_order.contains(&Target::PillRecordStop));
                             assert!(!bar_order.contains(&Target::PillRecordSavedOpen));
                         }
@@ -1654,6 +1678,10 @@ mod tests {
                                 .iter()
                                 .position(|t| *t == Target::PillRecordChip)
                                 .expect("PillRecordChip");
+                            let mic_idx = bar_order
+                                .iter()
+                                .position(|t| *t == Target::PillRecordMic)
+                                .expect("PillRecordMic");
                             let stop_idx = bar_order
                                 .iter()
                                 .position(|t| *t == Target::PillRecordStop)
@@ -1662,9 +1690,23 @@ mod tests {
                                 .iter()
                                 .position(|t| *t == Target::PillPin)
                                 .expect("PillPin");
-                            assert_eq!(stop_idx, chip_idx + 1);
+                            // [● 03:25] [mic] [■], then the window buttons.
+                            assert_eq!(mic_idx, chip_idx + 1);
+                            assert_eq!(stop_idx, mic_idx + 1);
                             assert_eq!(pin_idx, stop_idx + 1);
                             assert!(!bar_order.contains(&Target::PillRecordSavedOpen));
+                            // The mic button is a stop-sized square, inert while saving.
+                            let finalizing = matches!(status, RecordUiStatus::Finalizing);
+                            for rs in [&bar_rects, &cc_rects] {
+                                let mic = rs
+                                    .iter()
+                                    .find(|r| r.target == Target::PillRecordMic)
+                                    .expect("PillRecordMic rect");
+                                let stop = rect_of(rs, Target::PillRecordStop);
+                                assert_eq!(mic.focusable, !finalizing, "{status:?} x{scale}");
+                                assert!((mic.rect.width - stop.width).abs() < 0.01);
+                                assert!((mic.rect.height - stop.height).abs() < 0.01);
+                            }
                         }
                         RecordUiStatus::Saved { .. } => {
                             let saved_idx = bar_order
@@ -1677,6 +1719,7 @@ mod tests {
                                 .expect("PillPin");
                             assert_eq!(pin_idx, saved_idx + 1);
                             assert!(!bar_order.contains(&Target::PillRecordChip));
+                            assert!(!bar_order.contains(&Target::PillRecordMic));
                             assert!(!bar_order.contains(&Target::PillRecordStop));
                         }
                     }

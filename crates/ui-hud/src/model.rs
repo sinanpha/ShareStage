@@ -278,8 +278,10 @@ pub enum Target {
     SwitcherHdmi,
     /// Switcher top row: Meet window on/off.
     SwitcherTeams,
-    SwitcherOpenRecord,
-    SwitcherBackToPresent,
+    /// Switcher mode tab: Present.
+    SwitcherTabPresent,
+    /// Switcher mode tab: Record.
+    SwitcherTabRecord,
     SwitcherToggleMic,
     SwitcherHeaderStopRecord,
     PillPin,
@@ -1485,14 +1487,17 @@ impl UiModel {
             }
             Target::SwitcherHdmi | Target::PresentToggleHdmi => vec![UiCommand::ToggleHdmi],
             Target::SwitcherTeams | Target::PresentToggleTeams => vec![UiCommand::ToggleTeams],
-            Target::SwitcherOpenRecord => {
-                self.switcher_mode = SwitcherMode::Record;
-                self.keyboard_focus = None;
-                Vec::new()
-            }
-            Target::SwitcherBackToPresent => {
-                self.switcher_mode = SwitcherMode::Present;
-                self.keyboard_focus = None;
+            Target::SwitcherTabPresent | Target::SwitcherTabRecord => {
+                self.switcher_mode = if target == Target::SwitcherTabRecord {
+                    SwitcherMode::Record
+                } else {
+                    SwitcherMode::Present
+                };
+                // A keyboard user keeps focus on the activated tab; a click leaves no ring.
+                self.keyboard_focus = match self.keyboard_focus {
+                    Some(Target::SwitcherTabPresent | Target::SwitcherTabRecord) => Some(target),
+                    _ => None,
+                };
                 Vec::new()
             }
             Target::SwitcherToggleMic => {
@@ -3182,13 +3187,24 @@ mod tests {
         assert_eq!(m.record_status, RecordUiStatus::Idle);
 
         // Switching to Record tab and back keeps switcher open (no CloseSwitcher).
-        assert!(m.activate_target(Target::SwitcherOpenRecord).is_empty());
+        assert!(m.activate_target(Target::SwitcherTabRecord).is_empty());
         assert_eq!(m.switcher_mode, SwitcherMode::Record);
-        assert!(m.activate_target(Target::SwitcherBackToPresent).is_empty());
+        // Choosing the tab you are already on changes nothing.
+        assert!(m.activate_target(Target::SwitcherTabRecord).is_empty());
+        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+        assert!(m.activate_target(Target::SwitcherTabPresent).is_empty());
         assert_eq!(m.switcher_mode, SwitcherMode::Present);
 
-        assert!(m.activate_target(Target::SwitcherOpenRecord).is_empty());
-        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+        // A keyboard user who activates a tab keeps focus on that tab.
+        m.keyboard_focus = Some(Target::SwitcherTabPresent);
+        assert!(m.activate_target(Target::SwitcherTabRecord).is_empty());
+        assert_eq!(m.keyboard_focus, Some(Target::SwitcherTabRecord));
+        // A mouse click (no tab focused) leaves no focus ring behind.
+        m.keyboard_focus = None;
+        assert!(m.activate_target(Target::SwitcherTabPresent).is_empty());
+        assert_eq!(m.keyboard_focus, None);
+
+        assert!(m.activate_target(Target::SwitcherTabRecord).is_empty());
 
         // Mic toggle works when Idle and persists immediately.
         assert!(!m.config.recording.capture_mic);

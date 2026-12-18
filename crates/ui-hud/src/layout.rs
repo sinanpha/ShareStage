@@ -90,11 +90,11 @@ pub const SWITCHER_SHORTCUT_W: f32 = 212.0;
 /// Height of the Quick Switcher's top row (output status, explanation, HDMI/Meet toggles).
 pub const SWITCHER_OUTPUT_ROW_H: f32 = 40.0;
 /// Width of each HDMI/Meet toggle in the Quick Switcher.
-pub const SWITCHER_OUTPUT_W: f32 = 68.0;
-/// Width of the `[● Record]` header toggle in the Present tab of the Quick Switcher.
-pub const SWITCHER_RECORD_HEADER_BTN_W: f32 = 84.0;
-/// Width of the `[← Present]` back button in the Record tab of the Quick Switcher.
-pub const SWITCHER_BACK_W: f32 = 108.0;
+pub const SWITCHER_OUTPUT_W: f32 = 84.0;
+/// Width of each half of the `Present | Record` mode tab control in the Quick Switcher header.
+pub const SWITCHER_TAB_W: f32 = 112.0;
+/// Height of the context hint line under the Quick Switcher header row.
+pub const SWITCHER_HINT_ROW_H: f32 = 20.0;
 /// Width of the `[Mic: Off/On]` toggle in the Record tab of the Quick Switcher.
 pub const SWITCHER_MIC_W: f32 = 112.0;
 /// Width of the `[Stop]` header button in the Record tab of the Quick Switcher.
@@ -958,14 +958,22 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
 
     // Top row: mode-specific status/actions on left and right; pushed after the window list so
     // Tab from the search box still goes to the windows first.
-    let mut header_controls = Vec::with_capacity(3);
+    let mut header_controls = Vec::with_capacity(5);
+    header_controls.push(LayoutRect {
+        target: Target::SwitcherTabPresent,
+        rect: snap_rect(pad, y + 4.0, SWITCHER_TAB_W, 32.0, scale),
+        focusable: true,
+    });
+    header_controls.push(LayoutRect {
+        target: Target::SwitcherTabRecord,
+        rect: snap_rect(pad + SWITCHER_TAB_W, y + 4.0, SWITCHER_TAB_W, 32.0, scale),
+        focusable: true,
+    });
     match model.switcher_mode {
         SwitcherMode::Present => {
-            let rec_w = SWITCHER_RECORD_HEADER_BTN_W;
             let teams_w = SWITCHER_OUTPUT_W;
             let hdmi_w = SWITCHER_OUTPUT_W;
-            let rec_x = logical_w - pad - rec_w;
-            let teams_x = rec_x - 6.0 - teams_w;
+            let teams_x = logical_w - pad - teams_w;
             let hdmi_x = teams_x - 6.0 - hdmi_w;
             header_controls.push(LayoutRect {
                 target: Target::SwitcherHdmi,
@@ -977,18 +985,8 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
                 rect: snap_rect(teams_x, y + 4.0, teams_w, 32.0, scale),
                 focusable: true,
             });
-            header_controls.push(LayoutRect {
-                target: Target::SwitcherOpenRecord,
-                rect: snap_rect(rec_x, y + 4.0, rec_w, 32.0, scale),
-                focusable: true,
-            });
         }
         SwitcherMode::Record => {
-            header_controls.push(LayoutRect {
-                target: Target::SwitcherBackToPresent,
-                rect: snap_rect(pad, y + 4.0, SWITCHER_BACK_W, 32.0, scale),
-                focusable: true,
-            });
             let mic_x = logical_w - pad - SWITCHER_MIC_W;
             if matches!(
                 model.record_status,
@@ -1008,7 +1006,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             });
         }
     }
-    y += SWITCHER_OUTPUT_ROW_H + 10.0;
+    y += SWITCHER_OUTPUT_ROW_H + SWITCHER_HINT_ROW_H + 10.0;
 
     // Then the search box across the full width.
     rects.push(LayoutRect {
@@ -1462,21 +1460,31 @@ mod tests {
     }
 
     #[test]
-    fn switcher_record_tab_has_no_overlaps_when_idle_or_recording_across_dpis() {
+    fn switcher_header_tabs_and_toggles_have_no_overlaps_across_dpis() {
         use crate::model::{RecordUiStatus, SwitcherMode};
 
+        let check_tabs = |rects: &[LayoutRect], scale: f32| {
+            let tp = rect_of(rects, Target::SwitcherTabPresent);
+            let tr = rect_of(rects, Target::SwitcherTabRecord);
+            assert!((tp.x + tp.width - tr.x).abs() <= 1.0, "tabs touch");
+            assert_eq!(tp.y, tr.y);
+            let search = rect_of(rects, Target::SwitcherSearchInput);
+            assert!(search.y >= tp.y + tp.height + SWITCHER_HINT_ROW_H * scale - 1.0);
+        };
+
         for scale in [1.0f32, 1.25, 1.5, 2.0] {
-            // Present mode has SwitcherOpenRecord.
+            // Present mode: tabs on the left, HDMI/Meet on the right.
             let mut m_present = UiModel::new_for_test();
             m_present.switcher_mode = SwitcherMode::Present;
             let (pw, ph, prects) = compute_switcher_layout(&m_present, scale);
             assert_no_overlaps(&prects, pw, ph, &format!("present-header scale={scale}"));
-            assert!(prects
-                .iter()
-                .any(|r| r.target == Target::SwitcherOpenRecord));
-            assert!(!prects
-                .iter()
-                .any(|r| r.target == Target::SwitcherBackToPresent));
+            check_tabs(&prects, scale);
+            let tr = rect_of(&prects, Target::SwitcherTabRecord);
+            let hdmi = rect_of(&prects, Target::SwitcherHdmi);
+            let teams = rect_of(&prects, Target::SwitcherTeams);
+            assert!(hdmi.x + hdmi.width < teams.x);
+            assert!(tr.x + tr.width < hdmi.x);
+            assert!(!prects.iter().any(|r| r.target == Target::SwitcherToggleMic));
 
             // Record mode when Idle.
             let mut m_rec_idle = UiModel::new_for_test();
@@ -1484,10 +1492,11 @@ mod tests {
             m_rec_idle.record_status = RecordUiStatus::Idle;
             let (sw, sh, rects) = compute_switcher_layout(&m_rec_idle, scale);
             assert_no_overlaps(&rects, sw, sh, &format!("record-idle scale={scale}"));
+            check_tabs(&rects, scale);
 
-            let back = rect_of(&rects, Target::SwitcherBackToPresent);
+            let tr = rect_of(&rects, Target::SwitcherTabRecord);
             let mic = rect_of(&rects, Target::SwitcherToggleMic);
-            assert!(back.x + back.width < mic.x);
+            assert!(tr.x + tr.width < mic.x);
             assert!(!rects
                 .iter()
                 .any(|r| r.target == Target::SwitcherHeaderStopRecord));
@@ -1525,11 +1534,12 @@ mod tests {
                 m_rec_active.record_status = status;
                 let (aw, ah, arects) = compute_switcher_layout(&m_rec_active, scale);
                 assert_no_overlaps(&arects, aw, ah, &format!("record-active scale={scale}"));
+                check_tabs(&arects, scale);
 
-                let back_a = rect_of(&arects, Target::SwitcherBackToPresent);
+                let tr_a = rect_of(&arects, Target::SwitcherTabRecord);
                 let stop_a = rect_of(&arects, Target::SwitcherHeaderStopRecord);
                 let mic_a = rect_of(&arects, Target::SwitcherToggleMic);
-                assert!(back_a.x + back_a.width < stop_a.x);
+                assert!(tr_a.x + tr_a.width < stop_a.x);
                 assert!(stop_a.x + stop_a.width < mic_a.x);
                 assert!(arects
                     .iter()

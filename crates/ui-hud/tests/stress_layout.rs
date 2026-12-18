@@ -192,8 +192,8 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                     assert!(
                         srects
                             .iter()
-                            .any(|r| r.target == ui_hud::Target::SwitcherBackToPresent),
-                        "Record switcher missing SwitcherBackToPresent ({lang:?} n={n} x{scale})"
+                            .any(|r| r.target == ui_hud::Target::SwitcherTabPresent),
+                        "Record switcher missing SwitcherTabPresent ({lang:?} n={n} x{scale})"
                     );
                     assert!(
                         srects
@@ -220,8 +220,8 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                     assert!(
                         prects
                             .iter()
-                            .any(|r| r.target == ui_hud::Target::SwitcherOpenRecord),
-                        "Present switcher missing SwitcherOpenRecord ({lang:?} n={n} x{scale})"
+                            .any(|r| r.target == ui_hud::Target::SwitcherTabRecord),
+                        "Present switcher missing SwitcherTabRecord ({lang:?} n={n} x{scale})"
                     );
                     check_rects_into(
                         &format!("sw-present {lang:?} {status_name} n={n} x{scale}"),

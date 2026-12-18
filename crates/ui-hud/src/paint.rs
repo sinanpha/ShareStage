@@ -3064,7 +3064,7 @@ fn paint_quick_switcher_inner(
                 }
             }
 
-            if let Some(rec_r) = find_rect(rects, Target::SwitcherOpenRecord) {
+            if let Some(rec_r) = find_rect(rects, Target::SwitcherTabRecord) {
                 let dot_red = if cx.is_dark {
                     RECORD_RED_DARK_DOT
                 } else {
@@ -3077,7 +3077,7 @@ fn paint_quick_switcher_inner(
                             &cx,
                             rec_r,
                             RECORD_RED,
-                            Target::SwitcherOpenRecord,
+                            Target::SwitcherTabRecord,
                         );
                         let elapsed = strings::format_elapsed_hms(*elapsed_ms);
                         draw_leading_mark_text_centered(
@@ -3110,7 +3110,7 @@ fn paint_quick_switcher_inner(
                             rec_r,
                             [252, 185, 0, 36],
                             border,
-                            Target::SwitcherOpenRecord,
+                            Target::SwitcherTabRecord,
                         );
                         let elapsed = strings::format_elapsed_hms(*elapsed_ms);
                         draw_leading_mark_text_centered(
@@ -3134,7 +3134,7 @@ fn paint_quick_switcher_inner(
                             rec_r,
                             strings::PILL_RECORD_FINALIZING.get(),
                             ButtonKind::Secondary,
-                            Target::SwitcherOpenRecord,
+                            Target::SwitcherTabRecord,
                         );
                     }
                     RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => {
@@ -3144,7 +3144,7 @@ fn paint_quick_switcher_inner(
                             rec_r,
                             "",
                             ButtonKind::Secondary,
-                            Target::SwitcherOpenRecord,
+                            Target::SwitcherTabRecord,
                         );
                         draw_leading_mark_text_centered(
                             pm,
@@ -3163,14 +3163,14 @@ fn paint_quick_switcher_inner(
             }
         }
         SwitcherMode::Record => {
-            if let Some(back_r) = find_rect(rects, Target::SwitcherBackToPresent) {
+            if let Some(back_r) = find_rect(rects, Target::SwitcherTabPresent) {
                 draw_button(
                     pm,
                     &cx,
                     back_r,
                     "",
                     ButtonKind::Secondary,
-                    Target::SwitcherBackToPresent,
+                    Target::SwitcherTabPresent,
                 );
                 draw_leading_mark_text_centered(
                     pm,
@@ -3187,7 +3187,7 @@ fn paint_quick_switcher_inner(
                 );
             }
 
-            let text_x = find_rect(rects, Target::SwitcherBackToPresent)
+            let text_x = find_rect(rects, Target::SwitcherTabPresent)
                 .map_or(pad * scale, |r| r.x + r.width + 12.0 * scale);
             let text_right = find_rect(rects, Target::SwitcherHeaderStopRecord)
                 .or_else(|| find_rect(rects, Target::SwitcherToggleMic))

@@ -2902,13 +2902,13 @@ mod tests {
             let _ = UpdateWindow(sw_hwnd);
         }
 
-        // Clicking SwitcherBackToPresent flips mode and keeps switcher open and repainted.
+        // Clicking SwitcherTabPresent flips mode and keeps switcher open and repainted.
         let back_rect = {
             let s = unsafe { &*hud.storage.inner.get() };
             s.layout_rects_for_hwnd(SurfaceKind::QuickSwitcher)
                 .into_iter()
-                .find(|r| r.target == Target::SwitcherBackToPresent)
-                .expect("SwitcherBackToPresent")
+                .find(|r| r.target == Target::SwitcherTabPresent)
+                .expect("SwitcherTabPresent")
                 .rect
         };
         let lp = LPARAM(

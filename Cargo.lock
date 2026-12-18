@@ -461,6 +461,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "record-mf"
+version = "0.1.0"
+dependencies = [
+ "core-domain",
+ "crossbeam-channel",
+ "directories",
+ "parking_lot",
+ "thiserror",
+ "tracing",
+ "win-platform",
+ "windows",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"

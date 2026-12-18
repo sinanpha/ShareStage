@@ -55,6 +55,8 @@ pub enum MenuAction {
     TogglePinPill,
     OpenControlCenter,
     OpenSwitcher,
+    OpenRecordSwitcher,
+    StopRecording,
     ToggleFreeze,
     ToggleCurtain,
     ToggleHdmi,

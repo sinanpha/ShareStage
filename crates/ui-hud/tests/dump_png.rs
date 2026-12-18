@@ -187,6 +187,7 @@ fn dump_png() {
                     app_name: "Zalo".to_string(),
                     rule_label: "zalo.exe".to_string(),
                     resume_shield: false,
+                    for_recording: false,
                 };
                 let rects = compute_control_center_layout(&m, cc_w as f32, cc_h as f32, scale);
                 let mut fg = Pixmap::new(cc_w, cc_h).unwrap();

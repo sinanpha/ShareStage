@@ -13,6 +13,7 @@ pub enum HotkeyAction {
     ToggleTeamsStage,
     ToggleSplit,
     ResumeShield,
+    ToggleRecord,
 }
 
 impl HotkeyAction {
@@ -26,6 +27,22 @@ impl HotkeyAction {
             Self::ToggleTeamsStage => "toggle_teams_stage",
             Self::ToggleSplit => "toggle_split",
             Self::ResumeShield => "resume_shield",
+            Self::ToggleRecord => "toggle_record",
+        }
+    }
+
+    /// Maps a configuration identifier from `HOTKEY_ACTION_IDS` back to a [`HotkeyAction`].
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "quick_switcher" => Some(Self::QuickSwitcher),
+            "toggle_freeze" => Some(Self::ToggleFreeze),
+            "toggle_curtain" => Some(Self::ToggleCurtain),
+            "toggle_hdmi" => Some(Self::ToggleHdmi),
+            "toggle_teams_stage" => Some(Self::ToggleTeamsStage),
+            "toggle_split" => Some(Self::ToggleSplit),
+            "resume_shield" => Some(Self::ResumeShield),
+            "toggle_record" => Some(Self::ToggleRecord),
+            _ => None,
         }
     }
 }
@@ -100,6 +117,7 @@ impl HotkeyManager {
             ),
             (HotkeyAction::ToggleSplit, cfg.toggle_split.as_str()),
             (HotkeyAction::ResumeShield, cfg.resume_shield.as_str()),
+            (HotkeyAction::ToggleRecord, cfg.toggle_record.as_str()),
         ];
 
         let mut conflicts = Vec::new();
@@ -170,6 +188,7 @@ mod tests {
     #[test]
     fn parses_default_hotkey_chords_and_rejects_invalid_strings() {
         let cfg = HotkeysConfig::default();
+        assert_eq!(cfg.toggle_record, "Ctrl+Alt+V");
         for chord in [
             &cfg.quick_switcher,
             &cfg.toggle_freeze,
@@ -178,11 +197,31 @@ mod tests {
             &cfg.toggle_teams_stage,
             &cfg.toggle_split,
             &cfg.resume_shield,
+            &cfg.toggle_record,
         ] {
             assert!(
                 parse_hotkey_chord(chord).is_some(),
                 "expected default chord to parse: {chord}"
             );
+        }
+
+        assert_eq!(HotkeyAction::ToggleRecord.as_id(), "toggle_record");
+        assert_eq!(
+            HotkeyAction::from_id("toggle_record"),
+            Some(HotkeyAction::ToggleRecord)
+        );
+        assert_eq!(HotkeyAction::from_id("unknown_action"), None);
+        for action in [
+            HotkeyAction::QuickSwitcher,
+            HotkeyAction::ToggleFreeze,
+            HotkeyAction::ToggleCurtain,
+            HotkeyAction::ToggleHdmi,
+            HotkeyAction::ToggleTeamsStage,
+            HotkeyAction::ToggleSplit,
+            HotkeyAction::ResumeShield,
+            HotkeyAction::ToggleRecord,
+        ] {
+            assert_eq!(HotkeyAction::from_id(action.as_id()), Some(action));
         }
 
         assert!(parse_hotkey_chord("Ctrl+Shift+K").is_some());
@@ -211,6 +250,7 @@ mod tests {
             toggle_teams_stage: "Ctrl+Shift+F11".to_string(),
             toggle_split: "Ctrl+Shift+F12".to_string(),
             resume_shield: "Alt+Shift+F11".to_string(),
+            toggle_record: "Alt+Shift+F12".to_string(),
         };
         let conflicts = mgr.register_from_config(&cfg);
         assert!(conflicts

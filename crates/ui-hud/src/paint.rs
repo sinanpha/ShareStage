@@ -1790,6 +1790,7 @@ fn hotkey_meta<'a>(model: &'a UiModel, action_id: &str) -> (&'static str, &'a st
         "toggle_teams_stage" => (strings::HK_TOGGLE_TEAMS.get(), &hk.toggle_teams_stage),
         "toggle_split" => (strings::HK_TOGGLE_SPLIT.get(), &hk.toggle_split),
         "resume_shield" => (strings::HK_RESUME_SHIELD.get(), &hk.resume_shield),
+        "toggle_record" => (strings::HK_TOGGLE_RECORD.get(), &hk.toggle_record),
         _ => ("", ""),
     }
 }
@@ -2065,14 +2066,19 @@ fn paint_content_dialog(
         DialogState::UnlockConfirm {
             app_name,
             resume_shield,
+            for_recording,
             ..
         } => (
-            if *resume_shield {
+            if *for_recording {
+                strings::record_unlock_confirm_title(app_name)
+            } else if *resume_shield {
                 strings::unlock_confirm_title(app_name)
             } else {
                 strings::unlock_to_list_title(app_name)
             },
-            if *resume_shield {
+            if *for_recording {
+                strings::record_unlock_confirm_body(app_name)
+            } else if *resume_shield {
                 strings::unlock_confirm_body(app_name)
             } else {
                 strings::unlock_to_list_body(app_name)
@@ -3280,6 +3286,7 @@ mod tests {
                     app_name: "Zalo".to_string(),
                     rule_label: "zalo.exe".to_string(),
                     resume_shield: false,
+                    for_recording: false,
                 },
                 DialogState::CloseTeamsConfirm,
             ] {
@@ -3345,6 +3352,7 @@ mod tests {
                 app_name: "Zalo".to_string(),
                 rule_label: "zalo.exe".to_string(),
                 resume_shield: false,
+                for_recording: false,
             };
             let (sw_dw, sw_dh, sw_drects) = compute_switcher_layout(&m_sw, 1.0);
             let mut sw_dpm = Pixmap::new(sw_dw as u32, sw_dh as u32).unwrap();

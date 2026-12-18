@@ -24,8 +24,8 @@ pub use layout::{
 };
 pub use menu::{clamp_popup_origin, AcrylicMenu, MenuAction, MenuItem};
 pub use model::{
-    ControlCenterTab, DialogState, HotkeyRecorderState, PickerWindowEntry, Target, UiCommand,
-    UiEvent, UiModel, HOTKEY_ACTION_IDS,
+    ControlCenterTab, DialogState, HotkeyRecorderState, PickerWindowEntry, RecordUiStatus,
+    SwitcherMode, Target, UiCommand, UiEvent, UiModel, HOTKEY_ACTION_IDS,
 };
 pub use paint::{
     paint_control_center, paint_floating_pill, paint_pip_flyout, paint_quick_switcher, PipFrameRef,

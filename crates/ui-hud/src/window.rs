@@ -371,8 +371,17 @@ impl HudShared {
                     self.pending_commands.push(UiCommand::OpenControlCenter);
                 }
                 MenuAction::OpenSwitcher => {
+                    self.model.switcher_mode = crate::model::SwitcherMode::Present;
                     post.open_switcher = true;
                     self.pending_commands.push(UiCommand::OpenSwitcher);
+                }
+                MenuAction::OpenRecordSwitcher => {
+                    self.model.switcher_mode = crate::model::SwitcherMode::Record;
+                    post.open_switcher = true;
+                    self.pending_commands.push(UiCommand::OpenRecordSwitcher);
+                }
+                MenuAction::StopRecording => {
+                    self.pending_commands.push(UiCommand::StopRecording);
                 }
                 MenuAction::ToggleFreeze => {
                     self.pending_commands

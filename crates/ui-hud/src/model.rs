@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use core_domain::{
     AppConfig, LiveLayout, MonitorInfo, PrivacyConfig, PrivacyDecision, RuleId, SlotFeed,
@@ -21,8 +22,8 @@ const VK_RIGHT: u16 = 0x27;
 const VK_DELETE: u16 = 0x2E;
 const VK_A: u16 = 0x41;
 
-/// Ordered hotkey configuration keys corresponding to `Target::HotkeyRow(0..7)`.
-pub const HOTKEY_ACTION_IDS: [&str; 7] = [
+/// Ordered hotkey configuration keys corresponding to `Target::HotkeyRow(0..8)`.
+pub const HOTKEY_ACTION_IDS: [&str; 8] = [
     "quick_switcher",
     "toggle_freeze",
     "toggle_curtain",
@@ -30,7 +31,66 @@ pub const HOTKEY_ACTION_IDS: [&str; 7] = [
     "toggle_teams_stage",
     "toggle_split",
     "resume_shield",
+    "toggle_record",
 ];
+
+/// Active mode tab inside the Quick Switcher popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SwitcherMode {
+    #[default]
+    Present,
+    Record,
+}
+
+/// Independent window recording status rendered on HUD surfaces.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RecordUiStatus {
+    #[default]
+    Idle,
+    Recording {
+        hwnd: WindowId,
+        title: String,
+        elapsed_ms: u64,
+    },
+    AutoPausedPrivacy {
+        hwnd: WindowId,
+        title: String,
+        elapsed_ms: u64,
+        rule_label: String,
+    },
+    Finalizing,
+    Saved {
+        path: PathBuf,
+    },
+}
+
+impl RecordUiStatus {
+    /// Returns `true` while recording is active, auto-paused for privacy, or finalizing.
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self,
+            Self::Recording { .. } | Self::AutoPausedPrivacy { .. } | Self::Finalizing
+        )
+    }
+
+    /// Returns the window handle currently being recorded (or auto-paused), if any.
+    pub fn active_hwnd(&self) -> Option<WindowId> {
+        match self {
+            Self::Recording { hwnd, .. } | Self::AutoPausedPrivacy { hwnd, .. } => Some(*hwnd),
+            Self::Idle | Self::Finalizing | Self::Saved { .. } => None,
+        }
+    }
+
+    /// Returns the active recording elapsed duration in milliseconds, if recording or paused.
+    pub fn elapsed_ms(&self) -> Option<u64> {
+        match self {
+            Self::Recording { elapsed_ms, .. } | Self::AutoPausedPrivacy { elapsed_ms, .. } => {
+                Some(*elapsed_ms)
+            }
+            Self::Idle | Self::Finalizing | Self::Saved { .. } => None,
+        }
+    }
+}
 
 /// Navigation tabs in the ShareStage Control Center window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,6 +112,7 @@ pub enum DialogState {
         app_name: String,
         rule_label: String,
         resume_shield: bool,
+        for_recording: bool,
     },
     CloseTeamsConfirm,
 }
@@ -80,6 +141,8 @@ pub struct UiModel {
     pub recorder: HotkeyRecorderState,
     pub config: AppConfig,
     pub stage_state: StageState,
+    pub switcher_mode: SwitcherMode,
+    pub record_status: RecordUiStatus,
     pub hdmi_enabled: bool,
     pub hdmi_topmost: bool,
     pub teams_enabled: bool,
@@ -154,6 +217,7 @@ pub enum UiCommand {
     MinimizeWindow,
     MaximizeOrRestore,
     OpenSwitcher,
+    OpenRecordSwitcher,
     CloseSwitcher,
     OpenControlCenter,
     /// Switch between the floating bar and the expanded window (the bar plus settings).
@@ -162,6 +226,19 @@ pub enum UiCommand {
     OpenLogsDir,
     ExitApp,
     Stage(StageEvent),
+    StartRecording {
+        hwnd: WindowId,
+        process_name: String,
+        title: String,
+    },
+    StopRecording,
+    GrantRecordUnlock {
+        hwnd: WindowId,
+        rule_id: RuleId,
+    },
+    OpenSavedRecordingFolder,
+    PickRecordOutputDir,
+    OpenRecordOutputDir,
     ToggleHdmi,
     SetHdmiTopmost(bool),
     ToggleTeams,
@@ -194,10 +271,17 @@ pub enum Target {
     PillStatusDot,
     PillFreeze,
     PillCurtain,
+    PillRecordChip,
+    PillRecordStop,
+    PillRecordSavedOpen,
     /// Switcher top row: HDMI projector on/off.
     SwitcherHdmi,
     /// Switcher top row: Meet window on/off.
     SwitcherTeams,
+    SwitcherOpenRecord,
+    SwitcherBackToPresent,
+    SwitcherToggleMic,
+    SwitcherHeaderStopRecord,
     PillPin,
     PillSettings,
     /// "—": minimizes the bar or the expanded window to the taskbar.
@@ -236,8 +320,11 @@ pub enum Target {
     SettingsLanguage,
     SettingsOpenConfig,
     SettingsOpenLogs,
+    SettingsChangeRecordDir,
+    SettingsOpenRecordDir,
     SwitcherSearchInput,
     SwitcherSelectSafe(usize),
+    SwitcherRecordSafe(usize),
     SwitcherSplitSafe(usize),
     SwitcherTogglePin(usize),
     SwitcherToggleBlocked,
@@ -267,6 +354,8 @@ impl UiModel {
             recorder: HotkeyRecorderState::default(),
             config,
             stage_state: StageState::Standby,
+            switcher_mode: SwitcherMode::Present,
+            record_status: RecordUiStatus::Idle,
             hdmi_enabled: false,
             hdmi_topmost: true,
             teams_enabled: false,
@@ -389,6 +478,18 @@ impl UiModel {
                 (strings::TIP_UNCOVER.get(), keys.toggle_curtain.as_str())
             }
             Target::PillCurtain => (strings::TIP_COVER.get(), keys.toggle_curtain.as_str()),
+            Target::PillRecordChip => {
+                let tip = match &self.record_status {
+                    RecordUiStatus::AutoPausedPrivacy { .. } => strings::TIP_RECORD_PAUSED.get(),
+                    RecordUiStatus::Finalizing => strings::TIP_RECORD_FINALIZING.get(),
+                    RecordUiStatus::Recording { .. }
+                    | RecordUiStatus::Idle
+                    | RecordUiStatus::Saved { .. } => strings::TIP_RECORD_ACTIVE.get(),
+                };
+                (tip, "")
+            }
+            Target::PillRecordStop => (strings::TIP_RECORD_STOP.get(), keys.toggle_record.as_str()),
+            Target::PillRecordSavedOpen => (strings::TIP_RECORD_SAVED_OPEN.get(), ""),
             Target::PillPin if self.config.general.pill_pinned => {
                 (strings::MENU_UNPIN_PILL.get(), "")
             }
@@ -616,6 +717,37 @@ impl UiModel {
                 })]
             })
             .unwrap_or_default()
+    }
+
+    /// Grant to send before recording `entry`, if it is in the safe list by an unlock.
+    fn record_grant_cmds_for(&self, entry: &PickerWindowEntry) -> Vec<UiCommand> {
+        self.unlock_rule(entry)
+            .map(|rule_id| {
+                vec![UiCommand::GrantRecordUnlock {
+                    hwnd: entry.info.id,
+                    rule_id,
+                }]
+            })
+            .unwrap_or_default()
+    }
+
+    fn activate_record_safe(&mut self, idx: usize) -> Vec<UiCommand> {
+        let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
+            return Vec::new();
+        };
+        if self.record_status.active_hwnd() == Some(entry.info.id) {
+            let mut cmds = vec![UiCommand::StopRecording];
+            self.close_switcher(&mut cmds);
+            return cmds;
+        }
+        let mut cmds = self.record_grant_cmds_for(&entry);
+        cmds.push(UiCommand::StartRecording {
+            hwnd: entry.info.id,
+            process_name: entry.info.process_name,
+            title: entry.info.title,
+        });
+        self.close_switcher(&mut cmds);
+        cmds
     }
 
     /// Returns safe (`Allowed` or session-unlocked) windows matching `switcher_search`: pinned windows first in
@@ -951,7 +1083,7 @@ impl UiModel {
                         }
                         return match kind {
                             ActiveInput::SwitcherSearch => {
-                                if shift {
+                                if shift && self.switcher_mode == SwitcherMode::Present {
                                     self.activate_target(Target::SwitcherSplitSafe(0))
                                 } else {
                                     self.activate_target(Target::SwitcherSelectSafe(0))
@@ -983,7 +1115,7 @@ impl UiModel {
                     return Vec::new();
                 }
                 let idx = (vk - 0x31) as usize;
-                return if shift {
+                return if shift && self.switcher_mode == SwitcherMode::Present {
                     self.activate_target(Target::SwitcherSplitSafe(idx))
                 } else {
                     self.activate_target(Target::SwitcherSelectSafe(idx))
@@ -1314,12 +1446,22 @@ impl UiModel {
             Target::SwitcherChangeShortcut => {
                 self.tab = ControlCenterTab::Hotkeys;
                 self.scroll_y = 0.0;
-                self.recorder.action_id = Some("quick_switcher".to_string());
-                vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
+                let action_id = match self.switcher_mode {
+                    SwitcherMode::Present => "quick_switcher",
+                    SwitcherMode::Record => "toggle_record",
+                };
+                self.recorder.action_id = Some(action_id.to_string());
+                let mut cmds = Vec::with_capacity(2);
+                self.close_switcher(&mut cmds);
+                cmds.push(UiCommand::OpenControlCenter);
+                cmds
             }
             Target::NavLanguage => vec![UiCommand::OpenChoiceMenu(target)],
 
             Target::PillStatusDot | Target::PresentOpenSwitcher => vec![UiCommand::OpenSwitcher],
+            Target::PillRecordChip => vec![UiCommand::OpenRecordSwitcher],
+            Target::PillRecordStop => vec![UiCommand::StopRecording],
+            Target::PillRecordSavedOpen => vec![UiCommand::OpenSavedRecordingFolder],
             Target::PillSettings => vec![UiCommand::ToggleExpanded],
             Target::PillCollapse => vec![UiCommand::MinimizeWindow],
             Target::PillPin => self.toggle_pill_pinned(),
@@ -1331,6 +1473,30 @@ impl UiModel {
             }
             Target::SwitcherHdmi | Target::PresentToggleHdmi => vec![UiCommand::ToggleHdmi],
             Target::SwitcherTeams | Target::PresentToggleTeams => vec![UiCommand::ToggleTeams],
+            Target::SwitcherOpenRecord => {
+                self.switcher_mode = SwitcherMode::Record;
+                self.keyboard_focus = None;
+                Vec::new()
+            }
+            Target::SwitcherBackToPresent => {
+                self.switcher_mode = SwitcherMode::Present;
+                self.keyboard_focus = None;
+                Vec::new()
+            }
+            Target::SwitcherToggleMic => {
+                if self.record_status.is_active() {
+                    Vec::new()
+                } else {
+                    vec![self.persist_config(|cfg| {
+                        cfg.recording.capture_mic = !cfg.recording.capture_mic;
+                    })]
+                }
+            }
+            Target::SwitcherHeaderStopRecord => {
+                let mut cmds = vec![UiCommand::StopRecording];
+                self.close_switcher(&mut cmds);
+                cmds
+            }
             Target::PresentTuckTeams => vec![UiCommand::TuckTeams],
             Target::PillResumeShield | Target::PresentResumeShield => {
                 vec![UiCommand::Stage(StageEvent::RequestResume {
@@ -1445,12 +1611,17 @@ impl UiModel {
             Target::SettingsLanguage => vec![UiCommand::OpenChoiceMenu(target)],
             Target::SettingsOpenConfig => vec![UiCommand::OpenConfigFile],
             Target::SettingsOpenLogs => vec![UiCommand::OpenLogsDir],
+            Target::SettingsChangeRecordDir => vec![UiCommand::PickRecordOutputDir],
+            Target::SettingsOpenRecordDir => vec![UiCommand::OpenRecordOutputDir],
 
             Target::SwitcherSearchInput => {
                 self.switcher_search.focused = true;
                 Vec::new()
             }
             Target::SwitcherSelectSafe(idx) => {
+                if self.switcher_mode == SwitcherMode::Record {
+                    return self.activate_record_safe(idx);
+                }
                 let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
                     return Vec::new();
                 };
@@ -1463,7 +1634,11 @@ impl UiModel {
                 self.close_switcher(&mut cmds);
                 cmds
             }
+            Target::SwitcherRecordSafe(idx) => self.activate_record_safe(idx),
             Target::SwitcherSplitSafe(idx) => {
+                if self.switcher_mode == SwitcherMode::Record {
+                    return Vec::new();
+                }
                 let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
                     return Vec::new();
                 };
@@ -1520,11 +1695,33 @@ impl UiModel {
                     return Vec::new();
                 };
                 // One click, no confirmation: the app moves into the safe list and stays there
-                // next time. Projecting it stays a separate, deliberate pick.
+                // next time. In Present mode projecting stays a separate deliberate pick; in
+                // Record mode it immediately grants record unlock and starts recording.
                 if self.keyboard_focus == Some(Target::SwitcherUnlockBlocked(idx)) {
                     self.keyboard_focus = Some(Target::SwitcherSearchInput);
                 }
-                self.unlock_app(&entry)
+                if self.switcher_mode == SwitcherMode::Record {
+                    let mut cmds = self.unlock_app(&entry);
+                    if let PrivacyDecision::Blocked { rule_id, .. } = &entry.decision {
+                        cmds.push(UiCommand::GrantRecordUnlock {
+                            hwnd: entry.info.id,
+                            rule_id: *rule_id,
+                        });
+                    }
+                    if self.record_status.active_hwnd() == Some(entry.info.id) {
+                        cmds.push(UiCommand::StopRecording);
+                    } else {
+                        cmds.push(UiCommand::StartRecording {
+                            hwnd: entry.info.id,
+                            process_name: entry.info.process_name,
+                            title: entry.info.title,
+                        });
+                    }
+                    self.close_switcher(&mut cmds);
+                    cmds
+                } else {
+                    self.unlock_app(&entry)
+                }
             }
 
             Target::DialogCancel => {
@@ -1540,10 +1737,28 @@ impl UiModel {
                     DialogState::CloseTeamsConfirm => vec![UiCommand::ToggleTeams],
                     DialogState::UnlockConfirm {
                         hwnd,
+                        rule_id,
+                        app_name,
                         resume_shield,
+                        for_recording,
                         ..
                     } => {
-                        if resume_shield {
+                        if for_recording {
+                            let (process_name, title) = self
+                                .windows
+                                .iter()
+                                .find(|e| e.info.id == hwnd)
+                                .map(|e| (e.info.process_name.clone(), e.info.title.clone()))
+                                .unwrap_or_else(|| (app_name.clone(), app_name));
+                            vec![
+                                UiCommand::GrantRecordUnlock { hwnd, rule_id },
+                                UiCommand::StartRecording {
+                                    hwnd,
+                                    process_name,
+                                    title,
+                                },
+                            ]
+                        } else if resume_shield {
                             vec![UiCommand::Stage(StageEvent::RequestResume {
                                 allow_temporary_grant: true,
                             })]
@@ -2113,6 +2328,7 @@ mod tests {
             app_name: "chrome.exe".to_string(),
             rule_label: "Gmail".to_string(),
             resume_shield: true,
+            for_recording: false,
         };
         let cc_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
         let ok_btn = cc_rects
@@ -2945,5 +3161,281 @@ mod tests {
         };
         assert_eq!(select_primary_id(&press(&mut m, 0x31)), Some(11));
         assert_eq!(select_primary_id(&press(&mut m, 0x39)), Some(3));
+    }
+
+    #[test]
+    fn switcher_record_tab_toggles_and_starts_or_stops_recording() {
+        let mut m = UiModel::new_for_test();
+        assert_eq!(m.switcher_mode, SwitcherMode::Present);
+        assert_eq!(m.record_status, RecordUiStatus::Idle);
+
+        // Switching to Record tab and back keeps switcher open (no CloseSwitcher).
+        assert!(m.activate_target(Target::SwitcherOpenRecord).is_empty());
+        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+        assert!(m.activate_target(Target::SwitcherBackToPresent).is_empty());
+        assert_eq!(m.switcher_mode, SwitcherMode::Present);
+
+        assert!(m.activate_target(Target::SwitcherOpenRecord).is_empty());
+        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+
+        // Mic toggle works when Idle and persists immediately.
+        assert!(!m.config.recording.capture_mic);
+        let mic_cmds = m.activate_target(Target::SwitcherToggleMic);
+        assert!(m.config.recording.capture_mic);
+        assert_eq!(mic_cmds, vec![UiCommand::SaveConfig(m.config.clone())]);
+        m.busy_keys.clear();
+
+        // Mic toggle is ignored while actively recording / paused / finalizing.
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+            elapsed_ms: 5_000,
+        };
+        assert!(m.activate_target(Target::SwitcherToggleMic).is_empty());
+        assert!(m.config.recording.capture_mic);
+
+        // Clicking the already-recording row (via SwitcherSelectSafe or SwitcherRecordSafe) or
+        // header Stop stops recording and closes the switcher without touching Stage.
+        assert_eq!(
+            m.activate_target(Target::SwitcherSelectSafe(0)),
+            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
+        );
+        assert_eq!(
+            m.activate_target(Target::SwitcherRecordSafe(0)),
+            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
+        );
+        assert_eq!(
+            m.activate_target(Target::SwitcherHeaderStopRecord),
+            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
+        );
+
+        // Selecting another window while Idle (or switching A -> B) starts recording B.
+        let cmds_b = m.activate_target(Target::SwitcherRecordSafe(1));
+        assert_eq!(
+            cmds_b,
+            vec![
+                UiCommand::StartRecording {
+                    hwnd: WindowId(102),
+                    process_name: "chrome.exe".to_string(),
+                    title: "Google Slides: Kế hoạch Q1".to_string(),
+                },
+                UiCommand::CloseSwitcher,
+            ]
+        );
+
+        m.record_status = RecordUiStatus::Idle;
+        let cmds_a = m.activate_target(Target::SwitcherSelectSafe(0));
+        assert_eq!(
+            cmds_a,
+            vec![
+                UiCommand::StartRecording {
+                    hwnd: WindowId(101),
+                    process_name: "excel.exe".to_string(),
+                    title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+                },
+                UiCommand::CloseSwitcher,
+            ]
+        );
+        assert_eq!(m.stage_state, StageState::Standby);
+
+        // Digit 1..=9 and Enter (even with Shift held) start recording in Record mode and never split Stage.
+        let (_, _, sw_rects) = compute_switcher_layout(&m, 1.0);
+        m.switcher_search.focused = false;
+        let digit_cmds = m.handle(
+            UiEvent::KeyDown {
+                vk: 0x31,
+                shift: true,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &sw_rects,
+        );
+        assert_eq!(digit_cmds, cmds_a);
+
+        m.switcher_search.focused = true;
+        let enter_cmds = m.handle(
+            UiEvent::KeyDown {
+                vk: VK_RETURN,
+                shift: true,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &sw_rects,
+        );
+        assert_eq!(enter_cmds, cmds_a);
+        assert!(m.activate_target(Target::SwitcherSplitSafe(0)).is_empty());
+        assert_eq!(m.stage_state, StageState::Standby);
+    }
+
+    #[test]
+    fn record_mode_unlocked_blocked_app_emits_grant_record_unlock_before_start() {
+        // 1. Unlocked app in the safe list emits GrantRecordUnlock before StartRecording.
+        let mut m = UiModel::new_for_test();
+        unlock_zalo(&mut m);
+        m.busy_keys.clear();
+        m.switcher_mode = SwitcherMode::Record;
+        let row = zalo_row(&m);
+        let cmds = m.activate_target(Target::SwitcherSelectSafe(row));
+        assert_eq!(
+            cmds,
+            vec![
+                UiCommand::GrantRecordUnlock {
+                    hwnd: WindowId(103),
+                    rule_id: RuleId::Process(0),
+                },
+                UiCommand::StartRecording {
+                    hwnd: WindowId(103),
+                    process_name: "zalo.exe".to_string(),
+                    title: "Nhóm Dự án - Zalo".to_string(),
+                },
+                UiCommand::CloseSwitcher,
+            ]
+        );
+        assert!(!cmds.iter().any(|c| matches!(c, UiCommand::Stage(_))));
+
+        // 2. Clicking SwitcherUnlockBlocked in Record mode unlocks and starts recording without Stage.
+        let mut m2 = UiModel::new_for_test();
+        m2.switcher_mode = SwitcherMode::Record;
+        let unlock_cmds = m2.activate_target(Target::SwitcherUnlockBlocked(0));
+        let grant_pos = unlock_cmds
+            .iter()
+            .position(|c| {
+                matches!(
+                    c,
+                    UiCommand::GrantRecordUnlock {
+                        hwnd: WindowId(103),
+                        rule_id: RuleId::Process(0)
+                    }
+                )
+            })
+            .expect("GrantRecordUnlock present");
+        let start_pos = unlock_cmds
+            .iter()
+            .position(|c| {
+                matches!(
+                    c,
+                    UiCommand::StartRecording {
+                        hwnd: WindowId(103),
+                        ..
+                    }
+                )
+            })
+            .expect("StartRecording present");
+        assert!(grant_pos < start_pos);
+        assert!(unlock_cmds.contains(&UiCommand::CloseSwitcher));
+        assert!(!unlock_cmds.iter().any(|c| matches!(c, UiCommand::Stage(_))));
+
+        // 3. Confirming DialogState::UnlockConfirm with for_recording=true never touches Stage.
+        let mut m3 = UiModel::new_for_test();
+        m3.dialog = DialogState::UnlockConfirm {
+            hwnd: WindowId(103),
+            rule_id: RuleId::Process(0),
+            app_name: "zalo.exe".to_string(),
+            rule_label: "zalo.exe".to_string(),
+            resume_shield: false,
+            for_recording: true,
+        };
+        let dlg_cmds = m3.activate_target(Target::DialogPrimary);
+        assert_eq!(
+            dlg_cmds,
+            vec![
+                UiCommand::GrantRecordUnlock {
+                    hwnd: WindowId(103),
+                    rule_id: RuleId::Process(0),
+                },
+                UiCommand::StartRecording {
+                    hwnd: WindowId(103),
+                    process_name: "zalo.exe".to_string(),
+                    title: "Nhóm Dự án - Zalo".to_string(),
+                },
+            ]
+        );
+        assert!(matches!(m3.dialog, DialogState::None));
+    }
+
+    #[test]
+    fn record_mode_change_shortcut_targets_toggle_record() {
+        assert_eq!(HOTKEY_ACTION_IDS.len(), 8);
+        assert_eq!(HOTKEY_ACTION_IDS[7], "toggle_record");
+
+        let mut m = UiModel::new_for_test();
+        m.switcher_mode = SwitcherMode::Record;
+        let cmds = m.activate_target(Target::SwitcherChangeShortcut);
+        assert_eq!(
+            cmds,
+            vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
+        );
+        assert_eq!(m.tab, ControlCenterTab::Hotkeys);
+        assert_eq!(m.recorder.action_id.as_deref(), Some("toggle_record"));
+    }
+
+    #[test]
+    fn pill_record_targets_emit_expected_commands_and_tooltips() {
+        let mut m = UiModel::new_for_test();
+        assert!(!RecordUiStatus::Idle.is_active());
+        assert_eq!(RecordUiStatus::Idle.active_hwnd(), None);
+        assert!(!RecordUiStatus::Saved {
+            path: PathBuf::from("demo.mp4")
+        }
+        .is_active());
+
+        assert_eq!(
+            m.activate_target(Target::PillRecordChip),
+            vec![UiCommand::OpenRecordSwitcher]
+        );
+        assert_eq!(
+            m.activate_target(Target::PillRecordStop),
+            vec![UiCommand::StopRecording]
+        );
+        assert_eq!(
+            m.activate_target(Target::PillRecordSavedOpen),
+            vec![UiCommand::OpenSavedRecordingFolder]
+        );
+        assert_eq!(
+            m.activate_target(Target::SettingsChangeRecordDir),
+            vec![UiCommand::PickRecordOutputDir]
+        );
+        assert_eq!(
+            m.activate_target(Target::SettingsOpenRecordDir),
+            vec![UiCommand::OpenRecordOutputDir]
+        );
+
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 12_000,
+        };
+        assert!(m.record_status.is_active());
+        assert_eq!(m.record_status.active_hwnd(), Some(WindowId(101)));
+        m.hover = Some(Target::PillRecordChip);
+        let tip_rec = m.pill_tooltip().expect("recording chip tooltip");
+        assert!(!tip_rec.is_empty() && !tip_rec.contains('!'));
+
+        m.record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(101),
+            title: "Gmail".to_string(),
+            elapsed_ms: 12_000,
+            rule_label: "Gmail".to_string(),
+        };
+        assert!(m.record_status.is_active());
+        assert_eq!(m.record_status.active_hwnd(), Some(WindowId(101)));
+        let tip_paused = m.pill_tooltip().expect("paused chip tooltip");
+        assert!(!tip_paused.is_empty() && !tip_paused.contains('!'));
+        assert_ne!(tip_paused, tip_rec);
+
+        m.record_status = RecordUiStatus::Finalizing;
+        assert!(m.record_status.is_active());
+        assert_eq!(m.record_status.active_hwnd(), None);
+        let tip_fin = m.pill_tooltip().expect("finalizing chip tooltip");
+        assert!(!tip_fin.is_empty() && !tip_fin.contains('!'));
+
+        m.hover = Some(Target::PillRecordStop);
+        let tip_stop = m.pill_tooltip().expect("stop button tooltip");
+        assert!(tip_stop.contains(&m.config.hotkeys.toggle_record));
+        assert!(!tip_stop.contains('!'));
+
+        m.hover = Some(Target::PillRecordSavedOpen);
+        let tip_saved = m.pill_tooltip().expect("saved folder tooltip");
+        assert!(!tip_saved.is_empty() && !tip_saved.contains('!'));
     }
 }

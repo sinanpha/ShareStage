@@ -251,6 +251,7 @@ define_strings! {
     HK_TOGGLE_TEAMS = "Mở hoặc ẩn cửa sổ Meet" | "Open or hide the Meet window" | "打开或隐藏 Meet 窗口" | "Meet ウィンドウの表示・非表示" | "Meet 창 열기/숨기기";
     HK_TOGGLE_SPLIT = "Đổi bố cục 1 cửa sổ và chia đôi" | "Switch between 1 window and split" | "在单窗口与分屏间切换" | "1 画面と分割を切り替え" | "창 1개와 분할 전환";
     HK_RESUME_SHIELD = "Tiếp tục chiếu sau khi tự che" | "Resume after an automatic cover" | "自动遮挡后继续演示" | "自動で隠した後に再開" | "자동 가림 후 재개";
+    HK_TOGGLE_RECORD = "Bật hoặc dừng quay video" | "Start or stop recording" | "开始或停止录制" | "録画の開始・停止" | "녹화 시작 또는 중지";
 
     // Control Center Tab 4: Hiển thị (Display)
     DISPLAY_TITLE = "Hiển thị" | "Display" | "显示" | "表示" | "디스플레이";
@@ -282,6 +283,9 @@ define_strings! {
     SETTINGS_OPEN_CONFIG_DESC = "Chỉnh sửa cấu hình và quy tắc regex nâng cao" | "Edit settings and advanced regex rules" | "编辑设置和高级正则规则" | "設定と高度な正規表現ルールを編集" | "설정과 고급 정규식 규칙 편집";
     SETTINGS_OPEN_LOGS = "Mở thư mục log" | "Open log folder" | "打开日志文件夹" | "ログフォルダーを開く" | "로그 폴더 열기";
     SETTINGS_OPEN_LOGS_DESC = "Xem nhật ký chẩn đoán đã lọc thông tin riêng tư" | "View diagnostic logs with private details removed" | "查看已去除隐私信息的诊断日志" | "個人情報を除いた診断ログを表示" | "개인정보를 제거한 진단 로그 보기";
+    SETTINGS_RECORD_DIR_TITLE = "Thư mục lưu video" | "Recording folder" | "录像保存文件夹" | "録画の保存先" | "녹화 저장 폴더";
+    SETTINGS_RECORD_DIR_DEFAULT = "Mặc định: Videos\\ShareStage" | "Default: Videos\\ShareStage" | "默认：Videos\\ShareStage" | "既定: Videos\\ShareStage" | "기본값: Videos\\ShareStage";
+    SETTINGS_CHANGE_BUTTON = "Đổi" | "Change" | "更改" | "変更" | "변경";
     SETTINGS_ABOUT_TITLE = "Thông tin ứng dụng" | "About" | "关于" | "バージョン情報" | "정보";
     SETTINGS_PRIVACY_PLEDGE = "Không kết nối mạng, không thu thập dữ liệu, không lưu ảnh màn hình" | "No network, no data collection, no screenshots stored" | "不联网、不收集数据、不保存截图" | "ネット接続なし、データ収集なし、スクリーンショット保存なし" | "네트워크 없음, 데이터 수집 없음, 스크린샷 저장 없음";
 
@@ -309,6 +313,14 @@ define_strings! {
     TIP_MINIMIZE = "Thu nhỏ" | "Minimize" | "最小化" | "最小化" | "최소화";
     TIP_HIDE_TO_TRAY = "Ẩn xuống khay hệ thống" | "Hide to the system tray" | "隐藏到系统托盘" | "システムトレイに隠す" | "시스템 트레이로 숨기기";
     PILL_BTN_SETTINGS = "Cài đặt" | "Settings" | "设置" | "設定" | "설정";
+    PILL_RECORD_PAUSED = "Tạm dừng" | "Paused" | "已暂停" | "一時停止" | "일시 중지";
+    PILL_RECORD_FINALIZING = "Đang lưu" | "Saving" | "保存中" | "保存中" | "저장 중";
+    PILL_RECORD_SAVED_OPEN = "Mở thư mục" | "Open folder" | "打开文件夹" | "フォルダーを開く" | "폴더 열기";
+    TIP_RECORD_ACTIVE = "Đang quay cửa sổ — bấm để mở bảng quay" | "Recording window — click to open recording controls" | "正在录制窗口 — 点击打开录制面板" | "ウィンドウを録画中 — クリックで録画パネルを開く" | "창 녹화 중 — 클릭하여 녹화 패널 열기";
+    TIP_RECORD_PAUSED = "Đang tạm dừng vì phát hiện nội dung riêng tư" | "Paused automatically for a private window title" | "检测到私密窗口标题，已自动暂停录制" | "非公開のウィンドウタイトルを検出したため自動一時停止中" | "비공개 창 제목이 감지되어 자동으로 일시 중지됨";
+    TIP_RECORD_FINALIZING = "Đang hoàn tất và lưu file MP4" | "Finalizing and saving the MP4 file" | "正在完成并保存 MP4 文件" | "MP4 ファイルを仕上げて保存中" | "MP4 파일을 마무리하고 저장하는 중";
+    TIP_RECORD_STOP = "Dừng quay" | "Stop recording" | "停止录制" | "録画を停止" | "녹화 중지";
+    TIP_RECORD_SAVED_OPEN = "Đã lưu video — mở thư mục chứa file" | "Video saved — open folder" | "视频已保存 — 打开所在文件夹" | "動画を保存しました — フォルダーを開く" | "동영상 저장됨 — 폴더 열기";
     PIP_OUTPUT_BOTH = "Đang phát tới HDMI và Meet" | "Presenting to HDMI and Meet" | "正在输出到 HDMI 和 Meet" | "HDMI と Meet に出力中" | "HDMI와 Meet로 출력 중";
     PIP_OUTPUT_HDMI = "Đang phát tới HDMI" | "Presenting to HDMI" | "正在输出到 HDMI" | "HDMI に出力中" | "HDMI로 출력 중";
     PIP_OUTPUT_TEAMS = "Đang phát tới Meet" | "Presenting to Meet" | "正在输出到 Meet" | "Meet に出力中" | "Meet로 출력 중";
@@ -332,11 +344,30 @@ define_strings! {
     SWITCHER_SHORTCUT_TEMPLATE = "Phím mở: {chord}" | "Shortcut: {chord}" | "快捷键：{chord}" | "ショートカット: {chord}" | "단축키: {chord}";
     SWITCHER_FOOTER_HINT = "Enter: Chiếu ngay   |   Shift+Enter: Chia đôi   |   Esc: Đóng" | "Enter: Present   |   Shift+Enter: Split   |   Esc: Close" | "Enter：演示   |   Shift+Enter：分屏   |   Esc：关闭" | "Enter: 表示   |   Shift+Enter: 分割   |   Esc: 閉じる" | "Enter: 발표   |   Shift+Enter: 분할   |   Esc: 닫기";
 
+    // Spotlight Quick Switcher: Record Tab
+    BTN_RECORD = "Quay" | "Record" | "录制" | "録画" | "녹화";
+    BTN_STOP = "Dừng" | "Stop" | "停止" | "停止" | "중지";
+    SWITCHER_BACK_TO_PRESENT = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
+    SWITCHER_RECORD_TITLE = "Quay video cửa sổ" | "Record a window" | "录制窗口" | "ウィンドウを録画" | "창 녹화";
+    SWITCHER_RECORD_DESC = "Quay độc lập chất lượng gốc · chỉ thu tiếng cửa sổ được chọn" | "Independent native quality · records only this window's audio" | "独立原画质录制 · 仅收录所选窗口声音" | "独立した元画質録画 · 選択したウィンドウの音声のみ収録" | "독립 원본 화질 녹화 · 선택한 창 소리만 녹음";
+    SWITCHER_RECORD_STATUS_TEMPLATE = "Đang quay · {title} · {elapsed}" | "Recording · {title} · {elapsed}" | "正在录制 · {title} · {elapsed}" | "録画中 · {title} · {elapsed}" | "녹화 중 · {title} · {elapsed}";
+    SWITCHER_RECORD_PAUSED_STATUS_TEMPLATE = "Tạm dừng riêng tư · {title} · {elapsed}" | "Paused for privacy · {title} · {elapsed}" | "隐私暂停 · {title} · {elapsed}" | "プライバシー一時停止 · {title} · {elapsed}" | "개인정보 보호 일시 중지 · {title} · {elapsed}";
+    SWITCHER_RECORD_FINALIZING = "Đang lưu video…" | "Saving video…" | "正在保存视频…" | "動画を保存中…" | "동영상 저장 중…";
+    SWITCHER_RECORD_SEARCH_PLACEHOLDER = "Tìm cửa sổ cần quay…" | "Search for a window to record…" | "搜索要录制的窗口…" | "録画するウィンドウを検索…" | "녹화할 창 검색…";
+    SWITCHER_MIC_OFF = "Mic: Tắt" | "Mic: Off" | "麦克风：关" | "マイク: オフ" | "마이크: 끔";
+    SWITCHER_MIC_ON = "Mic: Bật" | "Mic: On" | "麦克风：开" | "マイク: オン" | "마이크: 켬";
+    SWITCHER_BADGE_RECORDING = "Đang quay" | "Recording" | "录制中" | "録画中" | "녹화 중";
+    SWITCHER_BADGE_RECORD_PAUSED = "Tạm dừng" | "Paused" | "已暂停" | "一時停止" | "일시 중지";
+    SWITCHER_RECORD_FOOTER_HINT = "Enter: Quay ngay   |   Esc: Đóng" | "Enter: Record   |   Esc: Close" | "Enter：录制   |   Esc：关闭" | "Enter: 録画   |   Esc: 閉じる" | "Enter: 녹화   |   Esc: 닫기";
+    SWITCHER_RECORD_SHORTCUT_TEMPLATE = "Phím quay: {chord}" | "Record key: {chord}" | "录制快捷键：{chord}" | "録画キー: {chord}" | "녹화 단축키: {chord}";
+
     // ContentDialog: Temporary Privacy Unlock & Close Teams Stage Confirm
     DIALOG_UNLOCK_TITLE_TEMPLATE = "Cho phép chiếu {app} trong phiên này" | "Allow presenting {app} this session" | "允许本次会话演示 {app}" | "このセッション中 {app} の表示を許可" | "이번 세션에서 {app} 발표 허용";
     DIALOG_UNLOCK_BODY_TEMPLATE = "Cửa sổ {app} sẽ hiển thị lên máy chiếu và Meet cho tới khi bạn đổi cửa sổ hoặc thoát ứng dụng." | "The {app} window will be shown on the projector and in Meet until you switch windows or exit the app." | "{app} 窗口将显示在投影和 Meet 中，直到你切换窗口或退出应用。" | "{app} のウィンドウは、ウィンドウを切り替えるかアプリを終了するまで、プロジェクターと Meet に表示されます。" | "창을 전환하거나 앱을 종료할 때까지 {app} 창이 프로젝터와 Meet에 표시됩니다.";
     DIALOG_UNLOCK_TO_LIST_TITLE_TEMPLATE = "Cho phép chiếu {app}" | "Allow presenting {app}" | "允许演示 {app}" | "{app} の表示を許可" | "{app} 발표 허용";
     DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE = "Cửa sổ {app} sẽ vào danh sách chiếu được (chưa chiếu ngay). ShareStage nhớ lựa chọn này cho tới khi bạn bấm Ẩn." | "The {app} window moves to the windows you can present (not presented yet). ShareStage remembers this until you choose Hide." | "{app} 窗口将移入可演示列表（暂不演示）。ShareStage 会记住此选择，直到你点“隐藏”。" | "{app} のウィンドウは表示できる一覧に移ります (すぐには表示しません)。「隠す」を押すまで ShareStage はこの選択を記憶します。" | "{app} 창이 발표 가능한 목록으로 이동합니다(바로 발표하지는 않음). 숨기기를 누를 때까지 ShareStage가 이 선택을 기억합니다.";
+    DIALOG_RECORD_UNLOCK_TITLE_TEMPLATE = "Cho phép quay {app} trong phiên này" | "Allow recording {app} this session" | "允许本次会话录制 {app}" | "このセッション中 {app} の録画を許可" | "이번 세션에서 {app} 녹화 허용";
+    DIALOG_RECORD_UNLOCK_BODY_TEMPLATE = "Cửa sổ {app} sẽ được ghi vào file video trong phiên quay này. Bộ quay vẫn tự tạm ngưng nếu phát hiện tiêu đề nhạy cảm." | "The {app} window will be recorded to the video file for this session. Recording still pauses automatically if a sensitive title appears." | "本次会话将录制 {app} 窗口。若检测到敏感标题，录制仍会自动暂停。" | "このセッションでは {app} のウィンドウを録画します。機密タイトルを検出した場合は引き続き自動で一時停止します。" | "이번 세션에서 {app} 창이 녹화됩니다. 민감한 제목이 감지되면 녹화는 계속 자동으로 일시 중지됩니다.";
     DIALOG_UNLOCK_PRIMARY = "Mở khóa" | "Unlock" | "解锁" | "ロック解除" | "잠금 해제";
     DIALOG_CANCEL = "Huỷ" | "Cancel" | "取消" | "キャンセル" | "취소";
     DIALOG_CLOSE_TEAMS_TITLE = "Đóng cửa sổ chia sẻ Meet?" | "Close the Meet sharing window?" | "关闭 Meet 共享窗口？" | "Meet の共有ウィンドウを閉じますか?" | "Meet 공유 창을 닫을까요?";
@@ -351,6 +382,8 @@ define_strings! {
     MENU_UNPIN_PILL = "Bỏ ghim thanh nổi" | "Unpin the floating bar" | "取消浮动栏置顶" | "フローティングバーの固定を解除" | "플로팅 바 고정 해제";
     MENU_OPEN_CONTROL_CENTER = "Mở bảng điều khiển" | "Open Control Center" | "打开控制中心" | "コントロールセンターを開く" | "제어 센터 열기";
     MENU_OPEN_SWITCHER = "Đổi cửa sổ nhanh" | "Quick switch window" | "快速切换窗口" | "ウィンドウをすばやく切り替え" | "빠른 창 전환";
+    MENU_RECORD_WINDOW = "Quay video cửa sổ…" | "Record a window…" | "录制窗口…" | "ウィンドウを録画…" | "창 녹화…";
+    MENU_STOP_RECORD_TEMPLATE = "Dừng quay video ({elapsed})" | "Stop recording ({elapsed})" | "停止录制 ({elapsed})" | "録画を停止 ({elapsed})" | "녹화 중지 ({elapsed})";
     MENU_FREEZE = "Đóng băng màn chiếu" | "Freeze the presentation" | "冻结演示" | "表示を一時停止" | "발표 화면 고정";
     MENU_UNFREEZE = "Tiếp tục trình chiếu" | "Resume presenting" | "继续演示" | "表示を再開" | "발표 재개";
     MENU_CURTAIN = "Bật màn che riêng tư" | "Turn on the privacy curtain" | "开启隐私幕布" | "プライバシーカーテンをオン" | "가림 화면 켜기";
@@ -372,6 +405,8 @@ define_strings! {
     NOTICE_REGEX_SKIPPED = "Một số regex riêng tư bị bỏ qua do lỗi cú pháp" | "Some privacy regexes were skipped because of syntax errors" | "部分隐私正则因语法错误被跳过" | "一部のプライバシー正規表現は構文エラーのため無視されました" | "일부 개인정보 정규식이 구문 오류로 건너뛰어졌습니다";
     NOTICE_NO_SECOND_DISPLAY = "Chưa thấy màn hình phụ. Cắm HDMI hoặc máy chiếu rồi bấm lại" | "No second display found. Plug in HDMI or a projector, then try again" | "未找到副屏。请接上 HDMI 或投影仪后重试" | "サブディスプレイがありません。HDMI かプロジェクターを接続して再度お試しください" | "보조 디스플레이가 없습니다. HDMI나 프로젝터를 연결한 뒤 다시 누르세요";
     NOTICE_HOTKEY_INVALID = "Phím tắt không hợp lệ" | "Invalid shortcut" | "快捷键无效" | "無効なショートカット" | "잘못된 단축키";
+    NOTICE_RECORD_AUDIO_UNAVAILABLE = "Không thu được âm thanh ứng dụng trên phiên bản Windows này — đang quay chỉ có hình" | "App audio capture is unavailable on this Windows version — recording video only" | "此 Windows 版本不支持录制应用声音 — 当前仅录制画面" | "この Windows バージョンではアプリ音声を収録できません — 映像のみ録画します" | "이 Windows 버전에서는 앱 오디오를 녹음할 수 없어 영상만 녹화합니다";
+    NOTICE_RECORD_FAILED = "Không thể quay cửa sổ này. Hãy thử lại hoặc kiểm tra quyền ghi file" | "Could not record this window. Try again or check folder write permissions" | "无法录制此窗口。请重试或检查文件夹写入权限" | "このウィンドウを録画できませんでした。やり直すかフォルダーの書き込み権限を確認してください" | "이 창을 녹화할 수 없습니다. 다시 시도하거나 폴더 쓰기 권한을 확인하세요";
 }
 
 /// Returns every UI string in both languages, for automated copy checks.
@@ -452,6 +487,66 @@ pub fn unlock_to_list_title(app: &str) -> String {
 /// (remembered, not projected yet).
 pub fn unlock_to_list_body(app: &str) -> String {
     DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE.replace("{app}", app)
+}
+
+/// Formats `ms` as `MM:SS` under 1 hour or `H:MM:SS` at 1 hour and above.
+pub fn format_elapsed_hms(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
+}
+
+/// Formats the tray menu item shown while recording (`"Dừng quay video ({elapsed})"`).
+pub fn menu_stop_record(elapsed: &str) -> String {
+    MENU_STOP_RECORD_TEMPLATE
+        .get()
+        .replace("{elapsed}", elapsed)
+}
+
+/// Formats the Record-tab footer shortcut button (`"Phím quay: {chord}"`).
+pub fn switcher_record_shortcut(chord: &str) -> String {
+    SWITCHER_RECORD_SHORTCUT_TEMPLATE
+        .get()
+        .replace("{chord}", chord)
+}
+
+fn format_title_elapsed(template: &str, title: &str, elapsed: &str) -> String {
+    if let Some((before, after)) = template.split_once("{title}") {
+        format!(
+            "{}{}{}",
+            before.replace("{elapsed}", elapsed),
+            title,
+            after.replace("{elapsed}", elapsed)
+        )
+    } else {
+        template.replace("{elapsed}", elapsed)
+    }
+}
+
+/// Formats the Record-tab active recording status line (`"Đang quay · {title} · {elapsed}"`).
+pub fn switcher_recording_status(title: &str, elapsed: &str) -> String {
+    format_title_elapsed(SWITCHER_RECORD_STATUS_TEMPLATE.get(), title, elapsed)
+}
+
+/// Formats the Record-tab privacy-paused status line.
+pub fn switcher_record_paused_status(title: &str, elapsed: &str) -> String {
+    format_title_elapsed(SWITCHER_RECORD_PAUSED_STATUS_TEMPLATE.get(), title, elapsed)
+}
+
+/// Formats the temporary-unlock `ContentDialog` title when starting window recording.
+pub fn record_unlock_confirm_title(app: &str) -> String {
+    DIALOG_RECORD_UNLOCK_TITLE_TEMPLATE.replace("{app}", app)
+}
+
+/// Formats the temporary-unlock `ContentDialog` body when starting window recording.
+pub fn record_unlock_confirm_body(app: &str) -> String {
+    DIALOG_RECORD_UNLOCK_BODY_TEMPLATE.replace("{app}", app)
 }
 
 #[cfg(test)]
@@ -559,6 +654,10 @@ mod tests {
 
     #[test]
     fn dynamic_string_helpers_format_cleanly_without_exclamation_marks() {
+        assert_eq!(format_elapsed_hms(0), "00:00");
+        assert_eq!(format_elapsed_hms(205_000), "03:25");
+        assert_eq!(format_elapsed_hms(3_665_000), "1:01:05");
+
         let samples = [
             version("0.1.0"),
             privacy_blocklist_desc(12),
@@ -566,10 +665,19 @@ mod tests {
             switcher_locked_section(2),
             unlock_confirm_title("Zalo"),
             unlock_confirm_body("Zalo"),
+            record_unlock_confirm_title("Zalo"),
+            record_unlock_confirm_body("Zalo"),
+            menu_stop_record("03:25"),
+            switcher_record_shortcut("Ctrl+Alt+V"),
+            switcher_recording_status("Bao_cao_Q4.xlsx", "03:25"),
+            switcher_record_paused_status("Bao_cao_Q4.xlsx", "03:25"),
         ];
         for s in samples {
             assert!(!s.is_empty());
-            assert!(!s.contains('!'), "formatted string contains '!': {s}");
+            assert!(
+                !s.contains('!') && !s.contains('！'),
+                "formatted string contains '!': {s}"
+            );
             assert!(
                 !s.contains('{') && !s.contains('}'),
                 "unreplaced placeholder in: {s}"

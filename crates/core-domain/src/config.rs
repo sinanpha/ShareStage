@@ -136,6 +136,7 @@ pub struct HotkeysConfig {
     pub toggle_teams_stage: String,
     pub toggle_split: String,
     pub resume_shield: String,
+    pub toggle_record: String,
 }
 
 impl Default for HotkeysConfig {
@@ -148,7 +149,36 @@ impl Default for HotkeysConfig {
             toggle_teams_stage: "Ctrl+Alt+T".to_string(),
             toggle_split: "Ctrl+Alt+S".to_string(),
             resume_shield: "Ctrl+Alt+R".to_string(),
+            toggle_record: "Ctrl+Alt+V".to_string(),
         }
+    }
+}
+
+/// Window recording output and capture defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordingConfig {
+    pub output_dir: String,
+    pub capture_app_audio: bool,
+    pub capture_mic: bool,
+    pub fps: u32,
+}
+
+impl Default for RecordingConfig {
+    fn default() -> Self {
+        Self {
+            output_dir: String::new(),
+            capture_app_audio: true,
+            capture_mic: false,
+            fps: 60,
+        }
+    }
+}
+
+impl RecordingConfig {
+    /// Returns the recording frame rate clamped to the supported `15..=60` fps range.
+    pub fn effective_fps(&self) -> u32 {
+        self.fps.clamp(15, 60)
     }
 }
 
@@ -161,6 +191,7 @@ pub struct AppConfig {
     pub stage: StageConfig,
     pub privacy: PrivacyConfig,
     pub hotkeys: HotkeysConfig,
+    pub recording: RecordingConfig,
 }
 
 impl Default for AppConfig {
@@ -171,6 +202,7 @@ impl Default for AppConfig {
             stage: StageConfig::default(),
             privacy: PrivacyConfig::default(),
             hotkeys: HotkeysConfig::default(),
+            recording: RecordingConfig::default(),
         }
     }
 }
@@ -566,5 +598,68 @@ mod tests {
         let (reloaded, warn) = load_config_or_default(&cfg_path);
         assert!(warn.is_none());
         assert_eq!(reloaded.privacy, cfg.privacy);
+    }
+
+    #[test]
+    fn legacy_config_without_recording_section_loads_defaults() {
+        let dir = TempDirGuard::new("legacy_no_recording");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "schema_version = 3\n[general]\nlanguage = \"en\"\n[hotkeys]\nquick_switcher = \"Ctrl+Alt+Space\"\n",
+        )
+        .expect("write v3 config without recording");
+
+        let (cfg, warn) = load_config_or_default(&cfg_path);
+        assert!(warn.is_none());
+        assert_eq!(cfg.recording, RecordingConfig::default());
+        assert!(cfg.recording.output_dir.is_empty());
+        assert!(cfg.recording.capture_app_audio);
+        assert!(!cfg.recording.capture_mic);
+        assert_eq!(cfg.recording.fps, 60);
+        assert_eq!(cfg.hotkeys.toggle_record, "Ctrl+Alt+V");
+        assert_eq!(cfg.recording.effective_fps(), 60);
+
+        let low = RecordingConfig {
+            fps: 5,
+            ..RecordingConfig::default()
+        };
+        assert_eq!(low.effective_fps(), 15);
+
+        let high = RecordingConfig {
+            fps: 144,
+            ..RecordingConfig::default()
+        };
+        assert_eq!(high.effective_fps(), 60);
+
+        let mid = RecordingConfig {
+            fps: 30,
+            ..RecordingConfig::default()
+        };
+        assert_eq!(mid.effective_fps(), 30);
+
+        // v1 and v2 configs lacking [recording] and hotkeys.toggle_record also load cleanly.
+        for ver in [1, 2] {
+            std::fs::write(&cfg_path, format!("schema_version = {ver}\n"))
+                .expect("write legacy versioned config");
+            let (legacy, legacy_warn) = load_config_or_default(&cfg_path);
+            assert!(legacy_warn.is_none());
+            assert_eq!(legacy.recording, RecordingConfig::default());
+            assert_eq!(legacy.hotkeys.toggle_record, "Ctrl+Alt+V");
+        }
+
+        // Custom recording & toggle_record round-trip cleanly.
+        let mut custom = cfg;
+        custom.recording = RecordingConfig {
+            output_dir: r"D:\Recordings".to_string(),
+            capture_app_audio: false,
+            capture_mic: true,
+            fps: 30,
+        };
+        custom.hotkeys.toggle_record = "Ctrl+Shift+R".to_string();
+        save_config_atomic(&cfg_path, &custom).expect("save custom config");
+        let (reloaded, reload_warn) = load_config_or_default(&cfg_path);
+        assert!(reload_warn.is_none());
+        assert_eq!(reloaded, custom);
     }
 }

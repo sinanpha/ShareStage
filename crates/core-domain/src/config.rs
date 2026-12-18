@@ -19,6 +19,13 @@ pub struct UnlockedApp {
     pub rule: String,
 }
 
+/// Sentinel for `GeneralConfig::pill_position`: "not placed yet", the bar starts in the
+/// bottom-right corner of the work area.
+pub const PILL_POSITION_AUTO: [i32; 2] = [i32::MIN, i32::MIN];
+
+/// The position older versions saved as their default; treated as "not placed yet".
+const OLD_DEFAULT_PILL_POSITION: [i32; 2] = [760, 12];
+
 /// General application behavior and output defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +42,13 @@ pub struct GeneralConfig {
     pub language: String,
 }
 
+impl GeneralConfig {
+    /// True when the user never placed the bar (new default or the old default position).
+    pub fn pill_position_is_auto(&self) -> bool {
+        self.pill_position == PILL_POSITION_AUTO || self.pill_position == OLD_DEFAULT_PILL_POSITION
+    }
+}
+
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
@@ -42,7 +56,7 @@ impl Default for GeneralConfig {
             auto_attach_hdmi: true,
             preferred_hdmi_device: String::new(),
             teams_stage_resolution: "native".to_string(),
-            pill_position: [760, 12],
+            pill_position: PILL_POSITION_AUTO,
             pill_pinned: true,
             pill_opacity: 85,
             language: "auto".to_string(),
@@ -351,6 +365,18 @@ pub fn save_config_atomic(path: &Path, cfg: &AppConfig) -> Result<(), ConfigErro
 mod tests {
     use super::*;
 
+    #[test]
+    fn bar_position_defaults_to_auto_and_old_default_counts_as_auto() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.general.pill_position, PILL_POSITION_AUTO);
+        assert!(cfg.general.pill_position_is_auto());
+        let mut old = AppConfig::default();
+        old.general.pill_position = [760, 12];
+        assert!(old.general.pill_position_is_auto());
+        old.general.pill_position = [120, 24];
+        assert!(!old.general.pill_position_is_auto());
+    }
+
     struct TempDirGuard(PathBuf);
 
     impl TempDirGuard {
@@ -528,7 +554,7 @@ mod tests {
         assert!(warn.is_none());
         assert_eq!(cfg.schema_version, 3);
         assert_eq!(cfg.general.teams_stage_resolution, "1920x1080");
-        assert_eq!(cfg.general.pill_position, [760, 12]);
+        assert_eq!(cfg.general.pill_position, PILL_POSITION_AUTO);
         assert!(cfg.general.pill_pinned);
         assert_eq!(cfg.privacy.blocked_processes.len(), 12);
         assert!(cfg.privacy.hide_hud_from_capture);

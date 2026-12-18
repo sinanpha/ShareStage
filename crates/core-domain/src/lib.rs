@@ -9,7 +9,7 @@ pub mod types;
 pub use config::{
     load_config_or_default, preserve_unreadable_config, save_config_atomic, AppConfig, ConfigError,
     GeneralConfig, HotkeysConfig, NamedRegexRule, PrivacyConfig, RecordingConfig, StageConfig,
-    UnlockedApp,
+    UnlockedApp, PILL_POSITION_AUTO,
 };
 pub use layout::{compute_aspect_fit, compute_split_layout, RectF, SplitLayout, SplitRatio};
 pub use privacy::{PrivacyDecision, PrivacyRuleEngine, RuleCompileWarning, RuleId, TemporaryGrant};

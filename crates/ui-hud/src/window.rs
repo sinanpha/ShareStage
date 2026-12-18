@@ -566,7 +566,7 @@ impl HudWindowSet {
             // 2. Floating Control Pill: Acrylic, toolwindow, no-activate, topmost when pinned.
             //    Deliberately unowned: Windows hides owned popups while their owner (Control
             //    Center) is minimized and re-shows them on restore, bypassing `UiModel`.
-            let (pill_w, pill_h, raw_pill_x, raw_pill_y, pill_pinned) = {
+            let (pill_w, pill_h, raw_pill_x, raw_pill_y, pill_pinned, pill_auto) = {
                 let s = unsafe { &*storage.inner.get() };
                 let (pw, ph, _) = compute_pill_layout(&s.model, scale);
                 (
@@ -575,9 +575,16 @@ impl HudWindowSet {
                     (pill_logical_pos[0] as f32 * scale).round() as i32,
                     (pill_logical_pos[1] as f32 * scale).round() as i32,
                     s.model.config.general.pill_pinned,
+                    s.model.config.general.pill_position_is_auto(),
                 )
             };
-            let (pill_x, pill_y) = clamp_rect_origin(raw_pill_x, raw_pill_y, pill_w, pill_h, work);
+            // Never placed: bottom-right corner of the primary work area (12 logical px in).
+            let (pill_x, pill_y) = if pill_auto {
+                let margin = (12.0 * scale).round() as i32;
+                default_pill_origin(pill_w, pill_h, work, margin)
+            } else {
+                clamp_rect_origin(raw_pill_x, raw_pill_y, pill_w, pill_h, work)
+            };
             let pill_class_w = to_wide_nul(PILL_CLASS);
             // An app window (taskbar button) that never takes focus from the presented app.
             let mut pill_ex = WS_EX_APPWINDOW | WS_EX_NOACTIVATE;
@@ -1222,22 +1229,11 @@ fn expand_to_cc(storage: &Rc<HudStorage>) {
     show_cc_window(cc);
 }
 
-/// Collapses the full window into the bar, placing the bar where the window's header was.
+/// Collapses the full window back into the bar, which returns to the place it had before
+/// expanding (`pill_logical_pos` is not touched: the expanded window may have been pushed
+/// up/left to fit the work area).
 fn collapse_to_pill(storage: &Rc<HudStorage>) {
-    let (cc, scale) = unsafe {
-        let s = &*storage.inner.get();
-        (s.cc.hwnd, s.pill.scale)
-    };
-    let mut cc_rc = RECT::default();
-    if !cc.is_invalid() && unsafe { GetWindowRect(cc, &mut cc_rc) }.is_ok() {
-        let scale = if scale > 0.0 { scale } else { 1.0 };
-        storage.with_mut(|s| {
-            s.pill_logical_pos = [
-                (cc_rc.left as f32 / scale).round() as i32,
-                (cc_rc.top as f32 / scale).round() as i32,
-            ];
-        });
-    }
+    let cc = unsafe { (*storage.inner.get()).cc.hwnd };
     storage.with_mut(|s| s.expanded = false);
     if !cc.is_invalid() {
         unsafe {
@@ -2064,6 +2060,12 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
             }
         }
     }
+}
+
+/// Where the bar starts when the user never placed it: the bottom-right corner of the work
+/// area, `margin` px in from the right and bottom edges (never past the left/top edges).
+fn default_pill_origin(w: i32, h: i32, work: (i32, i32, i32, i32), margin: i32) -> (i32, i32) {
+    clamp_rect_origin(work.2 - w - margin, work.3 - h - margin, w, h, work)
 }
 
 /// Clamps a top-left `(x, y)` origin for a `w × h` rectangle smoothly inside `work = (left, top, right, bottom)`
@@ -3191,7 +3193,9 @@ mod tests {
         assert!(!hud.is_shown(), "a second tray click hides it again");
         hud.toggle_or_raise_pill();
 
-        // Collapsing puts the bar where the window is.
+        // Collapsing returns the bar to where it was before expanding, even when the window
+        // was moved meanwhile.
+        let before = rect(pill_hwnd);
         unsafe {
             let _ = SetWindowPos(
                 cc_hwnd,
@@ -3207,7 +3211,39 @@ mod tests {
         assert!(!hud.is_expanded());
         assert!(visible(pill_hwnd) && !visible(cc_hwnd));
         let bar = rect(pill_hwnd);
-        assert_eq!((bar.left, bar.top), (work.0 + 40, work.1 + 30));
+        assert_eq!((bar.left, bar.top), (before.left, before.top));
+
+        // Bottom-right corner: expanding pushes the window up/left to fit, collapsing must
+        // still put the bar back exactly where it was.
+        let (bw, bh) = (bar.right - bar.left, bar.bottom - bar.top);
+        let (cx, cy) = default_pill_origin(bw, bh, work, 12);
+        unsafe {
+            let _ = SetWindowPos(
+                pill_hwnd,
+                None,
+                cx,
+                cy,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        hud.storage.with_mut(|s| {
+            s.pill_logical_pos = [
+                (cx as f32 / s.pill.scale).round() as i32,
+                (cy as f32 / s.pill.scale).round() as i32,
+            ];
+        });
+        let corner = rect(pill_hwnd);
+        hud.show_control_center();
+        let pushed = rect(cc_hwnd);
+        assert!(
+            (pushed.left, pushed.top) != (corner.left, corner.top),
+            "the expanded window is pushed away from the corner"
+        );
+        hud.collapse_to_pill();
+        let back = rect(pill_hwnd);
+        assert_eq!((back.left, back.top), (corner.left, corner.top));
 
         // From the tray, the collapsed form comes back as the bar.
         hud.hide_to_tray();
@@ -3280,6 +3316,22 @@ mod tests {
         assert_eq!(msg.lParam.0 & 0xFFFF, WM_LBUTTONUP as isize);
 
         drop(hud);
+    }
+
+    #[test]
+    fn default_bar_sits_in_the_bottom_right_corner_of_the_work_area() {
+        let work = (0, 0, 1920, 1032);
+        assert_eq!(
+            default_pill_origin(580, 44, work, 12),
+            (1920 - 580 - 12, 1032 - 44 - 12)
+        );
+        let right_mon = (1920, 0, 3840, 1040);
+        assert_eq!(
+            default_pill_origin(580, 44, right_mon, 18),
+            (3840 - 580 - 18, 1040 - 44 - 18)
+        );
+        // A bar wider than the work area still starts at the left edge.
+        assert_eq!(default_pill_origin(2000, 44, work, 12).0, 0);
     }
 
     #[test]

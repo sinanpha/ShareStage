@@ -11,7 +11,11 @@ pub struct RecordingPaths {
     pub final_path: PathBuf,
 }
 
-/// Resolves the output directory from user configuration or defaults to the Videos/ShareStage directory.
+/// Resolves the output directory from user configuration.
+///
+/// A non-blank setting is used as-is. A blank setting means the user's Desktop
+/// folder (no subfolder), falling back to `%USERPROFILE%\Desktop` when the
+/// known-folder lookup is unavailable.
 pub fn resolve_output_dir(configured: &str) -> PathBuf {
     let trimmed = configured.trim();
     if !trimmed.is_empty() {
@@ -19,11 +23,10 @@ pub fn resolve_output_dir(configured: &str) -> PathBuf {
     }
 
     UserDirs::new()
-        .and_then(|u| u.video_dir().map(|v| v.join("ShareStage")))
+        .and_then(|u| u.desktop_dir().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()))
-                .join("Videos")
-                .join("ShareStage")
+                .join("Desktop")
         })
 }
 
@@ -272,15 +275,24 @@ mod tests {
     }
 
     #[test]
-    fn resolve_output_dir_uses_configured_or_sharestage_fallback() {
+    fn resolve_output_dir_uses_configured_path() {
         assert_eq!(
             resolve_output_dir("  D:\\Recordings\\Custom  "),
             PathBuf::from("D:\\Recordings\\Custom")
         );
-        let fallback = resolve_output_dir("   ");
+    }
+
+    #[test]
+    fn empty_setting_saves_to_the_desktop() {
+        let expected =
+            directories::UserDirs::new().and_then(|u| u.desktop_dir().map(|d| d.to_path_buf()));
+        if let Some(desktop) = expected {
+            assert_eq!(resolve_output_dir(""), desktop);
+            assert_eq!(resolve_output_dir("   "), desktop);
+        }
         assert_eq!(
-            fallback.file_name().and_then(|s| s.to_str()),
-            Some("ShareStage")
+            resolve_output_dir(r"D:\Rec"),
+            std::path::PathBuf::from(r"D:\Rec")
         );
     }
 }

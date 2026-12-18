@@ -284,7 +284,7 @@ define_strings! {
     SETTINGS_OPEN_LOGS = "Mở thư mục log" | "Open log folder" | "打开日志文件夹" | "ログフォルダーを開く" | "로그 폴더 열기";
     SETTINGS_OPEN_LOGS_DESC = "Xem nhật ký chẩn đoán đã lọc thông tin riêng tư" | "View diagnostic logs with private details removed" | "查看已去除隐私信息的诊断日志" | "個人情報を除いた診断ログを表示" | "개인정보를 제거한 진단 로그 보기";
     SETTINGS_RECORD_DIR_TITLE = "Thư mục lưu video" | "Recording folder" | "录像保存文件夹" | "録画の保存先" | "녹화 저장 폴더";
-    SETTINGS_RECORD_DIR_DEFAULT = "Mặc định: Videos\\ShareStage" | "Default: Videos\\ShareStage" | "默认：Videos\\ShareStage" | "既定: Videos\\ShareStage" | "기본값: Videos\\ShareStage";
+    SETTINGS_RECORD_DIR_DEFAULT = "Mặc định: Màn hình nền (Desktop)" | "Default: Desktop" | "默认：桌面" | "既定: デスクトップ" | "기본값: 바탕 화면";
     SETTINGS_CHANGE_BUTTON = "Đổi" | "Change" | "更改" | "変更" | "변경";
     SETTINGS_ABOUT_TITLE = "Thông tin ứng dụng" | "About" | "关于" | "バージョン情報" | "정보";
     SETTINGS_PRIVACY_PLEDGE = "Không kết nối mạng, không thu thập dữ liệu, không lưu ảnh màn hình" | "No network, no data collection, no screenshots stored" | "不联网、不收集数据、不保存截图" | "ネット接続なし、データ収集なし、スクリーンショット保存なし" | "네트워크 없음, 데이터 수집 없음, 스크린샷 저장 없음";

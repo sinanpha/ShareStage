@@ -350,8 +350,8 @@ define_strings! {
     SWITCHER_BACK_TO_PRESENT = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
     SWITCHER_RECORD_TITLE = "Quay video cửa sổ" | "Record a window" | "录制窗口" | "ウィンドウを録画" | "창 녹화";
     SWITCHER_RECORD_DESC = "Quay độc lập chất lượng gốc · chỉ thu tiếng cửa sổ được chọn" | "Independent native quality · records only this window's audio" | "独立原画质录制 · 仅收录所选窗口声音" | "独立した元画質録画 · 選択したウィンドウの音声のみ収録" | "독립 원본 화질 녹화 · 선택한 창 소리만 녹음";
-    SWITCHER_RECORD_STATUS_TEMPLATE = "Đang quay · {title} · {elapsed}" | "Recording · {title} · {elapsed}" | "正在录制 · {title} · {elapsed}" | "録画中 · {title} · {elapsed}" | "녹화 중 · {title} · {elapsed}";
-    SWITCHER_RECORD_PAUSED_STATUS_TEMPLATE = "Tạm dừng riêng tư · {title} · {elapsed}" | "Paused for privacy · {title} · {elapsed}" | "隐私暂停 · {title} · {elapsed}" | "プライバシー一時停止 · {title} · {elapsed}" | "개인정보 보호 일시 중지 · {title} · {elapsed}";
+    SWITCHER_RECORD_STATUS_TEMPLATE = "Đang quay · {elapsed} · {title}" | "Recording · {elapsed} · {title}" | "正在录制 · {elapsed} · {title}" | "録画中 · {elapsed} · {title}" | "녹화 중 · {elapsed} · {title}";
+    SWITCHER_RECORD_PAUSED_STATUS_TEMPLATE = "Tạm dừng riêng tư · {elapsed} · {title}" | "Privacy paused · {elapsed} · {title}" | "隐私暂停 · {elapsed} · {title}" | "プライバシー一時停止 · {elapsed} · {title}" | "개인정보 보호 일시 중지 · {elapsed} · {title}";
     SWITCHER_RECORD_FINALIZING = "Đang lưu video…" | "Saving video…" | "正在保存视频…" | "動画を保存中…" | "동영상 저장 중…";
     SWITCHER_RECORD_SEARCH_PLACEHOLDER = "Tìm cửa sổ cần quay…" | "Search for a window to record…" | "搜索要录制的窗口…" | "録画するウィンドウを検索…" | "녹화할 창 검색…";
     SWITCHER_MIC_OFF = "Mic: Tắt" | "Mic: Off" | "麦克风：关" | "マイク: オフ" | "마이크: 끔";
@@ -394,6 +394,7 @@ define_strings! {
 
     // Notices & Error States
     ERR_ELEVATED_WINDOW = "Cửa sổ này đang chạy quyền Quản trị. Mở lại ShareStage với quyền Quản trị để chiếu" | "This window runs as administrator. Reopen ShareStage as administrator to present it" | "此窗口以管理员身份运行。请以管理员身份重新打开 ShareStage 进行演示" | "このウィンドウは管理者権限で実行中です。表示するには ShareStage を管理者として再起動してください" | "이 창은 관리자 권한으로 실행 중입니다. 발표하려면 ShareStage를 관리자 권한으로 다시 여세요";
+    ERR_RECORD_ELEVATED_WINDOW = "Cửa sổ này chạy bằng quyền quản trị. Hãy chạy lại ShareStage với quyền quản trị để quay" | "This window runs as administrator. Restart ShareStage as administrator to record it" | "此窗口以管理员身份运行。请以管理员身份重启 ShareStage 进行录制" | "このウィンドウは管理者権限で実行中です。録画するには ShareStage を管理者として再起動してください" | "이 창은 관리자 권한으로 실행 중입니다. 녹화하려면 ShareStage를 관리자 권한으로 다시 시작하세요";
     ERR_GPU_RECOVERY_FAILED = "Không thể khôi phục bộ kết xuất đồ họa. Hãy thử đóng và mở lại ứng dụng" | "The graphics renderer could not recover. Try closing and reopening the app" | "图形渲染器无法恢复。请尝试关闭后重新打开应用" | "グラフィックスの描画を復旧できませんでした。アプリを閉じて開き直してください" | "그래픽 렌더러를 복구하지 못했습니다. 앱을 닫았다가 다시 열어 보세요";
 
     // Settings: language & notices
@@ -406,6 +407,7 @@ define_strings! {
     NOTICE_NO_SECOND_DISPLAY = "Chưa thấy màn hình phụ. Cắm HDMI hoặc máy chiếu rồi bấm lại" | "No second display found. Plug in HDMI or a projector, then try again" | "未找到副屏。请接上 HDMI 或投影仪后重试" | "サブディスプレイがありません。HDMI かプロジェクターを接続して再度お試しください" | "보조 디스플레이가 없습니다. HDMI나 프로젝터를 연결한 뒤 다시 누르세요";
     NOTICE_HOTKEY_INVALID = "Phím tắt không hợp lệ" | "Invalid shortcut" | "快捷键无效" | "無効なショートカット" | "잘못된 단축키";
     NOTICE_RECORD_AUDIO_UNAVAILABLE = "Không thu được âm thanh ứng dụng trên phiên bản Windows này — đang quay chỉ có hình" | "App audio capture is unavailable on this Windows version — recording video only" | "此 Windows 版本不支持录制应用声音 — 当前仅录制画面" | "この Windows バージョンではアプリ音声を収録できません — 映像のみ録画します" | "이 Windows 버전에서는 앱 오디오를 녹음할 수 없어 영상만 녹화합니다";
+    NOTICE_RECORD_MIC_UNAVAILABLE = "Không thể thu âm từ micro — tiếp tục quay không có tiếng micro" | "Microphone unavailable — continuing without microphone audio" | "无法采集麦克风声音 — 将在不包含麦克风音频的情况下继续录制" | "マイクを収録できません — マイク音声なしで録画を続けます" | "마이크를 녹음할 수 없어 마이크 오디오 없이 녹화를 계속합니다";
     NOTICE_RECORD_FAILED = "Không thể quay cửa sổ này. Hãy thử lại hoặc kiểm tra quyền ghi file" | "Could not record this window. Try again or check folder write permissions" | "无法录制此窗口。请重试或检查文件夹写入权限" | "このウィンドウを録画できませんでした。やり直すかフォルダーの書き込み権限を確認してください" | "이 창을 녹화할 수 없습니다. 다시 시도하거나 폴더 쓰기 권한을 확인하세요";
 }
 
@@ -529,7 +531,7 @@ fn format_title_elapsed(template: &str, title: &str, elapsed: &str) -> String {
     }
 }
 
-/// Formats the Record-tab active recording status line (`"Đang quay · {title} · {elapsed}"`).
+/// Formats the Record-tab active recording status line (`"Đang quay · {elapsed} · {title}"`).
 pub fn switcher_recording_status(title: &str, elapsed: &str) -> String {
     format_title_elapsed(SWITCHER_RECORD_STATUS_TEMPLATE.get(), title, elapsed)
 }
@@ -658,6 +660,23 @@ mod tests {
         assert_eq!(format_elapsed_hms(205_000), "03:25");
         assert_eq!(format_elapsed_hms(3_665_000), "1:01:05");
 
+        let rec_status = switcher_recording_status("Bao_cao_Q4.xlsx", "03:25");
+        let paused_status = switcher_record_paused_status("Bao_cao_Q4.xlsx", "03:25");
+        for lang in Lang::ALL {
+            for tmpl in [
+                SWITCHER_RECORD_STATUS_TEMPLATE.in_lang(lang),
+                SWITCHER_RECORD_PAUSED_STATUS_TEMPLATE.in_lang(lang),
+            ] {
+                let formatted = format_title_elapsed(tmpl, "Bao_cao_Q4.xlsx", "03:25");
+                let elapsed_pos = formatted.find("03:25").expect("elapsed in status");
+                let title_pos = formatted.find("Bao_cao_Q4.xlsx").expect("title in status");
+                assert!(
+                    elapsed_pos < title_pos,
+                    "{lang:?}: expected elapsed before title in {formatted:?}"
+                );
+            }
+        }
+
         let samples = [
             version("0.1.0"),
             privacy_blocklist_desc(12),
@@ -669,8 +688,10 @@ mod tests {
             record_unlock_confirm_body("Zalo"),
             menu_stop_record("03:25"),
             switcher_record_shortcut("Ctrl+Alt+V"),
-            switcher_recording_status("Bao_cao_Q4.xlsx", "03:25"),
-            switcher_record_paused_status("Bao_cao_Q4.xlsx", "03:25"),
+            rec_status,
+            paused_status,
+            ERR_RECORD_ELEVATED_WINDOW.get().to_string(),
+            NOTICE_RECORD_MIC_UNAVAILABLE.get().to_string(),
         ];
         for s in samples {
             assert!(!s.is_empty());

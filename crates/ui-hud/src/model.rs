@@ -1466,7 +1466,13 @@ impl UiModel {
                 self.switcher_mode = SwitcherMode::Record;
                 vec![UiCommand::OpenRecordSwitcher]
             }
-            Target::PillRecordStop => vec![UiCommand::StopRecording],
+            Target::PillRecordStop => {
+                if matches!(self.record_status, RecordUiStatus::Finalizing) {
+                    Vec::new()
+                } else {
+                    vec![UiCommand::StopRecording]
+                }
+            }
             Target::PillRecordSavedOpen => vec![UiCommand::OpenSavedRecordingFolder],
             Target::PillSettings => vec![UiCommand::ToggleExpanded],
             Target::PillCollapse => vec![UiCommand::MinimizeWindow],
@@ -3455,6 +3461,7 @@ mod tests {
         assert!(m.record_status.is_active());
         assert_eq!(m.record_status.active_hwnd(), None);
         assert_eq!(m.record_status.elapsed_ms(), None);
+        assert!(m.activate_target(Target::PillRecordStop).is_empty());
         let tip_fin = m.pill_tooltip().expect("finalizing chip tooltip");
         assert!(!tip_fin.is_empty() && !tip_fin.contains('!'));
 

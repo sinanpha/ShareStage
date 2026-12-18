@@ -11,8 +11,8 @@ use core_domain::{
 use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
 use record_mf::{
-    allocate_recording_paths, query_qpc_100ns, resolve_output_dir, ActiveRecorder, RecordError,
-    RecordGate, RecorderEvent, RecorderOptions,
+    allocate_recording_paths, query_qpc_100ns, resolve_output_dir, ActiveRecorder,
+    AudioWarningKind, RecordError, RecordGate, RecorderEvent, RecorderOptions,
 };
 use render_d3d11::{
     clamp_stage_resolution, CurtainStyle, D3d11Context, HdmiSink, PipDownsampler, RenderError,
@@ -758,11 +758,8 @@ impl ShareStageRuntime {
                     if let Some(dir) =
                         pick_folder_dialog(self.hud.main_hwnd().0 as isize, Some(&initial))
                     {
-                        let dir_str = dir.to_string_lossy().into_owned();
-                        self.config.recording.output_dir = dir_str.clone();
-                        let mut next_cfg = self.hud.model().config.clone();
-                        next_cfg.recording.output_dir = dir_str.clone();
-                        self.hud.model_mut().config.recording.output_dir = dir_str;
+                        let mut next_cfg = self.config.clone();
+                        next_cfg.recording.output_dir = dir.to_string_lossy().into_owned();
                         self.hud
                             .model_mut()
                             .busy_keys
@@ -770,6 +767,7 @@ impl ShareStageRuntime {
                         self.hud.invalidate_all();
                         self.dispatch_save_config(next_cfg, "save_config");
                     }
+                    self.handle_win_hooks();
                     self.handle_record_events();
                 }
                 UiCommand::OpenRecordOutputDir => {
@@ -2716,6 +2714,7 @@ impl ShareStageRuntime {
                 Some(strings::NOTICE_RECORD_FAILED.get().to_string());
             let _ = self.sync_ui_record_state();
             self.sync_tray_tooltip();
+            self.hud.show_control_center();
             self.hud.invalidate_all();
             return;
         }
@@ -2813,14 +2812,12 @@ impl ShareStageRuntime {
                             self.saved_banner_expires_at = None;
                             self.record_auto_resume_safe_since = None;
                             self.record_last_title_poll = None;
-                            self.hud.model_mut().status_banner = Some(if elevated {
-                                strings::ERR_ELEVATED_WINDOW.get().to_string()
-                            } else {
-                                strings::NOTICE_RECORD_FAILED.get().to_string()
-                            });
+                            self.hud.model_mut().status_banner =
+                                Some(notice_for_record_failure(elevated).to_string());
                             self.sync_hook_filter();
                             let _ = self.sync_ui_record_state();
                             self.sync_tray_tooltip();
+                            self.hud.show_control_center();
                             self.hud.invalidate_all();
                         }
                     }
@@ -2916,10 +2913,10 @@ impl ShareStageRuntime {
                     self.sync_tray_tooltip();
                     self.hud.invalidate_all();
                 }
-                RecorderEvent::AudioWarning(reason) => {
-                    tracing::warn!(%reason, "recording audio degraded");
+                RecorderEvent::AudioWarning { kind, reason } => {
+                    tracing::warn!(?kind, %reason, "recording audio degraded");
                     self.hud.model_mut().status_banner =
-                        Some(strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get().to_string());
+                        Some(notice_for_audio_warning(kind).to_string());
                     self.hud.invalidate_all();
                 }
                 RecorderEvent::TargetClosed => {
@@ -2971,13 +2968,11 @@ impl ShareStageRuntime {
 
                     let lower = reason.to_ascii_lowercase();
                     let elevated = lower.contains("elevated") || lower.contains("access denied");
-                    self.hud.model_mut().status_banner = Some(if elevated {
-                        strings::ERR_ELEVATED_WINDOW.get().to_string()
-                    } else {
-                        strings::NOTICE_RECORD_FAILED.get().to_string()
-                    });
+                    self.hud.model_mut().status_banner =
+                        Some(notice_for_record_failure(elevated).to_string());
                     let _ = self.sync_ui_record_state();
                     self.sync_tray_tooltip();
+                    self.hud.show_control_center();
                     self.hud.invalidate_all();
                 }
             }
@@ -3085,14 +3080,11 @@ impl ShareStageRuntime {
 
     fn clear_recording_status_banner(&mut self) {
         let model = self.hud.model_mut();
-        let is_rec_notice = matches!(
-            model.status_banner.as_deref(),
-            Some(msg)
-                if msg == strings::ERR_ELEVATED_WINDOW.get()
-                    || msg == strings::NOTICE_RECORD_FAILED.get()
-                    || msg == strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get()
-        );
-        if is_rec_notice {
+        if model
+            .status_banner
+            .as_deref()
+            .is_some_and(is_recording_status_banner)
+        {
             model.status_banner = None;
         }
     }
@@ -3981,6 +3973,29 @@ where
         }
     }
     changed
+}
+
+fn notice_for_audio_warning(kind: AudioWarningKind) -> &'static str {
+    match kind {
+        AudioWarningKind::AppAudioUnavailable => strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get(),
+        AudioWarningKind::MicUnavailable => strings::NOTICE_RECORD_MIC_UNAVAILABLE.get(),
+    }
+}
+
+fn notice_for_record_failure(elevated: bool) -> &'static str {
+    if elevated {
+        strings::ERR_RECORD_ELEVATED_WINDOW.get()
+    } else {
+        strings::NOTICE_RECORD_FAILED.get()
+    }
+}
+
+fn is_recording_status_banner(msg: &str) -> bool {
+    msg == strings::ERR_ELEVATED_WINDOW.get()
+        || msg == strings::ERR_RECORD_ELEVATED_WINDOW.get()
+        || msg == strings::NOTICE_RECORD_FAILED.get()
+        || msg == strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get()
+        || msg == strings::NOTICE_RECORD_MIC_UNAVAILABLE.get()
 }
 
 fn format_tray_status(stage: &StageState, record: &RecordState) -> String {
@@ -5000,6 +5015,29 @@ mod tests {
         assert!(!record_ui_needs_repaint(
             &RecordUiStatus::Idle,
             &RecordUiStatus::Idle
+        ));
+    }
+
+    #[test]
+    fn recording_notices_differentiate_audio_warnings_and_elevated_failures() {
+        let app_notice = notice_for_audio_warning(AudioWarningKind::AppAudioUnavailable);
+        let mic_notice = notice_for_audio_warning(AudioWarningKind::MicUnavailable);
+        assert_eq!(app_notice, strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get());
+        assert_eq!(mic_notice, strings::NOTICE_RECORD_MIC_UNAVAILABLE.get());
+        assert_ne!(app_notice, mic_notice);
+
+        let elevated_notice = notice_for_record_failure(true);
+        let generic_notice = notice_for_record_failure(false);
+        assert_eq!(elevated_notice, strings::ERR_RECORD_ELEVATED_WINDOW.get());
+        assert_ne!(elevated_notice, strings::ERR_ELEVATED_WINDOW.get());
+        assert_eq!(generic_notice, strings::NOTICE_RECORD_FAILED.get());
+
+        assert!(is_recording_status_banner(app_notice));
+        assert!(is_recording_status_banner(mic_notice));
+        assert!(is_recording_status_banner(elevated_notice));
+        assert!(is_recording_status_banner(generic_notice));
+        assert!(!is_recording_status_banner(
+            strings::NOTICE_CONFIG_INVALID.get()
         ));
     }
 }

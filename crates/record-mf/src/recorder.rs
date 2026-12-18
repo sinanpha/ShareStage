@@ -60,10 +60,19 @@ pub struct RecorderOptions {
     pub notify_msg: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioWarningKind {
+    AppAudioUnavailable,
+    MicUnavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecorderEvent {
     Started,
-    AudioWarning(String),
+    AudioWarning {
+        kind: AudioWarningKind,
+        reason: String,
+    },
     Finished {
         final_path: PathBuf,
         duration_ms: u64,
@@ -539,14 +548,40 @@ fn start_requested_audio(
     mic_ring: &Arc<AudioRingBuffer>,
     event_tx: &Sender<RecorderEvent>,
 ) -> (Option<AudioCaptureHandle>, Option<AudioCaptureHandle>) {
-    let app_audio = if opts.capture_app_audio {
-        match resolve_loopback_pid(opts.target_pid, opts.hwnd) {
-            Some(pid) => match AudioCaptureHandle::start_process_loopback(
+    start_audio_streams_with(
+        opts,
+        event_tx,
+        |pid| {
+            AudioCaptureHandle::start_process_loopback(
                 pid,
                 Arc::clone(app_ring),
                 Arc::clone(gate),
                 Arc::clone(audio_stop),
-            ) {
+            )
+        },
+        || {
+            AudioCaptureHandle::start_mic(
+                Arc::clone(mic_ring),
+                Arc::clone(gate),
+                Arc::clone(audio_stop),
+            )
+        },
+    )
+}
+
+fn start_audio_streams_with<FApp, FMic>(
+    opts: &RecorderOptions,
+    event_tx: &Sender<RecorderEvent>,
+    start_app: FApp,
+    start_mic: FMic,
+) -> (Option<AudioCaptureHandle>, Option<AudioCaptureHandle>)
+where
+    FApp: FnOnce(u32) -> Result<AudioCaptureHandle, String>,
+    FMic: FnOnce() -> Result<AudioCaptureHandle, String>,
+{
+    let app_audio = if opts.capture_app_audio {
+        match resolve_loopback_pid(opts.target_pid, opts.hwnd) {
+            Some(pid) => match start_app(pid) {
                 Ok(handle) => Some(handle),
                 Err(reason) => {
                     tracing::warn!(pid, error = %reason, "process loopback audio unavailable; continuing without app audio");
@@ -554,7 +589,10 @@ fn start_requested_audio(
                         event_tx,
                         opts.notify_hwnd,
                         opts.notify_msg,
-                        RecorderEvent::AudioWarning(reason),
+                        RecorderEvent::AudioWarning {
+                            kind: AudioWarningKind::AppAudioUnavailable,
+                            reason,
+                        },
                     );
                     None
                 }
@@ -567,7 +605,10 @@ fn start_requested_audio(
                     event_tx,
                     opts.notify_hwnd,
                     opts.notify_msg,
-                    RecorderEvent::AudioWarning(reason),
+                    RecorderEvent::AudioWarning {
+                        kind: AudioWarningKind::AppAudioUnavailable,
+                        reason,
+                    },
                 );
                 None
             }
@@ -577,11 +618,7 @@ fn start_requested_audio(
     };
 
     let mic_audio = if opts.capture_mic {
-        match AudioCaptureHandle::start_mic(
-            Arc::clone(mic_ring),
-            Arc::clone(gate),
-            Arc::clone(audio_stop),
-        ) {
+        match start_mic() {
             Ok(handle) => Some(handle),
             Err(reason) => {
                 tracing::warn!(error = %reason, "microphone capture unavailable; continuing without mic");
@@ -589,7 +626,10 @@ fn start_requested_audio(
                     event_tx,
                     opts.notify_hwnd,
                     opts.notify_msg,
-                    RecorderEvent::AudioWarning(reason),
+                    RecorderEvent::AudioWarning {
+                        kind: AudioWarningKind::MicUnavailable,
+                        reason,
+                    },
                 );
                 None
             }
@@ -945,7 +985,7 @@ fn stop_audio_threads(
 fn cleanup_temp_file(temp_path: &std::path::Path) {
     if temp_path.exists() {
         if let Err(err) = std::fs::remove_file(temp_path) {
-            tracing::warn!(path = %temp_path.display(), error = %err, "failed to remove temporary recording file");
+            tracing::warn!(kind = ?err.kind(), "failed to remove temporary recording file");
         }
     }
 }
@@ -1166,6 +1206,73 @@ mod tests {
             333_333,
             Some(1_920),
             Some(1_920)
+        ));
+    }
+
+    #[test]
+    fn start_audio_streams_emits_typed_audio_warnings_for_app_and_mic_failures() {
+        let base_opts = RecorderOptions {
+            hwnd: WindowId(0),
+            target_pid: Some(4242),
+            output_paths: RecordingPaths {
+                temp_path: PathBuf::from("clip.recording.mp4"),
+                final_path: PathBuf::from("clip.mp4"),
+            },
+            fps: 60,
+            capture_app_audio: true,
+            capture_mic: true,
+            show_cursor: true,
+            smart_cursor_privacy: false,
+            notify_hwnd: 0,
+            notify_msg: 0,
+        };
+
+        let (tx, rx) = unbounded();
+        let (app, mic) = start_audio_streams_with(
+            &base_opts,
+            &tx,
+            |_| Err("loopback unsupported".to_string()),
+            || Err("no mic device".to_string()),
+        );
+        assert!(app.is_none());
+        assert!(mic.is_none());
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(
+            events,
+            vec![
+                RecorderEvent::AudioWarning {
+                    kind: AudioWarningKind::AppAudioUnavailable,
+                    reason: "loopback unsupported".to_string(),
+                },
+                RecorderEvent::AudioWarning {
+                    kind: AudioWarningKind::MicUnavailable,
+                    reason: "no mic device".to_string(),
+                },
+            ]
+        );
+
+        let no_pid_opts = RecorderOptions {
+            target_pid: None,
+            capture_mic: false,
+            ..base_opts
+        };
+        let (tx2, rx2) = unbounded();
+        let (app2, mic2) = start_audio_streams_with(
+            &no_pid_opts,
+            &tx2,
+            |_| unreachable!("start_app should not be called without a PID"),
+            || unreachable!("start_mic should not be called when disabled"),
+        );
+        assert!(app2.is_none());
+        assert!(mic2.is_none());
+        let events2: Vec<_> = rx2.try_iter().collect();
+        assert_eq!(events2.len(), 1);
+        assert!(matches!(
+            &events2[0],
+            RecorderEvent::AudioWarning {
+                kind: AudioWarningKind::AppAudioUnavailable,
+                ..
+            }
         ));
     }
 }
@@ -1470,7 +1577,7 @@ mod win_tests {
         assert!(
             !events
                 .iter()
-                .any(|e| matches!(e, RecorderEvent::AudioWarning(_))),
+                .any(|e| matches!(e, RecorderEvent::AudioWarning { .. })),
             "unexpected RecorderEvent::AudioWarning during process loopback recording: {events:?}"
         );
         assert!(

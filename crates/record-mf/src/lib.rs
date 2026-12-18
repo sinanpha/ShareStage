@@ -15,7 +15,9 @@ pub use mixer::{mix_stereo_i16, AudioRingBuffer};
 pub use naming::{
     allocate_recording_paths, resolve_output_dir, sanitize_app_label, RecordingPaths,
 };
-pub use recorder::{query_qpc_100ns, ActiveRecorder, RecorderEvent, RecorderOptions};
+pub use recorder::{
+    query_qpc_100ns, ActiveRecorder, AudioWarningKind, RecorderEvent, RecorderOptions,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordError {

@@ -13,7 +13,7 @@ use crate::gfx::{
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
     LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X, PILL_GRIP_W, PILL_GRIP_X,
-    SETTINGS_RECORD_BTN_W, TITLEBAR_HEIGHT,
+    SETTINGS_RECORD_BTN_W, SWITCHER_HINT_ROW_H, SWITCHER_OUTPUT_ROW_H, TITLEBAR_HEIGHT,
 };
 use crate::model::{
     ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
@@ -73,7 +73,6 @@ const GLYPH_PINNED: char = '\u{E840}';
 const GLYPH_PAUSE: char = '\u{E769}';
 const GLYPH_PLAY: char = '\u{E768}';
 const GLYPH_HIDE: char = '\u{ED1A}';
-const GLYPH_BACK: char = '\u{E72B}';
 const GLYPH_MIC: char = '\u{E720}';
 const GLYPH_CHECK: char = '\u{E73E}';
 const GLYPH_FOLDER: char = '\u{E8B7}';
@@ -249,6 +248,53 @@ fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
         );
     }
     (strings::SWITCHER_HINT_IDLE.get().to_string(), cx.pal.text3)
+}
+
+/// The `Record` half of the switcher's mode tabs: its name, or the recording's state in its place
+/// (elapsed time while recording or auto-paused, "saving" while finalizing), so the state stays
+/// visible from the `Present` tab too.
+fn record_tab_label(status: &RecordUiStatus) -> String {
+    match status {
+        RecordUiStatus::Recording { elapsed_ms, .. }
+        | RecordUiStatus::AutoPausedPrivacy { elapsed_ms, .. } => {
+            strings::format_elapsed_hms(*elapsed_ms)
+        }
+        RecordUiStatus::Finalizing => strings::PILL_RECORD_FINALIZING.get().to_string(),
+        RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => {
+            strings::SWITCHER_TAB_RECORD.get().to_string()
+        }
+    }
+}
+
+/// The Record tab's hint line and its color: the recording status (window and elapsed time)
+/// while active, the privacy pause status while auto-paused, saving while finalizing, and what an
+/// independent recording does otherwise.
+fn switcher_record_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
+    match &model.record_status {
+        RecordUiStatus::Recording {
+            title, elapsed_ms, ..
+        } => (
+            strings::switcher_recording_status(title, &strings::format_elapsed_hms(*elapsed_ms)),
+            cx.pal.text,
+        ),
+        RecordUiStatus::AutoPausedPrivacy {
+            title, elapsed_ms, ..
+        } => (
+            strings::switcher_record_paused_status(
+                title,
+                &strings::format_elapsed_hms(*elapsed_ms),
+            ),
+            cx.pal.text2,
+        ),
+        RecordUiStatus::Finalizing => (
+            strings::SWITCHER_RECORD_FINALIZING.get().to_string(),
+            cx.pal.text2,
+        ),
+        RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => (
+            strings::SWITCHER_RECORD_DESC.get().to_string(),
+            cx.pal.text3,
+        ),
+    }
 }
 
 fn fill_popup_backdrop(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, has_acrylic: bool) {
@@ -2998,6 +3044,113 @@ fn draw_pin_toggle(
     );
 }
 
+/// Draws the switcher's `Present | Record` mode tabs as one segmented control: an inset track
+/// spanning both halves, the selected half raised (lighter fill, stroke, primary text). The
+/// `Record` half shows the recording state in place of its name (red dot + time, amber shield +
+/// time while auto-paused, "saving" while finalizing) so it stays visible from either tab.
+fn draw_mode_tabs(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    model: &UiModel,
+    rects: &[LayoutRect],
+) {
+    let (Some(present_r), Some(record_r)) = (
+        find_rect(rects, Target::SwitcherTabPresent),
+        find_rect(rects, Target::SwitcherTabRecord),
+    ) else {
+        return;
+    };
+    let rad = RADIUS_CONTROL * cx.scale;
+    let track = RectF {
+        x: present_r.x,
+        y: present_r.y,
+        width: record_r.x + record_r.width - present_r.x,
+        height: present_r.height,
+    };
+    // The track sits a step darker than the popup so the raised selected half stands out on it.
+    let (track_fill, selected_fill, selected_stroke) = if cx.is_dark {
+        ([0, 0, 0, 40], [255, 255, 255, 30], [255, 255, 255, 24])
+    } else {
+        ([0, 0, 0, 14], [255, 255, 255, 255], [0, 0, 0, 30])
+    };
+    fill_rounded_rect(pm, track, rad, track_fill);
+    stroke_rounded_rect_inset(pm, track, rad, cx.pal.control_stroke);
+
+    let selected = match model.switcher_mode {
+        SwitcherMode::Present => Target::SwitcherTabPresent,
+        SwitcherMode::Record => Target::SwitcherTabRecord,
+    };
+    let bfs = cx.fs(FS_BODY);
+    let inset = cx.px(2.0);
+    for (target, r) in [
+        (Target::SwitcherTabPresent, present_r),
+        (Target::SwitcherTabRecord, record_r),
+    ] {
+        let half = RectF {
+            x: r.x + inset,
+            y: r.y + inset,
+            width: (r.width - inset * 2.0).max(0.0),
+            height: (r.height - inset * 2.0).max(0.0),
+        };
+        let is_selected = target == selected;
+        if is_selected {
+            fill_rounded_rect(pm, half, rad, selected_fill);
+            stroke_rounded_rect_inset(pm, half, rad, selected_stroke);
+        } else if cx.is_pressed(target) {
+            fill_rounded_rect(pm, half, rad, cx.pal.pressed);
+        } else if cx.is_hovered(target) {
+            fill_rounded_rect(pm, half, rad, cx.pal.hover);
+        }
+
+        let ink = if is_selected {
+            cx.pal.text
+        } else {
+            cx.pal.text2
+        };
+        let mark = match (target, &model.record_status) {
+            (Target::SwitcherTabRecord, RecordUiStatus::Recording { .. }) => {
+                Some(LeadingMark::Dot {
+                    radius: 3.5 * cx.scale,
+                    color: if cx.is_dark {
+                        RECORD_RED_DARK_DOT
+                    } else {
+                        RECORD_RED
+                    },
+                })
+            }
+            (Target::SwitcherTabRecord, RecordUiStatus::AutoPausedPrivacy { .. }) => {
+                Some(LeadingMark::Glyph {
+                    ch: GLYPH_PRIVACY,
+                    fs: cx.fs(12.5),
+                    color: if cx.is_dark {
+                        STATUS_FROZEN
+                    } else {
+                        CAUTION_AMBER_LIGHT
+                    },
+                })
+            }
+            _ => None,
+        };
+        let label = if target == Target::SwitcherTabPresent {
+            strings::SWITCHER_TAB_PRESENT.get().to_string()
+        } else {
+            record_tab_label(&model.record_status)
+        };
+        match mark {
+            Some(mark) => draw_leading_mark_text_centered(pm, cx, half, bfs, mark, &label, ink),
+            None => {
+                let fitted = fit_text(
+                    FontFace::Regular,
+                    bfs,
+                    &label,
+                    (half.width - cx.px(12.0)).max(8.0),
+                );
+                draw_text_centered(pm, FontFace::Regular, bfs, &fitted, half, ink);
+            }
+        }
+    }
+}
+
 fn paint_quick_switcher_inner(
     pm: &mut PixmapMut<'_>,
     model: &UiModel,
@@ -3014,46 +3167,43 @@ fn paint_quick_switcher_inner(
     let logical_w = pm_w / scale;
     let pad = 16.0;
 
-    let search_r = find_rect(rects, Target::SwitcherSearchInput)
-        .unwrap_or_else(|| cx.snap(pad, 62.0, logical_w - pad * 2.0, 36.0));
+    let search_r = find_rect(rects, Target::SwitcherSearchInput).unwrap_or_else(|| {
+        cx.snap(
+            pad,
+            12.0 + SWITCHER_OUTPUT_ROW_H + SWITCHER_HINT_ROW_H + 10.0,
+            logical_w - pad * 2.0,
+            36.0,
+        )
+    });
     let bfs = cx.fs(FS_BODY);
     let cfs = cx.fs(FS_CAPTION);
     let rad = RADIUS_CONTROL * scale;
     let row_top = 12.0 * scale;
 
+    draw_mode_tabs(pm, &cx, model, rects);
+
     match model.switcher_mode {
         SwitcherMode::Present => {
-            let text_right = find_rect(rects, Target::SwitcherHdmi)
-                .map_or(pm_w - pad * scale, |r| r.x - 12.0 * scale);
-            let text_x = pad * scale;
-            let text_w = (text_right - text_x).max(0.0);
-            let status = match (model.hdmi_enabled, model.teams_enabled) {
-                (true, true) => strings::PIP_OUTPUT_BOTH.get(),
-                (true, false) => strings::PIP_OUTPUT_HDMI.get(),
-                (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
-                (false, false) => strings::PIP_OUTPUT_NONE.get(),
-            };
-            let status_fit = fit_text(FontFace::SemiBold, cx.fs(13.0), status, text_w);
-            draw_text_baseline(
-                pm,
-                FontFace::SemiBold,
-                cx.fs(13.0),
-                &status_fit,
-                text_x,
-                row_top + 16.0 * scale,
-                cx.pal.text,
-            );
-            let (desc, desc_color) = switcher_header_hint(model, &cx);
-            let desc_fit = fit_text(FontFace::Regular, cx.fs(11.5), &desc, text_w);
-            draw_text_baseline(
-                pm,
-                FontFace::Regular,
-                cx.fs(11.5),
-                &desc_fit,
-                text_x,
-                row_top + 34.0 * scale,
-                desc_color,
-            );
+            if let Some(hdmi_r) = find_rect(rects, Target::SwitcherHdmi) {
+                let label_right = hdmi_r.x - cx.px(10.0);
+                let label_left = find_rect(rects, Target::SwitcherTabRecord)
+                    .map_or(cx.px(pad), |r| r.x + r.width + cx.px(12.0));
+                let label = fit_text(
+                    FontFace::Regular,
+                    cfs,
+                    strings::SWITCHER_OUTPUTS_LABEL.get(),
+                    (label_right - label_left).max(0.0),
+                );
+                let label_w = text_width(FontFace::Regular, cfs, &label);
+                // Centered on the toggles the same way their own labels are.
+                let label_r = RectF {
+                    x: label_right - label_w,
+                    y: hdmi_r.y,
+                    width: label_w,
+                    height: hdmi_r.height,
+                };
+                draw_text_centered(pm, FontFace::Regular, cfs, &label, label_r, cx.pal.text2);
+            }
 
             for (target, label, on) in [
                 (
@@ -3068,241 +3218,33 @@ fn paint_quick_switcher_inner(
                 ),
             ] {
                 if let Some(r) = find_rect(rects, target) {
-                    let kind = if on {
-                        ButtonKind::Primary
+                    // The dot says on/off without relying on the fill color alone.
+                    let (kind, ink, dot) = if on {
+                        (
+                            ButtonKind::Primary,
+                            cx.pal.text_on_accent,
+                            cx.pal.text_on_accent,
+                        )
                     } else {
-                        ButtonKind::Secondary
+                        (ButtonKind::Secondary, cx.pal.text, cx.pal.text3)
                     };
-                    draw_button(pm, &cx, r, label, kind, target);
-                }
-            }
-
-            if let Some(rec_r) = find_rect(rects, Target::SwitcherTabRecord) {
-                let dot_red = if cx.is_dark {
-                    RECORD_RED_DARK_DOT
-                } else {
-                    RECORD_RED
-                };
-                match &model.record_status {
-                    RecordUiStatus::Recording { elapsed_ms, .. } => {
-                        draw_solid_colored_button_frame(
-                            pm,
-                            &cx,
-                            rec_r,
-                            RECORD_RED,
-                            Target::SwitcherTabRecord,
-                        );
-                        let elapsed = strings::format_elapsed_hms(*elapsed_ms);
-                        draw_leading_mark_text_centered(
-                            pm,
-                            &cx,
-                            rec_r,
-                            bfs,
-                            LeadingMark::Dot {
-                                radius: 3.5 * scale,
-                                color: WHITE,
-                            },
-                            &elapsed,
-                            WHITE,
-                        );
-                    }
-                    RecordUiStatus::AutoPausedPrivacy { elapsed_ms, .. } => {
-                        let amber_fg = if cx.is_dark {
-                            STATUS_FROZEN
-                        } else {
-                            CAUTION_AMBER_LIGHT
-                        };
-                        let border = if cx.is_dark {
-                            [252, 185, 0, 120]
-                        } else {
-                            [157, 93, 0, 110]
-                        };
-                        draw_tinted_pill(
-                            pm,
-                            &cx,
-                            rec_r,
-                            [252, 185, 0, 36],
-                            border,
-                            Target::SwitcherTabRecord,
-                        );
-                        let elapsed = strings::format_elapsed_hms(*elapsed_ms);
-                        draw_leading_mark_text_centered(
-                            pm,
-                            &cx,
-                            rec_r,
-                            bfs,
-                            LeadingMark::Glyph {
-                                ch: GLYPH_PRIVACY,
-                                fs: cx.fs(12.5),
-                                color: amber_fg,
-                            },
-                            &elapsed,
-                            cx.pal.text,
-                        );
-                    }
-                    RecordUiStatus::Finalizing => {
-                        draw_button(
-                            pm,
-                            &cx,
-                            rec_r,
-                            strings::PILL_RECORD_FINALIZING.get(),
-                            ButtonKind::Secondary,
-                            Target::SwitcherTabRecord,
-                        );
-                    }
-                    RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => {
-                        draw_button(
-                            pm,
-                            &cx,
-                            rec_r,
-                            "",
-                            ButtonKind::Secondary,
-                            Target::SwitcherTabRecord,
-                        );
-                        draw_leading_mark_text_centered(
-                            pm,
-                            &cx,
-                            rec_r,
-                            bfs,
-                            LeadingMark::Dot {
-                                radius: 3.5 * scale,
-                                color: dot_red,
-                            },
-                            strings::BTN_RECORD.get(),
-                            cx.pal.text,
-                        );
-                    }
+                    draw_button(pm, &cx, r, "", kind, target);
+                    draw_leading_mark_text_centered(
+                        pm,
+                        &cx,
+                        r,
+                        bfs,
+                        LeadingMark::Dot {
+                            radius: 3.5 * scale,
+                            color: dot,
+                        },
+                        label,
+                        ink,
+                    );
                 }
             }
         }
         SwitcherMode::Record => {
-            if let Some(back_r) = find_rect(rects, Target::SwitcherTabPresent) {
-                draw_button(
-                    pm,
-                    &cx,
-                    back_r,
-                    "",
-                    ButtonKind::Secondary,
-                    Target::SwitcherTabPresent,
-                );
-                draw_leading_mark_text_centered(
-                    pm,
-                    &cx,
-                    back_r,
-                    bfs,
-                    LeadingMark::Glyph {
-                        ch: GLYPH_BACK,
-                        fs: cx.fs(12.0),
-                        color: cx.pal.text,
-                    },
-                    strings::SWITCHER_TAB_PRESENT.get(),
-                    cx.pal.text,
-                );
-            }
-
-            let text_x = find_rect(rects, Target::SwitcherTabPresent)
-                .map_or(pad * scale, |r| r.x + r.width + 12.0 * scale);
-            let text_right = find_rect(rects, Target::SwitcherHeaderStopRecord)
-                .or_else(|| find_rect(rects, Target::SwitcherToggleMic))
-                .map_or(pm_w - pad * scale, |r| r.x - 12.0 * scale);
-            let text_w = (text_right - text_x).max(0.0);
-
-            let (dot_color, glyph_opt, line1, line2, line2_col) = match &model.record_status {
-                RecordUiStatus::Recording {
-                    title, elapsed_ms, ..
-                } => {
-                    let elapsed = strings::format_elapsed_hms(*elapsed_ms);
-                    (
-                        Some(if cx.is_dark {
-                            RECORD_RED_DARK_DOT
-                        } else {
-                            RECORD_RED
-                        }),
-                        None,
-                        strings::switcher_recording_status(title, &elapsed),
-                        strings::SWITCHER_RECORD_DESC.get().to_string(),
-                        cx.pal.text3,
-                    )
-                }
-                RecordUiStatus::AutoPausedPrivacy {
-                    title, elapsed_ms, ..
-                } => {
-                    let elapsed = strings::format_elapsed_hms(*elapsed_ms);
-                    (
-                        None,
-                        Some((
-                            GLYPH_PRIVACY,
-                            if cx.is_dark {
-                                STATUS_FROZEN
-                            } else {
-                                CAUTION_AMBER_LIGHT
-                            },
-                        )),
-                        strings::switcher_record_paused_status(title, &elapsed),
-                        strings::TIP_RECORD_PAUSED.get().to_string(),
-                        cx.pal.text2,
-                    )
-                }
-                RecordUiStatus::Finalizing => (
-                    None,
-                    None,
-                    strings::SWITCHER_RECORD_FINALIZING.get().to_string(),
-                    strings::SWITCHER_RECORD_DESC.get().to_string(),
-                    cx.pal.text3,
-                ),
-                RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => (
-                    None,
-                    None,
-                    strings::SWITCHER_TAB_RECORD.get().to_string(),
-                    strings::SWITCHER_RECORD_DESC.get().to_string(),
-                    cx.pal.text3,
-                ),
-            };
-
-            let mut title_x = text_x;
-            let mut title_w = text_w;
-            if let Some(dot_col) = dot_color {
-                let r_dot = 4.0 * scale;
-                fill_circle(pm, text_x + r_dot, row_top + 11.0 * scale, r_dot, dot_col);
-                let shift = r_dot * 2.0 + 6.0 * scale;
-                title_x += shift;
-                title_w = (title_w - shift).max(0.0);
-            } else if let Some((glyph, g_col)) = glyph_opt {
-                let g_sz = cx.fs(12.5);
-                draw_glyph_centered(
-                    pm,
-                    g_sz,
-                    glyph,
-                    text_x + g_sz * 0.5,
-                    row_top + 11.0 * scale,
-                    g_col,
-                );
-                let shift = g_sz + 6.0 * scale;
-                title_x += shift;
-                title_w = (title_w - shift).max(0.0);
-            }
-
-            let status_fit = fit_text(FontFace::SemiBold, cx.fs(13.0), &line1, title_w);
-            draw_text_baseline(
-                pm,
-                FontFace::SemiBold,
-                cx.fs(13.0),
-                &status_fit,
-                title_x,
-                row_top + 16.0 * scale,
-                cx.pal.text,
-            );
-            let desc_fit = fit_text(FontFace::Regular, cx.fs(11.5), &line2, text_w);
-            draw_text_baseline(
-                pm,
-                FontFace::Regular,
-                cx.fs(11.5),
-                &desc_fit,
-                text_x,
-                row_top + 34.0 * scale,
-                line2_col,
-            );
-
             if let Some(stop_r) = find_rect(rects, Target::SwitcherHeaderStopRecord) {
                 draw_solid_colored_button_frame(
                     pm,
@@ -3364,6 +3306,70 @@ fn paint_quick_switcher_inner(
             }
         }
     }
+
+    // One context hint line under the header row, across the full width, aligned with the
+    // search box; while a recording is active it leads with the record dot or privacy shield.
+    let (hint, hint_color, hint_mark) = match model.switcher_mode {
+        SwitcherMode::Present => {
+            let (hint, color) = switcher_header_hint(model, &cx);
+            (hint, color, None)
+        }
+        SwitcherMode::Record => {
+            let (hint, color) = switcher_record_hint(model, &cx);
+            let mark = match &model.record_status {
+                RecordUiStatus::Recording { .. } => Some(LeadingMark::Dot {
+                    radius: 4.0 * scale,
+                    color: if cx.is_dark {
+                        RECORD_RED_DARK_DOT
+                    } else {
+                        RECORD_RED
+                    },
+                }),
+                RecordUiStatus::AutoPausedPrivacy { .. } => Some(LeadingMark::Glyph {
+                    ch: GLYPH_PRIVACY,
+                    fs: cx.fs(12.5),
+                    color: if cx.is_dark {
+                        STATUS_FROZEN
+                    } else {
+                        CAUTION_AMBER_LIGHT
+                    },
+                }),
+                _ => None,
+            };
+            (hint, color, mark)
+        }
+    };
+    let hint_fs = cx.fs(11.5);
+    let hint_baseline = (row_top + (SWITCHER_OUTPUT_ROW_H + 14.0) * scale).round();
+    let hint_mid = hint_baseline - hint_fs * 0.35;
+    let mut hint_x = search_r.x;
+    let hint_right = pm_w - pad * scale;
+    match hint_mark {
+        Some(LeadingMark::Dot { radius, color }) => {
+            fill_circle(pm, hint_x + radius, hint_mid, radius, color);
+            hint_x += radius * 2.0 + cx.px(6.0);
+        }
+        Some(LeadingMark::Glyph { ch, fs, color }) => {
+            draw_glyph_centered(pm, fs, ch, hint_x + fs * 0.5, hint_mid, color);
+            hint_x += fs + cx.px(6.0);
+        }
+        _ => {}
+    }
+    let hint_fit = fit_text(
+        FontFace::Regular,
+        hint_fs,
+        &hint,
+        (hint_right - hint_x).max(0.0),
+    );
+    draw_text_baseline(
+        pm,
+        FontFace::Regular,
+        hint_fs,
+        &hint_fit,
+        hint_x,
+        hint_baseline,
+        hint_color,
+    );
 
     let search_placeholder = match model.switcher_mode {
         SwitcherMode::Present => strings::SWITCHER_SEARCH_PLACEHOLDER.get(),
@@ -3821,6 +3827,85 @@ mod tests {
     }
 
     #[test]
+    fn record_tab_shows_the_recording_state_in_place_of_its_name() {
+        assert_eq!(
+            record_tab_label(&RecordUiStatus::Idle),
+            strings::SWITCHER_TAB_RECORD.get()
+        );
+        let rec = RecordUiStatus::Recording {
+            hwnd: WindowId(1),
+            title: "A".into(),
+            elapsed_ms: 125_000,
+        };
+        assert_eq!(record_tab_label(&rec), strings::format_elapsed_hms(125_000));
+        let paused = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(1),
+            title: "A".into(),
+            elapsed_ms: 3_665_000,
+            rule_label: "x".into(),
+        };
+        assert_eq!(
+            record_tab_label(&paused),
+            strings::format_elapsed_hms(3_665_000)
+        );
+        assert_eq!(
+            record_tab_label(&RecordUiStatus::Finalizing),
+            strings::PILL_RECORD_FINALIZING.get()
+        );
+    }
+
+    #[test]
+    fn record_hint_is_the_status_while_recording_and_the_description_otherwise() {
+        let theme = Theme::dark(DARK_ACCENT);
+        let mut m = UiModel::new_for_test();
+        let hint = |m: &UiModel| {
+            let cx = PaintCtx::new(&theme, m, 1.0);
+            switcher_record_hint(m, &cx)
+        };
+        // Idle: what recording does, quiet color.
+        assert_eq!(
+            hint(&m),
+            (
+                strings::SWITCHER_RECORD_DESC.get().to_string(),
+                theme.palette.text3
+            )
+        );
+        // Recording: which window and for how long.
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(1),
+            title: "Book1 - Excel".into(),
+            elapsed_ms: 83_000,
+        };
+        assert_eq!(
+            hint(&m).0,
+            strings::switcher_recording_status(
+                "Book1 - Excel",
+                &strings::format_elapsed_hms(83_000)
+            )
+        );
+        // Auto-paused for privacy: the paused status, secondary color.
+        m.record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(1),
+            title: "Book1 - Excel".into(),
+            elapsed_ms: 83_000,
+            rule_label: "x".into(),
+        };
+        assert_eq!(
+            hint(&m),
+            (
+                strings::switcher_record_paused_status(
+                    "Book1 - Excel",
+                    &strings::format_elapsed_hms(83_000)
+                ),
+                theme.palette.text2
+            )
+        );
+        // Finalizing: saving the file.
+        m.record_status = RecordUiStatus::Finalizing;
+        assert_eq!(hint(&m).0, strings::SWITCHER_RECORD_FINALIZING.get());
+    }
+
+    #[test]
     #[ignore = "manual: prints whether the compact bar's labels and hints fit"]
     fn compact_bar_labels_fit_in_every_language() {
         use crate::strings::{set_language, Lang};
@@ -3884,6 +3969,54 @@ mod tests {
                         tw <= avail
                     );
                 }
+                // Record hints lead with a dot or shield (~14 px) while active.
+                let title = "Bao_cao_Q4_tong_hop_doanh_thu.xlsx - Excel".to_string();
+                for status in [
+                    RecordUiStatus::Idle,
+                    RecordUiStatus::Recording {
+                        hwnd: WindowId(1),
+                        title: title.clone(),
+                        elapsed_ms: 3_665_000,
+                    },
+                    RecordUiStatus::AutoPausedPrivacy {
+                        hwnd: WindowId(1),
+                        title: title.clone(),
+                        elapsed_ms: 3_665_000,
+                        rule_label: "x".into(),
+                    },
+                    RecordUiStatus::Finalizing,
+                ] {
+                    let mut mm = m.clone();
+                    mm.record_status = status;
+                    let (hint, _) = switcher_record_hint(&mm, &cx);
+                    let room = avail - 14.0 * scale;
+                    let tw = text_width(FontFace::Regular, cx.fs(11.5), &hint);
+                    println!(
+                        "{lang:?} x{scale} record fits={} {tw:.0}/{room:.0} {hint}",
+                        tw <= room
+                    );
+                }
+                // Each tab half: its width minus the 2 px inset and 6 px text margin per side.
+                let tab_room = (crate::layout::SWITCHER_TAB_W - 16.0) * scale;
+                for label in [
+                    strings::SWITCHER_TAB_PRESENT.get().to_string(),
+                    strings::SWITCHER_TAB_RECORD.get().to_string(),
+                    strings::PILL_RECORD_FINALIZING.get().to_string(),
+                ] {
+                    let tw = text_width(FontFace::Regular, cx.fs(FS_BODY), &label);
+                    println!(
+                        "{lang:?} x{scale} tab fits={} {tw:.0}/{tab_room:.0} {label}",
+                        tw <= tab_room
+                    );
+                }
+                let label = strings::SWITCHER_OUTPUTS_LABEL.get();
+                // Between the tabs' right edge + 12 and HDMI - 10 (760 - 16 - 84 - 6 - 84).
+                let label_room = (570.0 - 10.0 - 240.0 - 12.0) * scale;
+                let tw = text_width(FontFace::Regular, cx.fs(FS_CAPTION), label);
+                println!(
+                    "{lang:?} x{scale} outputs label fits={} {tw:.0}/{label_room:.0} {label}",
+                    tw <= label_room
+                );
             }
         }
         set_language(Lang::Vi);

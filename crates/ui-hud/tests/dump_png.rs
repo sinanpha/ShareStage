@@ -386,6 +386,36 @@ fn dump_png() {
                 );
             }
             {
+                // Present tab with only HDMI on: one on and one off output toggle, HDMI's hint.
+                let mut m = populated_model();
+                m.teams_enabled = false;
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("switcher_hdmi_on-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+            {
+                // Present tab while recording: the Record tab half still shows `● MM:SS`.
+                let mut m = populated_model();
+                m.record_status = RecordUiStatus::Recording {
+                    hwnd: WindowId(101),
+                    title: sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel"),
+                    elapsed_ms: 83_000,
+                };
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("switcher_recording-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+            {
                 let mut m = populated_model();
                 m.switcher_mode = SwitcherMode::Record;
                 m.config.privacy.switcher_show_blocked = true;

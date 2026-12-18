@@ -87,7 +87,8 @@ pub fn nav_logical_width(_model: &UiModel, _logical_w: f32) -> f32 {
 
 /// Width of the switcher footer's shortcut button.
 pub const SWITCHER_SHORTCUT_W: f32 = 212.0;
-/// Height of the Quick Switcher's top row (output status, explanation, HDMI/Meet toggles).
+/// Height of the Quick Switcher's top row (`Present | Record` mode tabs on the left; HDMI/Meet
+/// output toggles, or Stop/Mic in the Record tab, on the right).
 pub const SWITCHER_OUTPUT_ROW_H: f32 = 40.0;
 /// Width of each HDMI/Meet toggle in the Quick Switcher.
 pub const SWITCHER_OUTPUT_W: f32 = 84.0;

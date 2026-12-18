@@ -3044,6 +3044,36 @@ fn draw_pin_toggle(
     );
 }
 
+/// The mark that leads the recording state wherever the switcher shows it (the `Record` tab half
+/// and the Record hint line): a red dot while recording, the amber privacy shield while
+/// auto-paused, nothing otherwise.
+fn record_status_mark(
+    status: &RecordUiStatus,
+    cx: &PaintCtx<'_>,
+    dot_radius: f32,
+) -> Option<LeadingMark> {
+    match status {
+        RecordUiStatus::Recording { .. } => Some(LeadingMark::Dot {
+            radius: dot_radius,
+            color: if cx.is_dark {
+                RECORD_RED_DARK_DOT
+            } else {
+                RECORD_RED
+            },
+        }),
+        RecordUiStatus::AutoPausedPrivacy { .. } => Some(LeadingMark::Glyph {
+            ch: GLYPH_PRIVACY,
+            fs: cx.fs(12.5),
+            color: if cx.is_dark {
+                STATUS_FROZEN
+            } else {
+                CAUTION_AMBER_LIGHT
+            },
+        }),
+        RecordUiStatus::Idle | RecordUiStatus::Finalizing | RecordUiStatus::Saved { .. } => None,
+    }
+}
+
 /// Draws the switcher's `Present | Record` mode tabs as one segmented control: an inset track
 /// spanning both halves, the selected half raised (lighter fill, stroke, primary text). The
 /// `Record` half shows the recording state in place of its name (red dot + time, amber shield +
@@ -3107,29 +3137,10 @@ fn draw_mode_tabs(
         } else {
             cx.pal.text2
         };
-        let mark = match (target, &model.record_status) {
-            (Target::SwitcherTabRecord, RecordUiStatus::Recording { .. }) => {
-                Some(LeadingMark::Dot {
-                    radius: 3.5 * cx.scale,
-                    color: if cx.is_dark {
-                        RECORD_RED_DARK_DOT
-                    } else {
-                        RECORD_RED
-                    },
-                })
-            }
-            (Target::SwitcherTabRecord, RecordUiStatus::AutoPausedPrivacy { .. }) => {
-                Some(LeadingMark::Glyph {
-                    ch: GLYPH_PRIVACY,
-                    fs: cx.fs(12.5),
-                    color: if cx.is_dark {
-                        STATUS_FROZEN
-                    } else {
-                        CAUTION_AMBER_LIGHT
-                    },
-                })
-            }
-            _ => None,
+        let mark = if target == Target::SwitcherTabRecord {
+            record_status_mark(&model.record_status, cx, 3.5 * cx.scale)
+        } else {
+            None
         };
         let label = if target == Target::SwitcherTabPresent {
             strings::SWITCHER_TAB_PRESENT.get().to_string()
@@ -3316,26 +3327,7 @@ fn paint_quick_switcher_inner(
         }
         SwitcherMode::Record => {
             let (hint, color) = switcher_record_hint(model, &cx);
-            let mark = match &model.record_status {
-                RecordUiStatus::Recording { .. } => Some(LeadingMark::Dot {
-                    radius: 4.0 * scale,
-                    color: if cx.is_dark {
-                        RECORD_RED_DARK_DOT
-                    } else {
-                        RECORD_RED
-                    },
-                }),
-                RecordUiStatus::AutoPausedPrivacy { .. } => Some(LeadingMark::Glyph {
-                    ch: GLYPH_PRIVACY,
-                    fs: cx.fs(12.5),
-                    color: if cx.is_dark {
-                        STATUS_FROZEN
-                    } else {
-                        CAUTION_AMBER_LIGHT
-                    },
-                }),
-                _ => None,
-            };
+            let mark = record_status_mark(&model.record_status, &cx, 4.0 * scale);
             (hint, color, mark)
         }
     };
@@ -3353,7 +3345,7 @@ fn paint_quick_switcher_inner(
             draw_glyph_centered(pm, fs, ch, hint_x + fs * 0.5, hint_mid, color);
             hint_x += fs + cx.px(6.0);
         }
-        _ => {}
+        Some(LeadingMark::StopSquare { .. }) | None => {}
     }
     let hint_fit = fit_text(
         FontFace::Regular,

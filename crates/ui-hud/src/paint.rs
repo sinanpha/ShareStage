@@ -221,16 +221,18 @@ fn fill_window_backdrop(pm: &mut PixmapMut<'_>, transparent: bool, solid: Rgba) 
 
 /// The Quick Switcher's one hint line and its color: a one-off output notice, the explanation of
 /// the output toggle under the pointer or keyboard focus, the next step once Meet is on (share
-/// the stage window by its exact title), HDMI's follow-up, or what to do first.
+/// the stage window by its exact title), HDMI's follow-up, or what to do first. A toggle is
+/// explained under the pointer or focus only while it is off, so right after turning one on (the
+/// pointer or focus still on it) the next step shows instead.
 fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
     if let Some(notice) = &model.output_notice {
         return (notice.clone(), cx.pal.text);
     }
     match model.hover.or(model.keyboard_focus) {
-        Some(Target::SwitcherHdmi) => {
+        Some(Target::SwitcherHdmi) if !model.hdmi_enabled => {
             return (strings::SWITCHER_HINT_HDMI.get().to_string(), cx.pal.text2)
         }
-        Some(Target::SwitcherTeams) => {
+        Some(Target::SwitcherTeams) if !model.teams_enabled => {
             return (strings::SWITCHER_HINT_MEET.get().to_string(), cx.pal.text2)
         }
         _ => {}
@@ -3802,13 +3804,47 @@ mod tests {
             "{next}"
         );
         assert!(!next.contains("{window}"), "{next}");
-        // Pointer (or keyboard focus) on a toggle explains that toggle, even with Meet on.
+        let pal = theme.palette;
+        // Pointer (or keyboard focus) explains a toggle only while that toggle is off.
+        // Meet on + hover on Meet (just clicked): the next step stays.
+        m.hover = Some(Target::SwitcherTeams);
+        let h = hint(&m);
+        assert!(
+            h.0.contains(strings::TEAMS_STAGE_WINDOW_TITLE.get()),
+            "{}",
+            h.0
+        );
+        assert_eq!(h.1, pal.text2);
+        // Meet on + hover on HDMI (still off): HDMI's explanation shows.
+        m.hdmi_enabled = false;
         m.hover = Some(Target::SwitcherHdmi);
-        assert_eq!(hint(&m).0, strings::SWITCHER_HINT_HDMI.get());
+        assert_eq!(
+            hint(&m),
+            (strings::SWITCHER_HINT_HDMI.get().to_string(), pal.text2)
+        );
+        // Meet off + hover on Meet.
+        m.hdmi_enabled = false;
+        m.teams_enabled = false;
+        m.hover = Some(Target::SwitcherTeams);
+        assert_eq!(
+            hint(&m),
+            (strings::SWITCHER_HINT_MEET.get().to_string(), pal.text2)
+        );
+        // HDMI off + keyboard focus on HDMI.
         m.hover = None;
-        m.keyboard_focus = Some(Target::SwitcherTeams);
-        assert_eq!(hint(&m).0, strings::SWITCHER_HINT_MEET.get());
+        m.keyboard_focus = Some(Target::SwitcherHdmi);
+        assert_eq!(
+            hint(&m),
+            (strings::SWITCHER_HINT_HDMI.get().to_string(), pal.text2)
+        );
+        // HDMI on (Meet off) + focus on HDMI: the follow-up, not the explanation.
+        m.hdmi_enabled = true;
+        assert_eq!(
+            hint(&m),
+            (strings::SWITCHER_HINT_HDMI_ON.get().to_string(), pal.text2)
+        );
         m.keyboard_focus = None;
+        m.teams_enabled = true;
         // A one-off notice wins over everything, in the primary text color.
         m.hover = Some(Target::SwitcherHdmi);
         m.output_notice = Some("no second display".into());

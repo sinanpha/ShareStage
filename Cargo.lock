@@ -26,6 +26,7 @@ dependencies = [
  "crossbeam-channel",
  "directories",
  "parking_lot",
+ "record-mf",
  "render-d3d11",
  "thiserror",
  "tiny-skia",

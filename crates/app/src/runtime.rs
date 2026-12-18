@@ -4,11 +4,16 @@ use crate::worker::{is_autostart_enabled, BackgroundWorker, WorkerCommand, Worke
 use capture_wgc::{CapturedFrame, WgcCaptureManager, WgcError};
 use core_domain::{
     load_config_or_default, save_config_atomic, AppConfig, LiveLayout, MonitorInfo,
-    PiiSafeWindowLog, PrivacyDecision, PrivacyRuleEngine, RectF, SlotFeed, SlotId, SlotState,
-    StageEffect, StageEvent, StageMachine, StageState, WindowId,
+    PiiSafeWindowLog, PrivacyDecision, PrivacyRuleEngine, RecordEffect, RecordEvent, RecordMachine,
+    RecordState, RecordTarget, RectF, SlotFeed, SlotId, SlotState, StageEffect, StageEvent,
+    StageMachine, StageState, WindowId,
 };
 use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
+use record_mf::{
+    allocate_recording_paths, query_qpc_100ns, resolve_output_dir, ActiveRecorder, RecordError,
+    RecordGate, RecorderEvent, RecorderOptions,
+};
 use render_d3d11::{
     clamp_stage_resolution, CurtainStyle, D3d11Context, HdmiSink, PipDownsampler, RenderError,
     RenderMode, RenderPlan, StageCompositor, TeamsStageSink,
@@ -22,19 +27,21 @@ use tiny_skia::{Color, Pixmap};
 use ui_hud::{
     draw_glyph_centered, draw_text_centered, fill_circle, fill_rounded_rect, strings,
     stroke_rounded_rect_inset, wrap_text, DialogState, FontFace, HotkeyAction, HotkeyConflict,
-    HotkeyManager, HudWindowSet, MenuAction, MenuItem, PickerWindowEntry, Theme, TrayController,
-    UiCommand, UiEvent, UiModel, WM_APP_TRAY, WM_APP_TRAY_REQUEUED,
+    HotkeyManager, HudWindowSet, MenuAction, MenuItem, PickerWindowEntry, RecordUiStatus,
+    SwitcherMode, Theme, TrayController, UiCommand, UiEvent, UiModel, WM_APP_TRAY,
+    WM_APP_TRAY_REQUEUED,
 };
 use win_platform::{
-    apply_exclude_from_capture, enumerate_monitors, get_window_title, pick_hdmi_monitor,
-    restore_window, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow,
-    WinEventHooks, WinHookEvent,
+    apply_exclude_from_capture, enumerate_monitors, get_window_pid, get_window_title,
+    is_window_minimized, pick_folder_dialog, pick_hdmi_monitor, restore_window, SmartCursorGuard,
+    TitleWatchdog, TrackedHwndFilter, WatchedWindow, WinEventHooks, WinHookEvent,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
@@ -52,12 +59,16 @@ pub const WM_APP_TEAMS_CLOSE_REQ: u32 = WM_APP + 23;
 pub const WM_APP_WORKER_DONE: u32 = WM_APP + 24;
 const WM_APP_DISPLAY_CHANGE: u32 = WM_APP + 25;
 const WM_APP_TASKBAR_CREATED: u32 = WM_APP + 26;
+const WM_APP_RECORD_EVENT: u32 = WM_APP + 27;
 
 const CONTROLLER_CLASS: &str = "ShareStage.RuntimeController";
 const TIMER_ID: usize = 1;
 const TIMER_LIVE_MS: u32 = 33;
 const TIMER_IDLE_MS: u32 = 250;
 const TIMER_RECOVERY_MS: u32 = 100;
+const RECORD_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const SAVED_RECORDING_BANNER_TTL: Duration = Duration::from_secs(8);
+const RECORD_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 const RECOVERY_DELAYS_MS: [u64; 5] = [100, 500, 1000, 1000, 1000];
 
@@ -356,11 +367,19 @@ pub struct ShareStageRuntime {
     hdmi_topmost: bool,
     monitors: Vec<MonitorInfo>,
     stage: StageMachine,
+    record_machine: RecordMachine,
     privacy_engine: PrivacyRuleEngine,
     watchdog: TitleWatchdog,
     cursor_guard: SmartCursorGuard,
-    // Drop-order invariant: tray, hooks, worker, GPU/sinks, and hotkeys MUST tear down
-    // while `hud` (`cc_hwnd`) and `controller` (`controller.hwnd`) are still alive.
+    // Drop-order invariant: active_recorder, tray, hooks, worker, GPU/sinks, and hotkeys
+    // MUST tear down while `hud` (`cc_hwnd`) and `controller` (`controller.hwnd`) are still alive.
+    active_recorder: Option<ActiveRecorder>,
+    record_gate: Option<Arc<RecordGate>>,
+    record_auto_resume_safe_since: Option<Instant>,
+    record_last_title_poll: Option<Instant>,
+    pending_record_start: Option<RecordTarget>,
+    saved_banner_expires_at: Option<Instant>,
+    last_saved_recording: Option<PathBuf>,
     tray: Option<TrayController>,
     /// When adding the tray icon last failed; `None` once it is up. Retried from the timer.
     tray_last_attempt: Option<Instant>,
@@ -381,7 +400,7 @@ pub struct ShareStageRuntime {
     last_teams_native_size: Option<(u32, u32)>,
     last_teams_native_hwnd: Option<WindowId>,
     last_teams_native_resize_at: Option<Instant>,
-    last_tray_status: &'static str,
+    last_tray_status: String,
     quit_requested: bool,
 }
 
@@ -466,9 +485,17 @@ impl ShareStageRuntime {
             hdmi_topmost: true,
             monitors,
             stage: StageMachine::new(),
+            record_machine: RecordMachine::new(),
             privacy_engine,
             watchdog: TitleWatchdog::new(),
             cursor_guard: SmartCursorGuard::new(),
+            active_recorder: None,
+            record_gate: None,
+            record_auto_resume_safe_since: None,
+            record_last_title_poll: None,
+            pending_record_start: None,
+            saved_banner_expires_at: None,
+            last_saved_recording: None,
             tray,
             tray_last_attempt,
             hook_filter,
@@ -487,7 +514,7 @@ impl ShareStageRuntime {
             last_teams_native_size: None,
             last_teams_native_hwnd: None,
             last_teams_native_resize_at: None,
-            last_tray_status: strings::PRESENT_STATUS_STANDBY.get(),
+            last_tray_status: String::new(),
             quit_requested: false,
         };
 
@@ -541,6 +568,26 @@ impl ShareStageRuntime {
                     break;
                 }
                 continue;
+            }
+
+            if msg.message == WM_APP_RECORD_EVENT
+                && (msg.hwnd == self.hud.main_hwnd() || msg.hwnd == self.controller.hwnd)
+            {
+                self.handle_record_events();
+                if self.quit_requested {
+                    break;
+                }
+                continue;
+            }
+
+            if msg.message == WM_ENDSESSION && msg.wParam.0 != 0 {
+                self.shutdown_active_recorder();
+                self.persist_pill_position_if_changed();
+                self.quit_requested = true;
+                unsafe {
+                    PostQuitMessage(0);
+                }
+                break;
             }
 
             if msg.hwnd == self.controller.hwnd {
@@ -602,6 +649,7 @@ impl ShareStageRuntime {
             }
         }
 
+        self.shutdown_active_recorder();
         self.persist_pill_position_if_changed();
     }
 
@@ -630,6 +678,10 @@ impl ShareStageRuntime {
                     self.hud.open_switcher();
                     self.request_window_list_refresh();
                 }
+                UiCommand::OpenRecordSwitcher => {
+                    self.hud.open_switcher_in_mode(SwitcherMode::Record);
+                    self.request_window_list_refresh();
+                }
                 UiCommand::CloseSwitcher => {
                     self.hud.close_switcher();
                 }
@@ -650,6 +702,7 @@ impl ShareStageRuntime {
                     shell_open(&self.log_dir, self.hud.main_hwnd());
                 }
                 UiCommand::ExitApp => {
+                    self.shutdown_active_recorder();
                     self.persist_pill_position_if_changed();
                     self.quit_requested = true;
                     unsafe {
@@ -657,7 +710,72 @@ impl ShareStageRuntime {
                     }
                 }
                 UiCommand::Stage(stage_event) => {
+                    let hidden_hwnd = match &stage_event {
+                        StageEvent::HideWindow(hwnd) => Some(*hwnd),
+                        _ => None,
+                    };
                     self.handle_stage_event(stage_event);
+                    if let Some(hwnd) = hidden_hwnd {
+                        self.handle_record_hide_window(hwnd);
+                    }
+                }
+                UiCommand::StartRecording {
+                    hwnd,
+                    process_name,
+                    title,
+                } => {
+                    self.handle_start_recording(RecordTarget {
+                        hwnd,
+                        process_name,
+                        title,
+                    });
+                }
+                UiCommand::StopRecording => {
+                    self.stop_recording_requested();
+                }
+                UiCommand::GrantRecordUnlock { hwnd, rule_id } => {
+                    let _ = self.record_machine.handle(
+                        RecordEvent::GrantTemporaryUnlock { hwnd, rule_id },
+                        &self.privacy_engine,
+                        self.config.privacy.auto_shield_on_title_change,
+                    );
+                }
+                UiCommand::OpenSavedRecordingFolder => {
+                    if let Some(path) = self.last_saved_recording.as_ref().filter(|p| p.exists()) {
+                        shell_select_in_explorer(path, self.hud.main_hwnd());
+                    } else {
+                        let dir = resolve_output_dir(&self.config.recording.output_dir);
+                        let _ = std::fs::create_dir_all(&dir);
+                        shell_open(&dir, self.hud.main_hwnd());
+                    }
+                    self.saved_banner_expires_at = None;
+                    self.last_saved_recording = None;
+                    self.sync_ui_record_state();
+                    self.hud.invalidate_all();
+                }
+                UiCommand::PickRecordOutputDir => {
+                    let initial = resolve_output_dir(&self.config.recording.output_dir);
+                    if let Some(dir) =
+                        pick_folder_dialog(self.hud.main_hwnd().0 as isize, Some(&initial))
+                    {
+                        let dir_str = dir.to_string_lossy().into_owned();
+                        self.config.recording.output_dir = dir_str.clone();
+                        let mut next_cfg = self.hud.model().config.clone();
+                        next_cfg.recording.output_dir = dir_str.clone();
+                        self.hud.model_mut().config.recording.output_dir = dir_str;
+                        self.hud
+                            .model_mut()
+                            .busy_keys
+                            .insert("save_config".to_string());
+                        self.hud.invalidate_all();
+                        self.dispatch_save_config(next_cfg, "save_config");
+                    }
+                    self.handle_record_events();
+                }
+                UiCommand::OpenRecordOutputDir => {
+                    let dir = resolve_output_dir(&self.config.recording.output_dir);
+                    let _ = std::fs::create_dir_all(&dir);
+                    shell_open(&dir, self.hud.main_hwnd());
                 }
                 UiCommand::ToggleHdmi => {
                     self.toggle_hdmi();
@@ -694,6 +812,7 @@ impl ShareStageRuntime {
                 UiCommand::ReloadRealState => {
                     self.drain_worker_results();
                     self.handle_win_hooks();
+                    self.handle_record_events();
                     self.reconcile_real_state(false);
                 }
                 UiCommand::RestoreMinimizedWindow(hwnd) => {
@@ -770,11 +889,17 @@ impl ShareStageRuntime {
             match ev {
                 WinHookEvent::NameChanged(hwnd) => {
                     self.check_title_now_if_watched(hwnd);
+                    self.check_record_title_now(hwnd);
                 }
                 WinHookEvent::ForegroundChanged(_) => {
                     self.force_update_cursor_guard();
                 }
                 lifecycle_ev => {
+                    if let WinHookEvent::Destroyed(hwnd) = lifecycle_ev {
+                        if self.record_machine.active_hwnd() == Some(hwnd) {
+                            self.handle_record_event(RecordEvent::WindowClosed(hwnd));
+                        }
+                    }
                     if let Some(stage_ev) =
                         filter_tracked_win_hook_event(self.stage.state(), lifecycle_ev)
                     {
@@ -990,11 +1115,13 @@ impl ShareStageRuntime {
             self.hud.invalidate_all();
         }
         self.handle_win_hooks();
+        self.handle_record_events();
         if self.quit_requested {
             return;
         }
 
         if self.recovery.is_some() {
+            self.tick_recording(now);
             self.tick_device_recovery(now);
             self.sync_timer_interval();
             return;
@@ -1081,6 +1208,7 @@ impl ShareStageRuntime {
         }
 
         self.check_auto_resume_after_shield(now);
+        self.tick_recording(now);
         self.refresh_pip_preview();
         self.release_gpu_if_idle(now);
         self.sync_timer_interval();
@@ -1166,6 +1294,18 @@ impl ShareStageRuntime {
                     self.handle_stage_event(StageEvent::RequestResume {
                         allow_temporary_grant: false,
                     });
+                }
+                HotkeyAction::ToggleRecord => {
+                    match plan_toggle_record_action(self.record_machine.state()) {
+                        ToggleRecordOutcome::OpenSwitcher => {
+                            self.hud.open_switcher_in_mode(SwitcherMode::Record);
+                            self.request_window_list_refresh();
+                        }
+                        ToggleRecordOutcome::StopRecording => {
+                            self.stop_recording_requested();
+                        }
+                        ToggleRecordOutcome::IgnoreFinalizing => {}
+                    }
                 }
             }
         }
@@ -1331,6 +1471,7 @@ impl ShareStageRuntime {
                         app_name,
                         rule_label: label,
                         resume_shield,
+                        for_recording: false,
                     };
                     self.hud.show_control_center();
                 }
@@ -2036,6 +2177,10 @@ impl ShareStageRuntime {
                 next_cfg.hotkeys.resume_shield = chord.to_string();
                 true
             }
+            "toggle_record" => {
+                next_cfg.hotkeys.toggle_record = chord.to_string();
+                true
+            }
             _ => false,
         };
 
@@ -2145,6 +2290,17 @@ impl ShareStageRuntime {
                 }
             }
             self.handle_stage_event(StageEvent::PrivacyRulesUpdated);
+            if let Some(hwnd) = self.record_machine.active_hwnd() {
+                let _ = self.check_record_title_now(hwnd);
+            }
+            self.handle_record_event(RecordEvent::PrivacyRulesUpdated);
+        }
+
+        if let Some(rec) = &self.active_recorder {
+            rec.update_cursor_policy(
+                self.config.stage.show_cursor_when_live,
+                self.config.stage.smart_cursor_privacy,
+            );
         }
 
         if self.config.general.preferred_hdmi_device != prev_cfg.general.preferred_hdmi_device {
@@ -2249,6 +2405,8 @@ impl ShareStageRuntime {
         if refresh_windows {
             self.request_window_list_refresh();
         }
+        let _ = self.sync_ui_record_state();
+        self.sync_tray_tooltip();
         self.hud.invalidate_all();
     }
 
@@ -2387,6 +2545,8 @@ impl ShareStageRuntime {
     fn sync_hook_filter(&self) {
         let (a, b) = active_primary_secondary_hwnds(self.stage.state());
         self.hook_filter.set_slots(a, b);
+        self.hook_filter
+            .set_record_slot(self.record_machine.active_hwnd());
     }
 
     fn sync_curtain_overlay(&mut self) {
@@ -2450,19 +2610,15 @@ impl ShareStageRuntime {
     }
 
     fn sync_timer_interval(&mut self) {
-        let interval = if self.recovery.is_some() {
-            TIMER_RECOVERY_MS
-        } else if live_needs_fast_ticks(
-            matches!(self.stage.state(), StageState::Live(_)),
+        let interval = desired_timer_interval_ms(
+            self.recovery.is_some(),
+            self.stage.state(),
             self.gpu
                 .as_ref()
                 .is_some_and(|g| g.hdmi_sink.is_some() || g.teams_sink.is_some()),
             self.hud.is_pip_visible(),
-        ) {
-            TIMER_LIVE_MS
-        } else {
-            TIMER_IDLE_MS
-        };
+            self.record_machine.state(),
+        );
         self.controller.set_timer_interval(interval);
     }
 
@@ -2473,7 +2629,7 @@ impl ShareStageRuntime {
         if let Some(teams) = self.gpu.as_ref().and_then(|g| g.teams_sink.as_ref()) {
             teams.set_title(strings::TEAMS_STAGE_WINDOW_TITLE.get());
         }
-        self.last_tray_status = "";
+        self.last_tray_status.clear();
         self.sync_tray_tooltip();
         self.sync_curtain_overlay();
         self.hud.invalidate_all();
@@ -2489,7 +2645,7 @@ impl ShareStageRuntime {
             tracing::info!("tray_icon_added_on_retry");
             self.tray_last_attempt = None;
             // The tooltip shows the current status, not the startup one.
-            self.last_tray_status = "";
+            self.last_tray_status.clear();
             self.sync_tray_tooltip();
         } else {
             self.tray_last_attempt = Some(now);
@@ -2497,23 +2653,9 @@ impl ShareStageRuntime {
     }
 
     fn sync_tray_tooltip(&mut self) {
-        let status = match self.stage.state() {
-            StageState::Standby => strings::PRESENT_STATUS_STANDBY.get(),
-            StageState::Live(LiveLayout::Single(_)) => strings::PRESENT_STATUS_LIVE_SINGLE.get(),
-            StageState::Live(LiveLayout::Split { .. }) => strings::PRESENT_STATUS_LIVE_SPLIT.get(),
-            StageState::Frozen {
-                soft_minimize: true,
-                ..
-            } => strings::PRESENT_STATUS_SOFT_MINIMIZED.get(),
-            StageState::Frozen {
-                soft_minimize: false,
-                ..
-            } => strings::PRESENT_STATUS_FROZEN.get(),
-            StageState::Curtain { .. } => strings::PRESENT_STATUS_CURTAIN.get(),
-            StageState::AutoShielded { .. } => strings::PRESENT_STATUS_AUTO_SHIELDED.get(),
-        };
+        let status = format_tray_status(self.stage.state(), self.record_machine.state());
         if status != self.last_tray_status {
-            self.last_tray_status = status;
+            self.last_tray_status = status.clone();
             if let Some(tray) = &self.tray {
                 tray.update_tooltip(&format!("{} — {}", strings::APP_NAME.get(), status));
             }
@@ -2521,67 +2663,450 @@ impl ShareStageRuntime {
     }
 
     fn build_tray_menu_items(&self) -> Vec<MenuItem> {
-        let state = self.stage.state();
-        let is_frozen = matches!(state, StageState::Frozen { .. });
-        let can_freeze = matches!(state, StageState::Live(_) | StageState::Frozen { .. });
-        let is_curtain = matches!(state, StageState::Curtain { .. });
-        let has_secondary_monitor = self.monitors.iter().any(|m| !m.is_primary);
-        let hdmi_enabled = self.hud.model().hdmi_enabled;
+        let elapsed_ms = self
+            .active_recorder
+            .as_ref()
+            .map_or(0, ActiveRecorder::active_elapsed_ms);
+        build_tray_menu_items_for(
+            self.stage.state(),
+            self.record_machine.state(),
+            elapsed_ms,
+            &self.monitors,
+            self.hud.model().hdmi_enabled,
+        )
+    }
 
-        vec![
-            MenuItem {
-                id: MenuAction::OpenSwitcher,
-                icon: '\u{E721}',
-                label: strings::MENU_OPEN_SWITCHER.get().into(),
-                enabled: true,
+    fn resolve_app_name_for_record_dialog(
+        &self,
+        hwnd: WindowId,
+        process_name: &str,
+        fallback: &str,
+    ) -> String {
+        if !process_name.is_empty() {
+            return process_name.to_string();
+        }
+        self.resolve_app_name_for_dialog(hwnd, fallback)
+    }
+
+    fn handle_start_recording(&mut self, target: RecordTarget) {
+        match prepare_start_or_queue_recording(
+            &mut self.record_machine,
+            &mut self.pending_record_start,
+            &self.privacy_engine,
+            self.config.privacy.auto_shield_on_title_change,
+            target,
+        ) {
+            StartOrQueueRecord::StartNow(next) => self.start_recording_now(next),
+            StartOrQueueRecord::QueuedPendingStop { stop_effects } => {
+                self.execute_record_effects(stop_effects);
+                self.sync_hook_filter();
+                let _ = self.sync_ui_record_state();
+                self.sync_tray_tooltip();
+                self.hud.invalidate_all();
+            }
+            StartOrQueueRecord::QueuedWhileFinalizing => {}
+        }
+    }
+
+    fn start_recording_now(&mut self, target: RecordTarget) {
+        let dir = resolve_output_dir(&self.config.recording.output_dir);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(kind = ?err.kind(), "record_output_dir_create_failed");
+            self.hud.model_mut().status_banner =
+                Some(strings::NOTICE_RECORD_FAILED.get().to_string());
+            let _ = self.sync_ui_record_state();
+            self.sync_tray_tooltip();
+            self.hud.invalidate_all();
+            return;
+        }
+
+        let paths = allocate_recording_paths(&dir, &target.process_name, current_local_ymdh_m());
+        let fresh_title = get_window_title(target.hwnd)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(target.title);
+
+        let effects = self.record_machine.handle(
+            RecordEvent::Start {
+                hwnd: target.hwnd,
+                process_name: target.process_name.clone(),
+                title: fresh_title.clone(),
+                output_path: paths.final_path.clone(),
             },
-            MenuItem {
-                id: MenuAction::ToggleFreeze,
-                icon: '\u{E769}',
-                label: if is_frozen {
-                    strings::MENU_UNFREEZE.get()
-                } else {
-                    strings::MENU_FREEZE.get()
+            &self.privacy_engine,
+            self.config.privacy.auto_shield_on_title_change,
+        );
+
+        let mut pending_paths = Some(paths);
+        for effect in effects {
+            match effect {
+                RecordEffect::PromptUnlockConfirm {
+                    hwnd,
+                    rule_id,
+                    label,
+                } => {
+                    let app_name =
+                        self.resolve_app_name_for_record_dialog(hwnd, &target.process_name, &label);
+                    self.hud.model_mut().dialog = DialogState::UnlockConfirm {
+                        hwnd,
+                        rule_id,
+                        app_name,
+                        rule_label: label,
+                        resume_shield: false,
+                        for_recording: true,
+                    };
+                    self.hud.show_control_center();
+                    self.hud.invalidate_all();
                 }
-                .into(),
-                enabled: can_freeze,
-            },
-            MenuItem {
-                id: MenuAction::ToggleCurtain,
-                icon: if is_curtain { '\u{E890}' } else { '\u{ED1A}' },
-                label: if is_curtain {
-                    strings::MENU_CURTAIN_OFF.get()
-                } else {
-                    strings::MENU_CURTAIN.get()
+                RecordEffect::StartRecorder { hwnd, .. } => {
+                    let Some(output_paths) = pending_paths.take() else {
+                        continue;
+                    };
+                    if is_window_minimized(hwnd) {
+                        restore_window(hwnd);
+                    }
+                    let target_pid = get_window_pid(hwnd);
+                    let gate = Arc::new(RecordGate::new_accepting());
+                    let opts = RecorderOptions {
+                        hwnd,
+                        target_pid,
+                        output_paths,
+                        fps: self.config.recording.effective_fps(),
+                        capture_app_audio: self.config.recording.capture_app_audio,
+                        capture_mic: self.config.recording.capture_mic,
+                        show_cursor: self.config.stage.show_cursor_when_live,
+                        smart_cursor_privacy: self.config.stage.smart_cursor_privacy,
+                        notify_hwnd: self.hud.main_hwnd().0 as isize,
+                        notify_msg: WM_APP_RECORD_EVENT,
+                    };
+                    match ActiveRecorder::start(opts, Arc::clone(&gate)) {
+                        Ok(rec) => {
+                            self.clear_recording_status_banner();
+                            self.active_recorder = Some(rec);
+                            self.record_gate = Some(gate);
+                            self.record_auto_resume_safe_since = None;
+                            self.record_last_title_poll = Some(Instant::now());
+                            self.last_saved_recording = None;
+                            self.saved_banner_expires_at = None;
+                            let safe = PiiSafeWindowLog::from_window(
+                                hwnd,
+                                &target.process_name,
+                                &fresh_title,
+                                None,
+                            );
+                            log_pii_safe_window("record_started", &safe);
+                            let _ = self.check_record_title_now(hwnd);
+                            self.sync_hook_filter();
+                            let _ = self.sync_ui_record_state();
+                            self.sync_tray_tooltip();
+                            self.hud.invalidate_all();
+                        }
+                        Err(err) => {
+                            let elevated = matches!(err, RecordError::AccessDeniedElevated);
+                            tracing::warn!(
+                                hwnd = hwnd.0,
+                                elevated,
+                                error = %err,
+                                "record_start_failed"
+                            );
+                            self.rollback_record_machine_to_idle();
+                            self.last_saved_recording = None;
+                            self.saved_banner_expires_at = None;
+                            self.record_auto_resume_safe_since = None;
+                            self.record_last_title_poll = None;
+                            self.hud.model_mut().status_banner = Some(if elevated {
+                                strings::ERR_ELEVATED_WINDOW.get().to_string()
+                            } else {
+                                strings::NOTICE_RECORD_FAILED.get().to_string()
+                            });
+                            self.sync_hook_filter();
+                            let _ = self.sync_ui_record_state();
+                            self.sync_tray_tooltip();
+                            self.hud.invalidate_all();
+                        }
+                    }
                 }
-                .into(),
-                enabled: true,
-            },
-            MenuItem {
-                id: MenuAction::ToggleHdmi,
-                icon: '\u{E7F8}',
-                label: strings::MENU_TOGGLE_HDMI.get().into(),
-                enabled: has_secondary_monitor || hdmi_enabled,
-            },
-            MenuItem {
-                id: MenuAction::ToggleTeams,
-                icon: '\u{E8A7}',
-                label: strings::MENU_TOGGLE_TEAMS.get().into(),
-                enabled: true,
-            },
-            MenuItem {
-                id: MenuAction::OpenControlCenter,
-                icon: '\u{E713}',
-                label: strings::MENU_OPEN_CONTROL_CENTER.get().into(),
-                enabled: true,
-            },
-            MenuItem {
-                id: MenuAction::Exit,
-                icon: '\u{E7E8}',
-                label: strings::MENU_EXIT.get().into(),
-                enabled: true,
-            },
-        ]
+                RecordEffect::StopRecorder | RecordEffect::SetRecorderGate { .. } => {}
+            }
+        }
+    }
+
+    fn stop_recording_requested(&mut self) {
+        self.pending_record_start = None;
+        self.handle_record_event(RecordEvent::Stop);
+    }
+
+    fn handle_record_hide_window(&mut self, hwnd: WindowId) {
+        let effects = hide_window_in_record_machine(
+            &mut self.record_machine,
+            &mut self.pending_record_start,
+            &self.privacy_engine,
+            self.config.privacy.auto_shield_on_title_change,
+            hwnd,
+        );
+        if !effects.is_empty() {
+            self.execute_record_effects(effects);
+            self.sync_hook_filter();
+            let _ = self.sync_ui_record_state();
+            self.sync_tray_tooltip();
+            self.hud.invalidate_all();
+        }
+    }
+
+    fn handle_record_event(&mut self, event: RecordEvent) {
+        let effects = self.record_machine.handle(
+            event,
+            &self.privacy_engine,
+            self.config.privacy.auto_shield_on_title_change,
+        );
+        self.execute_record_effects(effects);
+        if !matches!(
+            self.record_machine.state(),
+            RecordState::AutoPausedPrivacy { .. }
+        ) {
+            self.record_auto_resume_safe_since = None;
+        }
+        self.sync_hook_filter();
+        let _ = self.sync_ui_record_state();
+        self.sync_tray_tooltip();
+        self.hud.invalidate_all();
+    }
+
+    fn execute_record_effects(&mut self, effects: Vec<RecordEffect>) {
+        for effect in effects {
+            match effect {
+                RecordEffect::StopRecorder => {
+                    if let Some(rec) = &self.active_recorder {
+                        rec.request_stop();
+                    } else {
+                        let _ = self.record_machine.handle(
+                            RecordEvent::Finalized,
+                            &self.privacy_engine,
+                            self.config.privacy.auto_shield_on_title_change,
+                        );
+                    }
+                }
+                RecordEffect::SetRecorderGate { accepting } => {
+                    if let Some(gate) = &self.record_gate {
+                        gate.set_accepting(accepting, query_qpc_100ns());
+                    }
+                    if !accepting {
+                        self.record_auto_resume_safe_since = None;
+                    }
+                }
+                RecordEffect::StartRecorder { .. } | RecordEffect::PromptUnlockConfirm { .. } => {}
+            }
+        }
+    }
+
+    fn handle_record_events(&mut self) {
+        let mut events = Vec::new();
+        if let Some(rec) = &self.active_recorder {
+            while let Some(ev) = rec.try_recv_event() {
+                events.push(ev);
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+
+        for ev in events {
+            match ev {
+                RecorderEvent::Started => {
+                    let _ = self.sync_ui_record_state();
+                    self.sync_tray_tooltip();
+                    self.hud.invalidate_all();
+                }
+                RecorderEvent::AudioWarning(reason) => {
+                    tracing::warn!(%reason, "recording audio degraded");
+                    self.hud.model_mut().status_banner =
+                        Some(strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get().to_string());
+                    self.hud.invalidate_all();
+                }
+                RecorderEvent::TargetClosed => {
+                    if let Some(hwnd) = self.record_machine.active_hwnd() {
+                        self.handle_record_event(RecordEvent::WindowClosed(hwnd));
+                    }
+                }
+                RecorderEvent::Finished {
+                    final_path,
+                    duration_ms,
+                    frame_count,
+                } => {
+                    tracing::info!(duration_ms, frame_count, "window recording saved");
+                    drop(self.active_recorder.take());
+                    self.record_gate = None;
+                    self.record_auto_resume_safe_since = None;
+                    self.record_last_title_poll = None;
+
+                    let next_target = finish_recording_state(
+                        &mut self.record_machine,
+                        &mut self.pending_record_start,
+                        &mut self.last_saved_recording,
+                        &mut self.saved_banner_expires_at,
+                        &self.privacy_engine,
+                        self.config.privacy.auto_shield_on_title_change,
+                        final_path,
+                        Instant::now(),
+                    );
+                    self.sync_hook_filter();
+                    if let Some(next) = next_target {
+                        self.start_recording_now(next);
+                    } else {
+                        let _ = self.sync_ui_record_state();
+                        self.sync_tray_tooltip();
+                        self.hud.invalidate_all();
+                    }
+                }
+                RecorderEvent::Failed(reason) => {
+                    tracing::warn!(%reason, "window recording failed");
+                    drop(self.active_recorder.take());
+                    self.record_gate = None;
+                    self.record_auto_resume_safe_since = None;
+                    self.record_last_title_poll = None;
+                    self.pending_record_start = None;
+                    self.last_saved_recording = None;
+                    self.saved_banner_expires_at = None;
+                    self.rollback_record_machine_to_idle();
+                    self.sync_hook_filter();
+
+                    let lower = reason.to_ascii_lowercase();
+                    let elevated = lower.contains("elevated") || lower.contains("access denied");
+                    self.hud.model_mut().status_banner = Some(if elevated {
+                        strings::ERR_ELEVATED_WINDOW.get().to_string()
+                    } else {
+                        strings::NOTICE_RECORD_FAILED.get().to_string()
+                    });
+                    let _ = self.sync_ui_record_state();
+                    self.sync_tray_tooltip();
+                    self.hud.invalidate_all();
+                }
+            }
+        }
+    }
+
+    fn rollback_record_machine_to_idle(&mut self) {
+        if !matches!(
+            self.record_machine.state(),
+            RecordState::Idle | RecordState::Finalizing { .. }
+        ) {
+            let _ = self.record_machine.handle(
+                RecordEvent::Stop,
+                &self.privacy_engine,
+                self.config.privacy.auto_shield_on_title_change,
+            );
+        }
+        let _ = self.record_machine.handle(
+            RecordEvent::Finalized,
+            &self.privacy_engine,
+            self.config.privacy.auto_shield_on_title_change,
+        );
+    }
+
+    fn check_record_title_now(&mut self, hwnd: WindowId) -> bool {
+        let changed = sync_record_title_with(
+            &mut self.record_machine,
+            self.record_gate.as_deref(),
+            &mut self.record_auto_resume_safe_since,
+            &self.privacy_engine,
+            self.config.privacy.auto_shield_on_title_change,
+            hwnd,
+            get_window_title,
+            query_qpc_100ns(),
+        );
+        if changed {
+            let _ = self.sync_ui_record_state();
+            self.sync_tray_tooltip();
+            self.hud.invalidate_all();
+        }
+        changed
+    }
+
+    fn tick_recording(&mut self, now: Instant) {
+        if let Some(hwnd) = self.record_machine.active_hwnd() {
+            if !is_window_alive(hwnd) {
+                self.handle_record_event(RecordEvent::WindowClosed(hwnd));
+            } else {
+                let due_poll = self
+                    .record_last_title_poll
+                    .is_none_or(|prev| now.saturating_duration_since(prev) >= RECORD_POLL_INTERVAL);
+                if due_poll {
+                    self.record_last_title_poll = Some(now);
+                    let _ = sync_record_title_with(
+                        &mut self.record_machine,
+                        self.record_gate.as_deref(),
+                        &mut self.record_auto_resume_safe_since,
+                        &self.privacy_engine,
+                        self.config.privacy.auto_shield_on_title_change,
+                        hwnd,
+                        get_window_title,
+                        query_qpc_100ns(),
+                    );
+                }
+                let _ = step_record_auto_resume_with(
+                    &mut self.record_machine,
+                    self.record_gate.as_deref(),
+                    &mut self.record_auto_resume_safe_since,
+                    &self.privacy_engine,
+                    &self.config.privacy,
+                    now,
+                    get_window_title,
+                    query_qpc_100ns(),
+                );
+            }
+        }
+
+        let expired = expire_saved_banner_if_due(
+            &mut self.last_saved_recording,
+            &mut self.saved_banner_expires_at,
+            now,
+        );
+        let ui_changed = self.sync_ui_record_state();
+        self.sync_tray_tooltip();
+        if expired || ui_changed {
+            self.hud.invalidate_all();
+        }
+    }
+
+    fn sync_ui_record_state(&mut self) -> bool {
+        let elapsed_ms = self
+            .active_recorder
+            .as_ref()
+            .map_or(0, ActiveRecorder::active_elapsed_ms);
+        let next = build_record_ui_status(
+            self.record_machine.state(),
+            elapsed_ms,
+            self.last_saved_recording.as_ref(),
+        );
+        let model = self.hud.model_mut();
+        let changed = record_ui_needs_repaint(&model.record_status, &next);
+        model.record_status = next;
+        changed
+    }
+
+    fn clear_recording_status_banner(&mut self) {
+        let model = self.hud.model_mut();
+        let is_rec_notice = matches!(
+            model.status_banner.as_deref(),
+            Some(msg)
+                if msg == strings::ERR_ELEVATED_WINDOW.get()
+                    || msg == strings::NOTICE_RECORD_FAILED.get()
+                    || msg == strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get()
+        );
+        if is_rec_notice {
+            model.status_banner = None;
+        }
+    }
+
+    fn shutdown_active_recorder(&mut self) {
+        self.pending_record_start = None;
+        self.record_auto_resume_safe_since = None;
+        self.record_last_title_poll = None;
+        if let Some(rec) = self.active_recorder.take() {
+            rec.stop_and_join(RECORD_SHUTDOWN_TIMEOUT);
+        }
+        self.record_gate = None;
+        self.rollback_record_machine_to_idle();
+        self.sync_hook_filter();
     }
 
     fn resolve_app_name_for_dialog(&self, hwnd: WindowId, fallback: &str) -> String {
@@ -2614,6 +3139,8 @@ impl ShareStageRuntime {
 
 impl Drop for ShareStageRuntime {
     fn drop(&mut self) {
+        // 0. Finalize any active MP4 recording before tearing down hooks, HUD, or GPU.
+        self.shutdown_active_recorder();
         // 1. Delete tray icon while `hud.main_hwnd()` (`cc_hwnd`) is still valid.
         drop(self.tray.take());
         // 2. Unhook WinEvents and stop worker thread while `controller.hwnd` is still valid.
@@ -3090,6 +3617,490 @@ fn shell_open(path: &Path, owner: HWND) {
     }
 }
 
+fn shell_select_in_explorer(path: &Path, owner: HWND) {
+    let Some(s) = path.to_str() else {
+        return;
+    };
+    let params = format!("/select,\"{s}\"");
+    let wide_params = to_wide_nul(&params);
+    unsafe {
+        let _ = ShellExecuteW(
+            Some(owner),
+            w!("open"),
+            w!("explorer.exe"),
+            PCWSTR(wide_params.as_ptr()),
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+fn current_local_ymdh_m() -> (i32, u32, u32, u32, u32) {
+    // SAFETY: `GetLocalTime` writes the current local system time by value.
+    let st = unsafe { GetLocalTime() };
+    (
+        i32::from(st.wYear),
+        u32::from(st.wMonth),
+        u32::from(st.wDay),
+        u32::from(st.wHour),
+        u32::from(st.wMinute),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToggleRecordOutcome {
+    OpenSwitcher,
+    StopRecording,
+    IgnoreFinalizing,
+}
+
+fn plan_toggle_record_action(state: &RecordState) -> ToggleRecordOutcome {
+    match state {
+        RecordState::Idle => ToggleRecordOutcome::OpenSwitcher,
+        RecordState::Recording { .. } | RecordState::AutoPausedPrivacy { .. } => {
+            ToggleRecordOutcome::StopRecording
+        }
+        RecordState::Finalizing { .. } => ToggleRecordOutcome::IgnoreFinalizing,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StartOrQueueRecord {
+    StartNow(RecordTarget),
+    QueuedPendingStop { stop_effects: Vec<RecordEffect> },
+    QueuedWhileFinalizing,
+}
+
+fn prepare_start_or_queue_recording(
+    record_machine: &mut RecordMachine,
+    pending_record_start: &mut Option<RecordTarget>,
+    privacy_engine: &PrivacyRuleEngine,
+    auto_shield_on_title_change: bool,
+    target: RecordTarget,
+) -> StartOrQueueRecord {
+    match record_machine.state() {
+        RecordState::Idle => StartOrQueueRecord::StartNow(target),
+        RecordState::Recording { .. } | RecordState::AutoPausedPrivacy { .. } => {
+            *pending_record_start = Some(target);
+            let stop_effects = record_machine.handle(
+                RecordEvent::Stop,
+                privacy_engine,
+                auto_shield_on_title_change,
+            );
+            StartOrQueueRecord::QueuedPendingStop { stop_effects }
+        }
+        RecordState::Finalizing { .. } => {
+            *pending_record_start = Some(target);
+            StartOrQueueRecord::QueuedWhileFinalizing
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_recording_state(
+    record_machine: &mut RecordMachine,
+    pending_record_start: &mut Option<RecordTarget>,
+    last_saved_recording: &mut Option<PathBuf>,
+    saved_banner_expires_at: &mut Option<Instant>,
+    privacy_engine: &PrivacyRuleEngine,
+    auto_shield_on_title_change: bool,
+    final_path: PathBuf,
+    now: Instant,
+) -> Option<RecordTarget> {
+    if !matches!(
+        record_machine.state(),
+        RecordState::Idle | RecordState::Finalizing { .. }
+    ) {
+        let _ = record_machine.handle(
+            RecordEvent::Stop,
+            privacy_engine,
+            auto_shield_on_title_change,
+        );
+    }
+    let _ = record_machine.handle(
+        RecordEvent::Finalized,
+        privacy_engine,
+        auto_shield_on_title_change,
+    );
+    if let Some(next) = pending_record_start.take() {
+        Some(next)
+    } else {
+        *last_saved_recording = Some(final_path);
+        *saved_banner_expires_at = Some(now + SAVED_RECORDING_BANNER_TTL);
+        None
+    }
+}
+
+fn hide_window_in_record_machine(
+    record_machine: &mut RecordMachine,
+    pending_record_start: &mut Option<RecordTarget>,
+    privacy_engine: &PrivacyRuleEngine,
+    auto_shield_on_title_change: bool,
+    hwnd: WindowId,
+) -> Vec<RecordEffect> {
+    if pending_record_start
+        .as_ref()
+        .is_some_and(|pending| pending.hwnd == hwnd)
+    {
+        *pending_record_start = None;
+    }
+    record_machine.handle(
+        RecordEvent::HideWindow(hwnd),
+        privacy_engine,
+        auto_shield_on_title_change,
+    )
+}
+
+fn desired_timer_interval_ms(
+    has_recovery: bool,
+    stage_state: &StageState,
+    has_output: bool,
+    preview_visible: bool,
+    _record_state: &RecordState,
+) -> u32 {
+    if has_recovery {
+        TIMER_RECOVERY_MS
+    } else if live_needs_fast_ticks(
+        matches!(stage_state, StageState::Live(_)),
+        has_output,
+        preview_visible,
+    ) {
+        TIMER_LIVE_MS
+    } else {
+        TIMER_IDLE_MS
+    }
+}
+
+fn expire_saved_banner_if_due(
+    last_saved: &mut Option<PathBuf>,
+    expires_at: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
+    if expires_at.is_some_and(|exp| now >= exp) {
+        *expires_at = None;
+        *last_saved = None;
+        true
+    } else {
+        false
+    }
+}
+
+fn build_record_ui_status(
+    record_state: &RecordState,
+    elapsed_ms: u64,
+    last_saved: Option<&PathBuf>,
+) -> RecordUiStatus {
+    match record_state {
+        RecordState::Idle => match last_saved {
+            Some(path) => RecordUiStatus::Saved { path: path.clone() },
+            None => RecordUiStatus::Idle,
+        },
+        RecordState::Recording { target, .. } => RecordUiStatus::Recording {
+            hwnd: target.hwnd,
+            title: target.title.clone(),
+            elapsed_ms,
+        },
+        RecordState::AutoPausedPrivacy {
+            target, rule_label, ..
+        } => RecordUiStatus::AutoPausedPrivacy {
+            hwnd: target.hwnd,
+            title: target.title.clone(),
+            elapsed_ms,
+            rule_label: rule_label.clone(),
+        },
+        RecordState::Finalizing { .. } => RecordUiStatus::Finalizing,
+    }
+}
+
+fn record_ui_needs_repaint(prev: &RecordUiStatus, next: &RecordUiStatus) -> bool {
+    match (prev, next) {
+        (RecordUiStatus::Idle, RecordUiStatus::Idle)
+        | (RecordUiStatus::Finalizing, RecordUiStatus::Finalizing) => false,
+        (RecordUiStatus::Saved { path: p1 }, RecordUiStatus::Saved { path: p2 }) => p1 != p2,
+        (
+            RecordUiStatus::Recording {
+                hwnd: h1,
+                title: t1,
+                elapsed_ms: e1,
+            },
+            RecordUiStatus::Recording {
+                hwnd: h2,
+                title: t2,
+                elapsed_ms: e2,
+            },
+        ) => h1 != h2 || t1 != t2 || (e1 / 1000) != (e2 / 1000),
+        (
+            RecordUiStatus::AutoPausedPrivacy {
+                hwnd: h1,
+                title: t1,
+                elapsed_ms: e1,
+                rule_label: r1,
+            },
+            RecordUiStatus::AutoPausedPrivacy {
+                hwnd: h2,
+                title: t2,
+                elapsed_ms: e2,
+                rule_label: r2,
+            },
+        ) => h1 != h2 || t1 != t2 || r1 != r2 || (e1 / 1000) != (e2 / 1000),
+        _ => true,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_record_title_with<F>(
+    record_machine: &mut RecordMachine,
+    record_gate: Option<&RecordGate>,
+    safe_since: &mut Option<Instant>,
+    privacy_engine: &PrivacyRuleEngine,
+    auto_shield_on_title_change: bool,
+    hwnd: WindowId,
+    read_title: F,
+    now_100ns: i64,
+) -> bool
+where
+    F: FnOnce(WindowId) -> Option<String>,
+{
+    let (process_name, old_title, was_paused) = match record_machine.state() {
+        RecordState::Recording { target, .. } if target.hwnd == hwnd => {
+            (target.process_name.clone(), target.title.clone(), false)
+        }
+        RecordState::AutoPausedPrivacy { target, .. } if target.hwnd == hwnd => {
+            (target.process_name.clone(), target.title.clone(), true)
+        }
+        _ => return false,
+    };
+
+    let Some(new_title) = read_title(hwnd) else {
+        return false;
+    };
+
+    if auto_shield_on_title_change {
+        if let PrivacyDecision::Blocked { rule_id, .. } =
+            privacy_engine.evaluate(&process_name, &new_title, record_machine.grants(), hwnd)
+        {
+            if let Some(gate) = record_gate {
+                gate.set_accepting(false, now_100ns);
+            }
+            *safe_since = None;
+            if !was_paused {
+                let safe =
+                    PiiSafeWindowLog::from_window(hwnd, &process_name, &new_title, Some(rule_id));
+                log_pii_safe_window("record_privacy_auto_pause", &safe);
+            }
+            if !was_paused || new_title != old_title {
+                let _ = record_machine.handle(
+                    RecordEvent::TitleChanged { hwnd, new_title },
+                    privacy_engine,
+                    auto_shield_on_title_change,
+                );
+                return true;
+            }
+            return false;
+        }
+    }
+
+    if new_title != old_title {
+        let _ = record_machine.handle(
+            RecordEvent::TitleChanged { hwnd, new_title },
+            privacy_engine,
+            auto_shield_on_title_change,
+        );
+        return true;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_record_auto_resume_with<F>(
+    record_machine: &mut RecordMachine,
+    record_gate: Option<&RecordGate>,
+    safe_since: &mut Option<Instant>,
+    privacy_engine: &PrivacyRuleEngine,
+    privacy_cfg: &core_domain::PrivacyConfig,
+    now: Instant,
+    mut read_title: F,
+    now_100ns: i64,
+) -> bool
+where
+    F: FnMut(WindowId) -> Option<String>,
+{
+    let (hwnd, process_name, stored_title) = match record_machine.state() {
+        RecordState::AutoPausedPrivacy { target, .. } => (
+            target.hwnd,
+            target.process_name.clone(),
+            target.title.clone(),
+        ),
+        _ => {
+            *safe_since = None;
+            return false;
+        }
+    };
+
+    let Some(live_title) = read_title(hwnd) else {
+        *safe_since = None;
+        return false;
+    };
+    let mut changed = false;
+    if live_title != stored_title {
+        let _ = record_machine.handle(
+            RecordEvent::TitleChanged {
+                hwnd,
+                new_title: live_title.clone(),
+            },
+            privacy_engine,
+            privacy_cfg.auto_shield_on_title_change,
+        );
+        changed = true;
+    }
+
+    if !matches!(
+        privacy_engine.evaluate(&process_name, &live_title, record_machine.grants(), hwnd),
+        PrivacyDecision::Allowed
+    ) {
+        *safe_since = None;
+        return changed;
+    }
+
+    let since = *safe_since.get_or_insert(now);
+    let delay = Duration::from_millis(privacy_cfg.auto_resume_delay_ms);
+    if now.duration_since(since) >= delay {
+        *safe_since = None;
+        let effects = record_machine.handle(
+            RecordEvent::SafeTitleResumed,
+            privacy_engine,
+            privacy_cfg.auto_shield_on_title_change,
+        );
+        for effect in effects {
+            if let RecordEffect::SetRecorderGate { accepting } = effect {
+                if let Some(gate) = record_gate {
+                    gate.set_accepting(accepting, now_100ns);
+                }
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn format_tray_status(stage: &StageState, record: &RecordState) -> String {
+    let stage_status = match stage {
+        StageState::Standby => strings::PRESENT_STATUS_STANDBY.get(),
+        StageState::Live(LiveLayout::Single(_)) => strings::PRESENT_STATUS_LIVE_SINGLE.get(),
+        StageState::Live(LiveLayout::Split { .. }) => strings::PRESENT_STATUS_LIVE_SPLIT.get(),
+        StageState::Frozen {
+            soft_minimize: true,
+            ..
+        } => strings::PRESENT_STATUS_SOFT_MINIMIZED.get(),
+        StageState::Frozen {
+            soft_minimize: false,
+            ..
+        } => strings::PRESENT_STATUS_FROZEN.get(),
+        StageState::Curtain { .. } => strings::PRESENT_STATUS_CURTAIN.get(),
+        StageState::AutoShielded { .. } => strings::PRESENT_STATUS_AUTO_SHIELDED.get(),
+    };
+    let record_suffix = match record {
+        RecordState::Idle => None,
+        RecordState::Recording { .. } => Some(strings::SWITCHER_BADGE_RECORDING.get()),
+        RecordState::AutoPausedPrivacy { .. } => Some(strings::PILL_RECORD_PAUSED.get()),
+        RecordState::Finalizing { .. } => Some(strings::PILL_RECORD_FINALIZING.get()),
+    };
+    match record_suffix {
+        Some(rec) => format!("{stage_status} · {rec}"),
+        None => stage_status.to_string(),
+    }
+}
+
+fn build_tray_menu_items_for(
+    stage_state: &StageState,
+    record_state: &RecordState,
+    elapsed_ms: u64,
+    monitors: &[MonitorInfo],
+    hdmi_enabled: bool,
+) -> Vec<MenuItem> {
+    let is_frozen = matches!(stage_state, StageState::Frozen { .. });
+    let can_freeze = matches!(stage_state, StageState::Live(_) | StageState::Frozen { .. });
+    let is_curtain = matches!(stage_state, StageState::Curtain { .. });
+    let has_secondary_monitor = monitors.iter().any(|m| !m.is_primary);
+
+    let record_item = match record_state {
+        RecordState::Recording { .. } | RecordState::AutoPausedPrivacy { .. } => MenuItem {
+            id: MenuAction::StopRecording,
+            icon: '\u{E71A}',
+            label: strings::menu_stop_record(&strings::format_elapsed_hms(elapsed_ms)),
+            enabled: true,
+        },
+        RecordState::Idle => MenuItem {
+            id: MenuAction::OpenRecordSwitcher,
+            icon: '\u{E7C8}',
+            label: strings::MENU_RECORD_WINDOW.get().into(),
+            enabled: true,
+        },
+        RecordState::Finalizing { .. } => MenuItem {
+            id: MenuAction::OpenRecordSwitcher,
+            icon: '\u{E7C8}',
+            label: strings::MENU_RECORD_WINDOW.get().into(),
+            enabled: false,
+        },
+    };
+
+    vec![
+        MenuItem {
+            id: MenuAction::OpenSwitcher,
+            icon: '\u{E721}',
+            label: strings::MENU_OPEN_SWITCHER.get().into(),
+            enabled: true,
+        },
+        record_item,
+        MenuItem {
+            id: MenuAction::ToggleFreeze,
+            icon: '\u{E769}',
+            label: if is_frozen {
+                strings::MENU_UNFREEZE.get()
+            } else {
+                strings::MENU_FREEZE.get()
+            }
+            .into(),
+            enabled: can_freeze,
+        },
+        MenuItem {
+            id: MenuAction::ToggleCurtain,
+            icon: if is_curtain { '\u{E890}' } else { '\u{ED1A}' },
+            label: if is_curtain {
+                strings::MENU_CURTAIN_OFF.get()
+            } else {
+                strings::MENU_CURTAIN.get()
+            }
+            .into(),
+            enabled: true,
+        },
+        MenuItem {
+            id: MenuAction::ToggleHdmi,
+            icon: '\u{E7F8}',
+            label: strings::MENU_TOGGLE_HDMI.get().into(),
+            enabled: has_secondary_monitor || hdmi_enabled,
+        },
+        MenuItem {
+            id: MenuAction::ToggleTeams,
+            icon: '\u{E8A7}',
+            label: strings::MENU_TOGGLE_TEAMS.get().into(),
+            enabled: true,
+        },
+        MenuItem {
+            id: MenuAction::OpenControlCenter,
+            icon: '\u{E713}',
+            label: strings::MENU_OPEN_CONTROL_CENTER.get().into(),
+            enabled: true,
+        },
+        MenuItem {
+            id: MenuAction::Exit,
+            icon: '\u{E7E8}',
+            label: strings::MENU_EXIT.get().into(),
+            enabled: true,
+        },
+    ]
+}
+
 fn same_hdmi_geometry(a: &MonitorInfo, b: &MonitorInfo) -> bool {
     a.device_name == b.device_name
         && a.left == b.left
@@ -3449,6 +4460,7 @@ mod tests {
             app_name: "chrome.exe".to_string(),
             rule_label: label,
             resume_shield: matches!(stage.state(), StageState::AutoShielded { .. }),
+            for_recording: false,
         };
         let rects = compute_control_center_layout(&model, 960.0, 640.0, 1.0);
         let ok = rects
@@ -3553,5 +4565,441 @@ mod tests {
         }
         assert!(!advance_recovery_on_failure(&mut rec, Instant::now()));
         assert_eq!(rec.backoff.attempts_used(), 5);
+    }
+
+    #[test]
+    fn toggle_record_action_opens_record_switcher_when_idle_and_stops_when_recording() {
+        let mut model = UiModel::new_for_test();
+        assert_eq!(model.switcher_mode, SwitcherMode::Present);
+        assert_eq!(
+            plan_toggle_record_action(&RecordState::Idle),
+            ToggleRecordOutcome::OpenSwitcher
+        );
+        model.switcher_mode = SwitcherMode::Record;
+        assert_eq!(model.switcher_mode, SwitcherMode::Record);
+
+        let target = RecordTarget {
+            hwnd: WindowId(71),
+            process_name: "code.exe".to_string(),
+            title: "main.rs".to_string(),
+        };
+        let recording = RecordState::Recording {
+            target: target.clone(),
+            output_path: PathBuf::from("rec.mp4"),
+        };
+        assert_eq!(
+            plan_toggle_record_action(&recording),
+            ToggleRecordOutcome::StopRecording
+        );
+
+        let paused = RecordState::AutoPausedPrivacy {
+            target,
+            rule_id: core_domain::RuleId::TitleRegex(0),
+            rule_label: "Gmail".to_string(),
+            output_path: PathBuf::from("rec.mp4"),
+        };
+        assert_eq!(
+            plan_toggle_record_action(&paused),
+            ToggleRecordOutcome::StopRecording
+        );
+
+        let finalizing = RecordState::Finalizing {
+            output_path: PathBuf::from("rec.mp4"),
+        };
+        assert_eq!(
+            plan_toggle_record_action(&finalizing),
+            ToggleRecordOutcome::IgnoreFinalizing
+        );
+    }
+
+    #[test]
+    fn switching_record_target_queues_pending_start_until_previous_finalizes() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let mut machine = RecordMachine::new();
+        let mut pending: Option<RecordTarget> = None;
+        let mut last_saved: Option<PathBuf> = None;
+        let mut expires_at: Option<Instant> = None;
+
+        let target_a = RecordTarget {
+            hwnd: WindowId(101),
+            process_name: "excel.exe".to_string(),
+            title: "Q4.xlsx".to_string(),
+        };
+        let target_b = RecordTarget {
+            hwnd: WindowId(202),
+            process_name: "code.exe".to_string(),
+            title: "runtime.rs".to_string(),
+        };
+
+        assert!(matches!(
+            prepare_start_or_queue_recording(
+                &mut machine,
+                &mut pending,
+                &engine,
+                true,
+                target_a.clone()
+            ),
+            StartOrQueueRecord::StartNow(_)
+        ));
+        machine.handle(
+            RecordEvent::Start {
+                hwnd: target_a.hwnd,
+                process_name: target_a.process_name,
+                title: target_a.title,
+                output_path: PathBuf::from("a.mp4"),
+            },
+            &engine,
+            true,
+        );
+        assert!(matches!(machine.state(), RecordState::Recording { .. }));
+
+        // Switching to target B while recording A queues B and initiates Stop on A.
+        let outcome = prepare_start_or_queue_recording(
+            &mut machine,
+            &mut pending,
+            &engine,
+            true,
+            target_b.clone(),
+        );
+        match outcome {
+            StartOrQueueRecord::QueuedPendingStop { stop_effects } => {
+                assert_eq!(stop_effects, vec![RecordEffect::StopRecorder]);
+            }
+            other => panic!("expected QueuedPendingStop, got {other:?}"),
+        }
+        assert!(matches!(machine.state(), RecordState::Finalizing { .. }));
+        assert_eq!(pending.as_ref(), Some(&target_b));
+
+        // Finishing A returns the queued target B without setting the Saved banner.
+        let t0 = Instant::now();
+        let dequeued = finish_recording_state(
+            &mut machine,
+            &mut pending,
+            &mut last_saved,
+            &mut expires_at,
+            &engine,
+            true,
+            PathBuf::from("a.mp4"),
+            t0,
+        );
+        assert_eq!(dequeued, Some(target_b));
+        assert_eq!(machine.state(), &RecordState::Idle);
+        assert!(pending.is_none());
+        assert!(last_saved.is_none());
+        assert!(expires_at.is_none());
+    }
+
+    #[test]
+    fn hiding_recorded_app_stops_recording_without_affecting_unrelated_stage() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let mut stage = StageMachine::new();
+        let mut record = RecordMachine::new();
+        let mut pending: Option<RecordTarget> = None;
+
+        let stage_hwnd = WindowId(11);
+        let record_hwnd = WindowId(22);
+
+        stage.handle(
+            StageEvent::SelectPrimary {
+                hwnd: stage_hwnd,
+                process_name: "powerpnt.exe".to_string(),
+                title: "Slides.pptx".to_string(),
+            },
+            &engine,
+        );
+        record.handle(
+            RecordEvent::Start {
+                hwnd: record_hwnd,
+                process_name: "chrome.exe".to_string(),
+                title: "Docs".to_string(),
+                output_path: PathBuf::from("docs.mp4"),
+            },
+            &engine,
+            true,
+        );
+
+        let stage_effects = stage.handle(StageEvent::HideWindow(record_hwnd), &engine);
+        assert!(stage_effects.is_empty());
+        assert!(matches!(
+            stage.state(),
+            StageState::Live(LiveLayout::Single(SlotState { hwnd, .. })) if *hwnd == stage_hwnd
+        ));
+
+        let record_effects =
+            hide_window_in_record_machine(&mut record, &mut pending, &engine, true, record_hwnd);
+        assert_eq!(record_effects, vec![RecordEffect::StopRecorder]);
+        assert!(matches!(record.state(), RecordState::Finalizing { .. }));
+    }
+
+    #[test]
+    fn recording_alone_with_standby_stage_keeps_idle_250ms_timer() {
+        let recording = RecordState::Recording {
+            target: RecordTarget {
+                hwnd: WindowId(33),
+                process_name: "notepad.exe".to_string(),
+                title: "Notes.txt".to_string(),
+            },
+            output_path: PathBuf::from("notes.mp4"),
+        };
+        assert!(!live_needs_fast_ticks(false, false, false));
+        assert_eq!(
+            desired_timer_interval_ms(false, &StageState::Standby, false, false, &recording),
+            TIMER_IDLE_MS
+        );
+        assert_eq!(TIMER_IDLE_MS, 250);
+    }
+
+    #[test]
+    fn saved_recording_banner_expires_after_8_seconds() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let mut machine = RecordMachine::new();
+        let mut pending: Option<RecordTarget> = None;
+        let mut last_saved: Option<PathBuf> = None;
+        let mut expires_at: Option<Instant> = None;
+
+        machine.handle(
+            RecordEvent::Start {
+                hwnd: WindowId(44),
+                process_name: "code.exe".to_string(),
+                title: "lib.rs".to_string(),
+                output_path: PathBuf::from("saved.mp4"),
+            },
+            &engine,
+            true,
+        );
+        machine.handle(RecordEvent::Stop, &engine, true);
+
+        let t0 = Instant::now();
+        let dequeued = finish_recording_state(
+            &mut machine,
+            &mut pending,
+            &mut last_saved,
+            &mut expires_at,
+            &engine,
+            true,
+            PathBuf::from("saved.mp4"),
+            t0,
+        );
+        assert!(dequeued.is_none());
+        assert_eq!(
+            build_record_ui_status(machine.state(), 0, last_saved.as_ref()),
+            RecordUiStatus::Saved {
+                path: PathBuf::from("saved.mp4"),
+            }
+        );
+
+        assert!(!expire_saved_banner_if_due(
+            &mut last_saved,
+            &mut expires_at,
+            t0 + Duration::from_millis(7_999)
+        ));
+        assert!(last_saved.is_some());
+
+        assert!(expire_saved_banner_if_due(
+            &mut last_saved,
+            &mut expires_at,
+            t0 + Duration::from_secs(8)
+        ));
+        assert!(last_saved.is_none());
+        assert!(expires_at.is_none());
+        assert_eq!(
+            build_record_ui_status(machine.state(), 0, last_saved.as_ref()),
+            RecordUiStatus::Idle
+        );
+    }
+
+    #[test]
+    fn record_auto_resume_ignores_auto_resume_after_shield_false() {
+        let mut privacy_cfg = sensitive_title_cfg();
+        privacy_cfg.auto_shield_on_title_change = true;
+        privacy_cfg.auto_resume_after_shield = false;
+        privacy_cfg.auto_resume_delay_ms = 1500;
+
+        let (engine, _) = PrivacyRuleEngine::from_config(&privacy_cfg);
+        let mut machine = RecordMachine::new();
+        let gate = RecordGate::new_accepting();
+        let mut safe_since: Option<Instant> = None;
+        let hwnd = WindowId(55);
+
+        machine.handle(
+            RecordEvent::Start {
+                hwnd,
+                process_name: "chrome.exe".to_string(),
+                title: "Docs - Chrome".to_string(),
+                output_path: PathBuf::from("chrome.mp4"),
+            },
+            &engine,
+            privacy_cfg.auto_shield_on_title_change,
+        );
+        assert!(gate.is_accepting());
+
+        // Sensitive title synchronously closes gate and moves RecordMachine to AutoPausedPrivacy.
+        assert!(sync_record_title_with(
+            &mut machine,
+            Some(&gate),
+            &mut safe_since,
+            &engine,
+            privacy_cfg.auto_shield_on_title_change,
+            hwnd,
+            |_| Some("Inbox - Gmail".to_string()),
+            10_000,
+        ));
+        assert!(!gate.is_accepting());
+        assert!(matches!(
+            machine.state(),
+            RecordState::AutoPausedPrivacy { .. }
+        ));
+        assert!(safe_since.is_none());
+
+        // Title returns to safe; even with auto_resume_after_shield == false, recording
+        // auto-resumes once auto_resume_delay_ms (1500ms) elapses.
+        let t0 = Instant::now();
+        step_record_auto_resume_with(
+            &mut machine,
+            Some(&gate),
+            &mut safe_since,
+            &engine,
+            &privacy_cfg,
+            t0,
+            |_| Some("Docs - Chrome".to_string()),
+            20_000,
+        );
+        assert!(!gate.is_accepting());
+        assert!(matches!(
+            machine.state(),
+            RecordState::AutoPausedPrivacy { .. }
+        ));
+
+        step_record_auto_resume_with(
+            &mut machine,
+            Some(&gate),
+            &mut safe_since,
+            &engine,
+            &privacy_cfg,
+            t0 + Duration::from_millis(1499),
+            |_| Some("Docs - Chrome".to_string()),
+            30_000,
+        );
+        assert!(!gate.is_accepting());
+        assert!(matches!(
+            machine.state(),
+            RecordState::AutoPausedPrivacy { .. }
+        ));
+
+        step_record_auto_resume_with(
+            &mut machine,
+            Some(&gate),
+            &mut safe_since,
+            &engine,
+            &privacy_cfg,
+            t0 + Duration::from_millis(1500),
+            |_| Some("Docs - Chrome".to_string()),
+            40_000,
+        );
+        assert!(gate.is_accepting());
+        assert!(matches!(machine.state(), RecordState::Recording { .. }));
+        assert!(safe_since.is_none());
+    }
+
+    #[test]
+    fn record_title_watchdog_respects_auto_shield_on_title_change_flag() {
+        let mut privacy_cfg = sensitive_title_cfg();
+        privacy_cfg.auto_shield_on_title_change = false;
+        let (engine, _) = PrivacyRuleEngine::from_config(&privacy_cfg);
+        let mut machine = RecordMachine::new();
+        let gate = RecordGate::new_accepting();
+        let mut safe_since: Option<Instant> = None;
+        let hwnd = WindowId(66);
+
+        machine.handle(
+            RecordEvent::Start {
+                hwnd,
+                process_name: "chrome.exe".to_string(),
+                title: "Docs - Chrome".to_string(),
+                output_path: PathBuf::from("chrome.mp4"),
+            },
+            &engine,
+            false,
+        );
+
+        assert!(sync_record_title_with(
+            &mut machine,
+            Some(&gate),
+            &mut safe_since,
+            &engine,
+            false,
+            hwnd,
+            |_| Some("Inbox - Gmail".to_string()),
+            10_000,
+        ));
+        assert!(gate.is_accepting());
+        assert!(matches!(
+            machine.state(),
+            RecordState::Recording {
+                target: RecordTarget { title, .. },
+                ..
+            } if title == "Inbox - Gmail"
+        ));
+    }
+
+    #[test]
+    fn tray_menu_items_and_repaint_throttling_reflect_record_state() {
+        let idle_items =
+            build_tray_menu_items_for(&StageState::Standby, &RecordState::Idle, 0, &[], false);
+        let rec_idle = idle_items
+            .iter()
+            .find(|it| it.id == MenuAction::OpenRecordSwitcher)
+            .expect("idle tray record item");
+        assert!(rec_idle.enabled);
+        assert_eq!(rec_idle.label, strings::MENU_RECORD_WINDOW.get());
+
+        let recording = RecordState::Recording {
+            target: RecordTarget {
+                hwnd: WindowId(77),
+                process_name: "code.exe".to_string(),
+                title: "main.rs".to_string(),
+            },
+            output_path: PathBuf::from("rec.mp4"),
+        };
+        let active_items =
+            build_tray_menu_items_for(&StageState::Standby, &recording, 125_000, &[], false);
+        let stop_item = active_items
+            .iter()
+            .find(|it| it.id == MenuAction::StopRecording)
+            .expect("active tray stop item");
+        assert!(stop_item.enabled);
+        assert_eq!(stop_item.label, strings::menu_stop_record("02:05"));
+
+        let finalizing = RecordState::Finalizing {
+            output_path: PathBuf::from("rec.mp4"),
+        };
+        let fin_items = build_tray_menu_items_for(&StageState::Standby, &finalizing, 0, &[], false);
+        let fin_rec = fin_items
+            .iter()
+            .find(|it| it.id == MenuAction::OpenRecordSwitcher)
+            .expect("finalizing tray record item");
+        assert!(!fin_rec.enabled);
+
+        let s1 = RecordUiStatus::Recording {
+            hwnd: WindowId(77),
+            title: "main.rs".to_string(),
+            elapsed_ms: 1_200,
+        };
+        let s1_same_sec = RecordUiStatus::Recording {
+            hwnd: WindowId(77),
+            title: "main.rs".to_string(),
+            elapsed_ms: 1_950,
+        };
+        let s1_next_sec = RecordUiStatus::Recording {
+            hwnd: WindowId(77),
+            title: "main.rs".to_string(),
+            elapsed_ms: 2_000,
+        };
+        assert!(!record_ui_needs_repaint(&s1, &s1_same_sec));
+        assert!(record_ui_needs_repaint(&s1, &s1_next_sec));
+        assert!(!record_ui_needs_repaint(
+            &RecordUiStatus::Idle,
+            &RecordUiStatus::Idle
+        ));
     }
 }

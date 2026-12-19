@@ -299,7 +299,6 @@ pub enum Target {
     /// Recording cluster on the bar: turns the microphone on or off, also mid-recording.
     PillRecordMic,
     PillRecordStop,
-    PillRecordSavedOpen,
     /// Switcher top row: HDMI projector on/off.
     SwitcherHdmi,
     /// Switcher top row: Meet window on/off.
@@ -317,6 +316,9 @@ pub enum Target {
     RecordConfirmYes,
     /// Confirm card: keep recording.
     RecordConfirmNo,
+    /// Confirm card body (text and background): a click there is inside the card, so it neither
+    /// answers nor cancels; only a click outside the card cancels.
+    RecordConfirmCard,
     SwitcherHeaderStopRecord,
     PillPin,
     PillSettings,
@@ -531,7 +533,6 @@ impl UiModel {
             }
             Target::PillRecordMic => (strings::TIP_MIC_TURN_ON.get(), ""),
             Target::PillRecordStop => (strings::TIP_RECORD_STOP.get(), keys.toggle_record.as_str()),
-            Target::PillRecordSavedOpen => (strings::TIP_RECORD_SAVED_OPEN.get(), ""),
             Target::PillPin if self.config.general.pill_pinned => {
                 (strings::MENU_UNPIN_PILL.get(), "")
             }
@@ -1053,13 +1054,17 @@ impl UiModel {
                     let on_card_button = |t: Option<Target>| {
                         matches!(t, Some(Target::RecordConfirmYes | Target::RecordConfirmNo))
                     };
+                    let on_card = |t: Option<Target>| {
+                        on_card_button(t) || t == Some(Target::RecordConfirmCard)
+                    };
                     return match pressed {
                         Some(t) if on_card_button(pressed) && released_on == Some(t) => {
                             self.activate_target(t)
                         }
-                        // A click that started and ended outside the card's buttons answers
-                        // "keep recording"; a drag that began on a button just aborts.
-                        _ if !on_card_button(pressed) && !on_card_button(released_on) => {
+                        // A click that started and ended outside the card answers "keep
+                        // recording"; one on the card's text or background, or a drag that began
+                        // or ended on the card, does nothing.
+                        _ if !on_card(pressed) && !on_card(released_on) => {
                             self.record_confirm = None;
                             Vec::new()
                         }
@@ -1629,6 +1634,8 @@ impl UiModel {
         match target {
             Target::RecordConfirmYes => self.answer_record_confirm(true),
             Target::RecordConfirmNo => self.answer_record_confirm(false),
+            // The card's text and background: inside the card, nothing to do.
+            Target::RecordConfirmCard => Vec::new(),
             Target::SwitcherToggleChain => self.toggle_chain_mode(),
             Target::SwitcherOpenSavedFolder => {
                 if self.last_saved_path.is_some() {
@@ -1693,7 +1700,6 @@ impl UiModel {
                 self.request_stop_confirm();
                 vec![UiCommand::OpenRecordSwitcher]
             }
-            Target::PillRecordSavedOpen => vec![UiCommand::OpenSavedRecordingFolder],
             Target::PillSettings => vec![UiCommand::ToggleExpanded],
             Target::PillCollapse => vec![UiCommand::MinimizeWindow],
             Target::PillPin => self.toggle_pill_pinned(),
@@ -2007,6 +2013,7 @@ fn clickable_while_busy(target: Target) -> bool {
             | Target::SwitcherOpenSavedFolder
             | Target::RecordConfirmYes
             | Target::RecordConfirmNo
+            | Target::RecordConfirmCard
     )
 }
 
@@ -3713,10 +3720,6 @@ mod tests {
         m.record_confirm = None;
         m.record_status = RecordUiStatus::Idle;
         assert_eq!(
-            m.activate_target(Target::PillRecordSavedOpen),
-            vec![UiCommand::OpenSavedRecordingFolder]
-        );
-        assert_eq!(
             m.activate_target(Target::SettingsChangeRecordDir),
             vec![UiCommand::PickRecordOutputDir]
         );
@@ -3762,10 +3765,6 @@ mod tests {
         let tip_stop = m.pill_tooltip().expect("stop button tooltip");
         assert!(tip_stop.contains(&m.config.hotkeys.toggle_record));
         assert!(!tip_stop.contains('!'));
-
-        m.hover = Some(Target::PillRecordSavedOpen);
-        let tip_saved = m.pill_tooltip().expect("saved folder tooltip");
-        assert!(!tip_saved.is_empty() && !tip_saved.contains('!'));
     }
 
     #[test]
@@ -4010,6 +4009,45 @@ mod tests {
         }];
         m.handle(UiEvent::MouseDown(10.0, 10.0), &rects);
         assert!(m.handle(UiEvent::MouseUp(10.0, 10.0), &rects).is_empty());
+        assert_eq!(m.record_confirm, None);
+    }
+
+    #[test]
+    fn click_on_the_card_body_keeps_it_and_outside_cancels() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        let (_, h, rects) = compute_switcher_layout(&m, 1.0);
+        let card = crate::layout::record_confirm_card_rect(h);
+        // The card's text area: inside the card, above its buttons.
+        let (bx, by) = (card.x + 30.0, card.y + 20.0);
+        assert_eq!(
+            crate::layout::hit_test(&rects, bx, by),
+            Some(Target::RecordConfirmCard)
+        );
+        assert!(m.handle(UiEvent::MouseDown(bx, by), &rects).is_empty());
+        assert!(m.handle(UiEvent::MouseUp(bx, by), &rects).is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        // Pressed on the body, released outside (or the other way round): still open.
+        m.handle(UiEvent::MouseDown(bx, by), &rects);
+        m.handle(UiEvent::MouseUp(4.0, 4.0), &rects);
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        m.handle(UiEvent::MouseDown(4.0, 4.0), &rects);
+        m.handle(UiEvent::MouseUp(bx, by), &rects);
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        // The body does nothing when activated directly either.
+        assert!(m.activate_target(Target::RecordConfirmCard).is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        // A click on the dimmed area outside the card (here: a row behind it) cancels.
+        let row = rects
+            .iter()
+            .find(|r| r.target == Target::SwitcherSelectSafe(1))
+            .unwrap()
+            .rect;
+        let (ox, oy) = (row.x + 4.0, row.y + 4.0);
+        assert!(ox < card.x || oy > card.y + card.height || oy < card.y);
+        m.handle(UiEvent::MouseDown(ox, oy), &rects);
+        assert!(m.handle(UiEvent::MouseUp(ox, oy), &rects).is_empty());
         assert_eq!(m.record_confirm, None);
     }
 

@@ -3103,13 +3103,16 @@ mod tests {
             "stale PillRecordStop tooltip must hide when switching to Saved"
         );
 
-        // Saved has no chip on the bar (it lays out like Idle).
+        // Saved has no recording buttons on the bar (it lays out like Idle).
         {
             let s = unsafe { &*hud.storage.inner.get() };
             assert!(!s
                 .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
                 .iter()
-                .any(|r| r.target == Target::PillRecordSavedOpen));
+                .any(|r| matches!(
+                    r.target,
+                    Target::PillRecordChip | Target::PillRecordMic | Target::PillRecordStop
+                )));
         }
 
         // Also verify hovering the mic -> Idle hides tooltip, and calling sync_pip_flyout

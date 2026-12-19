@@ -108,6 +108,9 @@ pub const SWITCHER_CHAIN_W: f32 = 104.0;
 /// The `[Open folder]` button at the right end of the Record tab's status line after a save.
 pub const SWITCHER_SAVED_OPEN_W: f32 = 136.0;
 pub const SWITCHER_SAVED_OPEN_H: f32 = 22.0;
+/// Where the saved line (text and `[Open folder]`) is centred below the header row: 2 px lower
+/// than the plain hint line, so the button keeps clear of the header toggles above it.
+pub const SWITCHER_SAVED_LINE_MID: f32 = 12.0;
 /// The modal confirm card inside the Record tab (stop / replace the recording): logical size,
 /// inner padding, and the footer band holding its two buttons.
 pub const RECORD_CONFIRM_W: f32 = 460.0;
@@ -1029,7 +1032,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             // After a save, the status line under the tabs ends with `[Open folder]`, until the
             // next recording starts.
             if model.last_saved_path.is_some() && !model.record_status.is_active() {
-                let hint_mid = y + SWITCHER_OUTPUT_ROW_H + 10.0;
+                let hint_mid = y + SWITCHER_OUTPUT_ROW_H + SWITCHER_SAVED_LINE_MID;
                 header_controls.push(LayoutRect {
                     target: Target::SwitcherOpenSavedFolder,
                     rect: snap_rect(
@@ -1158,12 +1161,19 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     }
 
     // The confirm card is modal: everything behind it stays where it is (painted dimmed) but
-    // only the card's two buttons take focus; they come last so they are hit first.
+    // only the card's two buttons take focus; the card comes last so it is hit first.
     if model.record_confirm.is_some() {
         for r in &mut rects {
             r.focusable = false;
         }
         let card = record_confirm_card_rect(logical_h);
+        // The card body first, so a click on its text or background is "inside the card"
+        // (no answer, no cancel); the buttons come after it and win the hit test.
+        rects.push(LayoutRect {
+            target: Target::RecordConfirmCard,
+            rect: snap_rect(card.x, card.y, card.width, card.height, scale),
+            focusable: false,
+        });
         let gap = 8.0;
         let btn_w = (card.width - RECORD_CONFIRM_PAD * 2.0 - gap) * 0.5;
         let btn_y = card.y + card.height - RECORD_CONFIRM_FOOTER_H
@@ -1744,7 +1754,6 @@ mod tests {
                             assert!(!bar_order.contains(&Target::PillRecordChip));
                             assert!(!bar_order.contains(&Target::PillRecordMic));
                             assert!(!bar_order.contains(&Target::PillRecordStop));
-                            assert!(!bar_order.contains(&Target::PillRecordSavedOpen));
                         }
                         RecordUiStatus::Recording { .. }
                         | RecordUiStatus::AutoPausedPrivacy { .. }
@@ -1769,7 +1778,6 @@ mod tests {
                             assert_eq!(mic_idx, chip_idx + 1);
                             assert_eq!(stop_idx, mic_idx + 1);
                             assert_eq!(pin_idx, stop_idx + 1);
-                            assert!(!bar_order.contains(&Target::PillRecordSavedOpen));
                             // The mic button is a stop-sized square, inert while saving.
                             let finalizing = matches!(status, RecordUiStatus::Finalizing);
                             for rs in [&bar_rects, &cc_rects] {
@@ -1785,7 +1793,6 @@ mod tests {
                         }
                         RecordUiStatus::Saved { .. } => {
                             // "Saved" lives in the Record tab now: the bar looks like Idle.
-                            assert!(!bar_order.contains(&Target::PillRecordSavedOpen));
                             let mut idle = m.clone();
                             idle.record_status = RecordUiStatus::Idle;
                             let (idle_w, idle_h, idle_rects) = compute_pill_layout(&idle, scale);
@@ -1864,7 +1871,16 @@ mod tests {
                 let cy = yes.y + yes.height * 0.5;
                 assert_eq!(hit_test(&rects, cx, cy), Some(Target::RecordConfirmYes));
                 // Everything behind keeps its place (painted dimmed under the card).
-                assert_eq!(rects.len(), plain.len() + 2);
+                // The card body is a non-focusable rect under the buttons.
+                assert_eq!(rects.len(), plain.len() + 3);
+                let body = rects
+                    .iter()
+                    .find(|r| r.target == Target::RecordConfirmCard)
+                    .expect("card body rect");
+                assert!(!body.focusable);
+                assert_eq!(body.rect, card_px);
+                let (bx, by) = (card_px.x + 20.0 * scale, card_px.y + 20.0 * scale);
+                assert_eq!(hit_test(&rects, bx, by), Some(Target::RecordConfirmCard));
             }
         }
         // No card: no card buttons.
@@ -1872,9 +1888,10 @@ mod tests {
         m.switcher_mode = SwitcherMode::Record;
         m.record_status = recording_status();
         let (_, _, rects) = compute_switcher_layout(&m, 1.0);
-        assert!(!rects
-            .iter()
-            .any(|r| matches!(r.target, Target::RecordConfirmYes | Target::RecordConfirmNo)));
+        assert!(!rects.iter().any(|r| matches!(
+            r.target,
+            Target::RecordConfirmYes | Target::RecordConfirmNo | Target::RecordConfirmCard
+        )));
     }
 
     #[test]
@@ -1955,7 +1972,10 @@ mod tests {
                 // In the status line: below the header row, above the search box ...
                 let mic = rect_of(&rects, Target::SwitcherToggleMic);
                 let search = rect_of(&rects, Target::SwitcherSearchInput);
-                assert!(open.rect.y >= mic.y + mic.height);
+                assert!(
+                    open.rect.y >= mic.y + mic.height + 4.0 * scale,
+                    "clear of the header"
+                );
                 assert!(open.rect.y + open.rect.height <= search.y);
                 // ... at its right end, leaving the left part for "✓ Saved · <file>".
                 assert!((open.rect.x + open.rect.width - (search.x + search.width)).abs() <= 1.0);

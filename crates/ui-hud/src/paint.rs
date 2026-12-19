@@ -14,7 +14,7 @@ use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
     record_confirm_card_rect, LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X,
     PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W, SWITCHER_HINT_ROW_H, SWITCHER_OUTPUT_ROW_H,
-    TITLEBAR_HEIGHT,
+    SWITCHER_SAVED_LINE_MID, TITLEBAR_HEIGHT,
 };
 use crate::model::{
     ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
@@ -3583,7 +3583,13 @@ fn paint_quick_switcher_inner(
         }
     };
     let hint_fs = cx.fs(11.5);
-    let hint_baseline = (row_top + (SWITCHER_OUTPUT_ROW_H + 14.0) * scale).round();
+    // The saved line sits 2 px lower, centred on its `[Open folder]` button.
+    let hint_drop = if find_rect(rects, Target::SwitcherOpenSavedFolder).is_some() {
+        SWITCHER_SAVED_LINE_MID - 10.0
+    } else {
+        0.0
+    };
+    let hint_baseline = (row_top + (SWITCHER_OUTPUT_ROW_H + 14.0 + hint_drop) * scale).round();
     let hint_mid = hint_baseline - hint_fs * 0.35;
     let mut hint_x = search_r.x;
     // After a save the line ends with `[Open folder]`; the file name is cut to fit before it.

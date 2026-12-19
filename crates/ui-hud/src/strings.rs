@@ -323,6 +323,12 @@ define_strings! {
     TIP_RECORD_ACTIVE = "Đang quay cửa sổ — bấm để mở bảng quay" | "Recording window — click to open recording controls" | "正在录制窗口 — 点击打开录制面板" | "ウィンドウを録画中 — クリックで録画パネルを開く" | "창 녹화 중 — 클릭하여 녹화 패널 열기";
     TIP_RECORD_PAUSED = "Đang tạm dừng vì phát hiện nội dung riêng tư" | "Paused automatically for a private window title" | "检测到私密窗口标题，已自动暂停录制" | "非公開のウィンドウタイトルを検出したため自動一時停止中" | "비공개 창 제목이 감지되어 자동으로 일시 중지됨";
     TIP_RECORD_FINALIZING = "Đang hoàn tất và lưu file MP4" | "Finalizing and saving the MP4 file" | "正在完成并保存 MP4 文件" | "MP4 ファイルを仕上げて保存中" | "MP4 파일을 마무리하고 저장하는 중";
+    RECORD_PAUSE = "Tạm dừng" | "Pause" | "暂停" | "一時停止" | "일시 중지";
+    RECORD_RESUME = "Tiếp tục" | "Resume" | "继续" | "再開" | "계속";
+    PILL_RECORD_PAUSED_TEMPLATE = "Tạm dừng: {title}" | "Paused: {title}" | "已暂停：{title}" | "一時停止中: {title}" | "일시 중지됨: {title}";
+    SWITCHER_RECORD_USER_PAUSED_TEMPLATE = "Tạm dừng · {elapsed} · {title}" | "Paused · {elapsed} · {title}" | "已暂停 · {elapsed} · {title}" | "一時停止中 · {elapsed} · {title}" | "일시 중지됨 · {elapsed} · {title}";
+    TIP_RECORD_PAUSE = "Tạm dừng quay" | "Pause recording" | "暂停录制" | "録画を一時停止" | "녹화 일시 중지";
+    TIP_RECORD_RESUME = "Quay tiếp" | "Resume recording" | "继续录制" | "録画を再開" | "녹화 계속";
     TIP_RECORD_STOP = "Dừng quay" | "Stop recording" | "停止录制" | "録画を停止" | "녹화 중지";
     TIP_MIC_TURN_OFF = "Mic đang bật · bấm để tắt" | "Mic is on · click to turn off" | "麦克风已开启 · 点击关闭" | "マイクはオンです · クリックでオフ" | "마이크 켜짐 · 눌러서 끄기";
     TIP_MIC_TURN_ON = "Mic đang tắt · bấm để bật" | "Mic is off · click to turn on" | "麦克风已关闭 · 点击开启" | "マイクはオフです · クリックでオン" | "마이크 꺼짐 · 눌러서 켜기";
@@ -560,6 +566,16 @@ pub fn pill_recording_label(title: &str) -> String {
     PILL_RECORDING_TEMPLATE.replace("{title}", title)
 }
 
+/// Formats the bar's label while the user has paused (`"Tạm dừng: {title}"`).
+pub fn pill_record_paused_label(title: &str) -> String {
+    PILL_RECORD_PAUSED_TEMPLATE.replace("{title}", title)
+}
+
+/// Formats the Record-tab status line while the user has paused.
+pub fn switcher_record_user_paused_status(title: &str, elapsed: &str) -> String {
+    format_title_elapsed(SWITCHER_RECORD_USER_PAUSED_TEMPLATE.get(), title, elapsed)
+}
+
 /// Formats the Record-tab privacy-paused status line.
 pub fn switcher_record_paused_status(title: &str, elapsed: &str) -> String {
     format_title_elapsed(SWITCHER_RECORD_PAUSED_STATUS_TEMPLATE.get(), title, elapsed)
@@ -699,6 +715,43 @@ mod tests {
         assert_eq!(
             curtain_message(DISPLAY_CURTAIN_DEFAULT_MSG.vi),
             DISPLAY_CURTAIN_DEFAULT_MSG.get()
+        );
+    }
+
+    #[test]
+    fn record_pause_strings_exist_in_every_language() {
+        for lang in Lang::ALL {
+            for s in [
+                RECORD_PAUSE.in_lang(lang),
+                RECORD_RESUME.in_lang(lang),
+                PILL_RECORD_PAUSED_TEMPLATE.in_lang(lang),
+                SWITCHER_RECORD_USER_PAUSED_TEMPLATE.in_lang(lang),
+                TIP_RECORD_PAUSE.in_lang(lang),
+                TIP_RECORD_RESUME.in_lang(lang),
+            ] {
+                assert!(!s.is_empty(), "{lang:?}");
+            }
+            assert!(PILL_RECORD_PAUSED_TEMPLATE
+                .in_lang(lang)
+                .contains("{title}"));
+        }
+        assert_eq!(RECORD_PAUSE.in_lang(Lang::Vi), "Tạm dừng");
+        assert_eq!(RECORD_RESUME.in_lang(Lang::Vi), "Tiếp tục");
+        assert_eq!(TIP_RECORD_PAUSE.in_lang(Lang::Vi), "Tạm dừng quay");
+        assert_eq!(TIP_RECORD_RESUME.in_lang(Lang::Vi), "Quay tiếp");
+        assert_eq!(
+            format_title_elapsed(
+                SWITCHER_RECORD_USER_PAUSED_TEMPLATE.in_lang(Lang::Vi),
+                "Excel",
+                "03:25"
+            ),
+            "Tạm dừng · 03:25 · Excel"
+        );
+        assert_eq!(
+            PILL_RECORD_PAUSED_TEMPLATE
+                .in_lang(Lang::Vi)
+                .replace("{title}", "Excel"),
+            "Tạm dừng: Excel"
         );
     }
 

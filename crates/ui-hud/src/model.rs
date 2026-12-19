@@ -309,6 +309,8 @@ pub enum Target {
     PillRecordChip,
     /// Recording cluster on the bar: turns the microphone on or off, also mid-recording.
     PillRecordMic,
+    /// Recording cluster on the bar: pauses or resumes the recording (⏸/▶).
+    PillRecordPause,
     PillRecordStop,
     /// Switcher top row: HDMI projector on/off.
     SwitcherHdmi,
@@ -331,6 +333,8 @@ pub enum Target {
     /// answers nor cancels; only a click outside the card cancels.
     RecordConfirmCard,
     SwitcherHeaderStopRecord,
+    /// Record tab header: pauses or resumes the recording.
+    SwitcherHeaderPauseRecord,
     PillPin,
     PillSettings,
     /// "—": minimizes the bar or the expanded window to the taskbar.
@@ -550,6 +554,10 @@ impl UiModel {
                 (strings::TIP_MIC_TURN_OFF.get(), "")
             }
             Target::PillRecordMic => (strings::TIP_MIC_TURN_ON.get(), ""),
+            Target::PillRecordPause if self.record_user_paused => {
+                (strings::TIP_RECORD_RESUME.get(), "")
+            }
+            Target::PillRecordPause => (strings::TIP_RECORD_PAUSE.get(), ""),
             Target::PillRecordStop => (strings::TIP_RECORD_STOP.get(), keys.toggle_record.as_str()),
             Target::PillPin if self.config.general.pill_pinned => {
                 (strings::MENU_UNPIN_PILL.get(), "")
@@ -765,6 +773,18 @@ impl UiModel {
         vec![self.persist_config(|cfg| {
             cfg.recording.capture_mic = !cfg.recording.capture_mic;
         })]
+    }
+
+    /// Pauses or resumes the running recording at once (no confirm, the switcher stays open).
+    /// No-op unless a recording is running (not while saving, not when idle).
+    fn toggle_record_user_pause(&mut self) -> Vec<UiCommand> {
+        if !matches!(
+            self.record_status,
+            RecordUiStatus::Recording { .. } | RecordUiStatus::AutoPausedPrivacy { .. }
+        ) {
+            return Vec::new();
+        }
+        vec![UiCommand::SetRecordPaused(!self.record_user_paused)]
     }
 
     /// Turns chain mode on or off and saves the config right away; blocked only while the
@@ -1826,6 +1846,9 @@ impl UiModel {
             }
             Target::SwitcherToggleMic | Target::PillRecordMic => self.toggle_record_mic(),
             Target::SwitcherHeaderStopRecord => self.request_stop_confirm(),
+            Target::SwitcherHeaderPauseRecord | Target::PillRecordPause => {
+                self.toggle_record_user_pause()
+            }
             Target::PresentTuckTeams => vec![UiCommand::TuckTeams],
             Target::PillResumeShield | Target::PresentResumeShield => {
                 vec![UiCommand::Stage(StageEvent::RequestResume {
@@ -2107,8 +2130,10 @@ fn clickable_while_busy(target: Target) -> bool {
         Target::PillCollapse
             | Target::PillRecordStop
             | Target::PillRecordMic
+            | Target::PillRecordPause
             | Target::SwitcherRecordSafe(_)
             | Target::SwitcherHeaderStopRecord
+            | Target::SwitcherHeaderPauseRecord
             | Target::SwitcherToggleMic
             | Target::SwitcherToggleChain
             | Target::SwitcherOpenSavedFolder
@@ -4746,5 +4771,63 @@ mod tests {
         m.handle(UiEvent::MouseDown(10.0, 10.0), &rects);
         assert!(m.handle(UiEvent::MouseUp(200.0, 200.0), &rects).is_empty());
         assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+    }
+
+    #[test]
+    fn pause_buttons_toggle_the_user_pause_without_closing_or_confirming() {
+        for t in [Target::PillRecordPause, Target::SwitcherHeaderPauseRecord] {
+            let mut m = record_two_rows();
+            m.record_status = recording(101);
+            assert_eq!(m.activate_target(t), vec![UiCommand::SetRecordPaused(true)]);
+            m.record_user_paused = true;
+            assert_eq!(
+                m.activate_target(t),
+                vec![UiCommand::SetRecordPaused(false)]
+            );
+            assert_eq!(m.record_confirm, None);
+            m.record_status = RecordUiStatus::AutoPausedPrivacy {
+                hwnd: WindowId(101),
+                title: "Excel".to_string(),
+                elapsed_ms: 5_000,
+                rule_label: String::new(),
+            };
+            assert_eq!(
+                m.activate_target(t),
+                vec![UiCommand::SetRecordPaused(false)]
+            );
+            m.record_status = RecordUiStatus::Finalizing;
+            assert!(m.activate_target(t).is_empty());
+            m.record_status = RecordUiStatus::Idle;
+            assert!(m.activate_target(t).is_empty());
+        }
+    }
+
+    #[test]
+    fn stop_button_still_asks_while_paused() {
+        for t in [Target::PillRecordStop, Target::SwitcherHeaderStopRecord] {
+            let mut m = record_two_rows();
+            m.record_status = recording(101);
+            m.record_user_paused = true;
+            let cmds = m.activate_target(t);
+            assert!(!cmds.contains(&UiCommand::StopRecording));
+            assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        }
+    }
+
+    #[test]
+    fn pause_tooltip_follows_the_pause_state() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.hover = Some(Target::PillRecordPause);
+        // Language-independent: the tip is the pause copy in some language, never the resume one.
+        let pause_tip = m.pill_tooltip().expect("pause tip");
+        assert!(strings::Lang::ALL
+            .iter()
+            .any(|l| pause_tip == strings::TIP_RECORD_PAUSE.in_lang(*l)));
+        m.record_user_paused = true;
+        let resume_tip = m.pill_tooltip().expect("resume tip");
+        assert!(strings::Lang::ALL
+            .iter()
+            .any(|l| resume_tip == strings::TIP_RECORD_RESUME.in_lang(*l)));
     }
 }

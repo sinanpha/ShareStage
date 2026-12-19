@@ -116,6 +116,8 @@ pub const SWITCHER_RECORD_PREVIEW_ROW_H: f32 = 62.0;
 pub const SWITCHER_MIC_W: f32 = 132.0;
 /// Width of the `[Stop]` header button in the Record tab of the Quick Switcher.
 pub const SWITCHER_STOP_HEADER_W: f32 = 68.0;
+/// Width of the Record tab header's pause/resume button.
+pub const SWITCHER_PAUSE_HEADER_W: f32 = 104.0;
 /// Width of the per-row `[● Record]` / `[⛓ Join]` / `[■ Stop]` action button in the Record tab
 /// (room for the longest "Join" label, Japanese).
 pub const SWITCHER_RECORD_ROW_BTN_W: f32 = 104.0;
@@ -924,6 +926,12 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
             x += r.rec_chip_w + r.gap;
             let saving = matches!(model.record_status, RecordUiStatus::Finalizing);
             rects.push(LayoutRect {
+                target: Target::PillRecordPause,
+                rect: snap_rect(x, r.btn_y, r.rec_mic_w, r.btn_h, scale),
+                focusable: !saving,
+            });
+            x += r.rec_mic_w + r.gap;
+            rects.push(LayoutRect {
                 target: Target::PillRecordMic,
                 rect: snap_rect(x, r.btn_y, r.rec_mic_w, r.btn_h, scale),
                 focusable: !saving,
@@ -1020,7 +1028,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             });
         }
         SwitcherMode::Record => {
-            // `[■ Stop] [Mic] [⛓ Chain]`, right-aligned.
+            // `[■ Stop] [⏸ Pause] [Mic] [⛓ Chain]`, right-aligned.
             let saving = matches!(model.record_status, RecordUiStatus::Finalizing);
             let chain_x = logical_w - pad - SWITCHER_CHAIN_W;
             let mic_x = chain_x - 6.0 - SWITCHER_MIC_W;
@@ -1028,11 +1036,17 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
                 model.record_status,
                 RecordUiStatus::Recording { .. } | RecordUiStatus::AutoPausedPrivacy { .. }
             ) {
-                let stop_x = mic_x - 6.0 - SWITCHER_STOP_HEADER_W;
+                let pause_x = mic_x - 6.0 - SWITCHER_PAUSE_HEADER_W;
+                let stop_x = pause_x - 6.0 - SWITCHER_STOP_HEADER_W;
                 header_controls.push(LayoutRect {
                     target: Target::SwitcherHeaderStopRecord,
                     rect: snap_rect(stop_x, y + 4.0, SWITCHER_STOP_HEADER_W, 32.0, scale),
                     focusable: true,
+                });
+                header_controls.push(LayoutRect {
+                    target: Target::SwitcherHeaderPauseRecord,
+                    rect: snap_rect(pause_x, y + 4.0, SWITCHER_PAUSE_HEADER_W, 32.0, scale),
+                    focusable: !saving,
                 });
             }
             header_controls.push(LayoutRect {
@@ -1888,6 +1902,7 @@ mod tests {
                     match status {
                         RecordUiStatus::Idle => {
                             assert!(!bar_order.contains(&Target::PillRecordChip));
+                            assert!(!bar_order.contains(&Target::PillRecordPause));
                             assert!(!bar_order.contains(&Target::PillRecordMic));
                             assert!(!bar_order.contains(&Target::PillRecordStop));
                         }
@@ -1898,6 +1913,10 @@ mod tests {
                                 .iter()
                                 .position(|t| *t == Target::PillRecordChip)
                                 .expect("PillRecordChip");
+                            let pause_idx = bar_order
+                                .iter()
+                                .position(|t| *t == Target::PillRecordPause)
+                                .expect("PillRecordPause");
                             let mic_idx = bar_order
                                 .iter()
                                 .position(|t| *t == Target::PillRecordMic)
@@ -1910,8 +1929,9 @@ mod tests {
                                 .iter()
                                 .position(|t| *t == Target::PillPin)
                                 .expect("PillPin");
-                            // [● 03:25] [mic] [■], then the window buttons.
-                            assert_eq!(mic_idx, chip_idx + 1);
+                            // [● 03:25] [⏸] [mic] [■], then the window buttons.
+                            assert_eq!(pause_idx, chip_idx + 1);
+                            assert_eq!(mic_idx, pause_idx + 1);
                             assert_eq!(stop_idx, mic_idx + 1);
                             assert_eq!(pin_idx, stop_idx + 1);
                             // The mic button is a stop-sized square, inert while saving.
@@ -1922,6 +1942,12 @@ mod tests {
                                     .find(|r| r.target == Target::PillRecordMic)
                                     .expect("PillRecordMic rect");
                                 let stop = rect_of(rs, Target::PillRecordStop);
+                                let pause = rs
+                                    .iter()
+                                    .find(|r| r.target == Target::PillRecordPause)
+                                    .expect("PillRecordPause rect");
+                                assert_eq!(pause.focusable, !finalizing, "{status:?} x{scale}");
+                                assert!((pause.rect.width - mic.rect.width).abs() < 0.01);
                                 assert_eq!(mic.focusable, !finalizing, "{status:?} x{scale}");
                                 assert!((mic.rect.width - stop.width).abs() < 0.01);
                                 assert!((mic.rect.height - stop.height).abs() < 0.01);
@@ -2377,5 +2403,74 @@ mod tests {
         let (_, _, r_confirm) = compute_switcher_layout(&confirm, 1.0);
         assert!(find(&r_confirm).is_some());
         assert_eq!(search_y(&r_confirm), search_y(&r_rec));
+    }
+
+    #[test]
+    fn bar_record_cluster_has_pause_between_timer_and_mic() {
+        for scale in [1.0f32, 1.5] {
+            let mut m = UiModel::new_for_test();
+            m.record_status = RecordUiStatus::Recording {
+                hwnd: WindowId(1),
+                title: "Excel".into(),
+                elapsed_ms: 1_000,
+            };
+            let (_, _, rects) = compute_pill_layout(&m, scale);
+            let cluster: Vec<Target> = rects
+                .iter()
+                .map(|r| r.target)
+                .filter(|t| {
+                    matches!(
+                        t,
+                        Target::PillRecordChip
+                            | Target::PillRecordPause
+                            | Target::PillRecordMic
+                            | Target::PillRecordStop
+                    )
+                })
+                .collect();
+            assert_eq!(
+                cluster,
+                [
+                    Target::PillRecordChip,
+                    Target::PillRecordPause,
+                    Target::PillRecordMic,
+                    Target::PillRecordStop
+                ]
+            );
+            let pause = rect_of(&rects, Target::PillRecordPause);
+            let mic = rect_of(&rects, Target::PillRecordMic);
+            assert!((pause.width - mic.width).abs() < 0.01);
+            assert!(rects
+                .iter()
+                .any(|r| r.target == Target::PillRecordPause && r.focusable));
+            m.record_status = RecordUiStatus::Finalizing;
+            let (_, _, rects) = compute_pill_layout(&m, scale);
+            assert!(rects
+                .iter()
+                .any(|r| r.target == Target::PillRecordPause && !r.focusable));
+        }
+    }
+
+    #[test]
+    fn record_tab_header_shows_pause_left_of_mic_only_while_recording() {
+        let mut m = UiModel::new_for_test();
+        m.switcher_mode = SwitcherMode::Record;
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        assert!(!rects
+            .iter()
+            .any(|r| r.target == Target::SwitcherHeaderPauseRecord));
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(1),
+            title: "Excel".into(),
+            elapsed_ms: 1_000,
+        };
+        let (w, h, rects) = compute_switcher_layout(&m, 1.0);
+        assert_no_overlaps(&rects, w, h, "record header with pause");
+        let stop = rect_of(&rects, Target::SwitcherHeaderStopRecord);
+        let pause = rect_of(&rects, Target::SwitcherHeaderPauseRecord);
+        let mic = rect_of(&rects, Target::SwitcherToggleMic);
+        assert!((pause.width - SWITCHER_PAUSE_HEADER_W).abs() <= 1.0);
+        assert!(stop.x + stop.width <= pause.x);
+        assert!(pause.x + pause.width <= mic.x);
     }
 }

@@ -380,8 +380,8 @@ pub struct ShareStageRuntime {
     pending_record_start: Option<RecordTarget>,
     saved_banner_expires_at: Option<Instant>,
     last_saved_recording: Option<PathBuf>,
-    /// Target the recording had before a switch request, kept until the recorder confirms.
-    switch_prev: Option<RecordTarget>,
+    /// Which window the recorder really sits on, and the switches it has not answered yet.
+    switch_book: SwitchBook,
     tray: Option<TrayController>,
     /// When adding the tray icon last failed; `None` once it is up. Retried from the timer.
     tray_last_attempt: Option<Instant>,
@@ -498,7 +498,7 @@ impl ShareStageRuntime {
             pending_record_start: None,
             saved_banner_expires_at: None,
             last_saved_recording: None,
-            switch_prev: None,
+            switch_book: SwitchBook::default(),
             tray,
             tray_last_attempt,
             hook_filter,
@@ -2730,13 +2730,12 @@ impl ShareStageRuntime {
         }
     }
 
-    fn handle_switch_record_target(&mut self, target: RecordTarget) {
-        let prev = match self.record_machine.state() {
-            RecordState::Recording { target, .. }
-            | RecordState::AutoPausedPrivacy { target, .. } => Some(target.clone()),
-            RecordState::Idle | RecordState::Finalizing { .. } => None,
-        };
-        let effects = prepare_switch_recording(
+    fn handle_switch_record_target(&mut self, mut target: RecordTarget) {
+        if let Some(fresh) = get_window_title(target.hwnd).filter(|t| !t.trim().is_empty()) {
+            target.title = fresh;
+        }
+        let hwnd = target.hwnd;
+        let effects = self.switch_book.request(
             &mut self.record_machine,
             &self.privacy_engine,
             self.config.privacy.auto_shield_on_title_change,
@@ -2745,11 +2744,8 @@ impl ShareStageRuntime {
         if effects.is_empty() {
             return;
         }
-        // A newer request supersedes an unanswered older one; keep the original window.
-        if self.switch_prev.is_none() {
-            self.switch_prev = prev;
-        }
         self.execute_record_effects(effects);
+        let _ = self.check_record_title_now(hwnd);
         self.sync_hook_filter();
         let _ = self.sync_ui_record_state();
         self.sync_tray_tooltip();
@@ -2836,12 +2832,15 @@ impl ShareStageRuntime {
                             self.record_last_title_poll = Some(Instant::now());
                             self.last_saved_recording = None;
                             self.saved_banner_expires_at = None;
-                            self.switch_prev = None;
+                            self.switch_book.clear();
+                            self.switch_book.on_start(RecordTarget {
+                                hwnd,
+                                process_name: target.process_name.clone(),
+                                title: fresh_title.clone(),
+                            });
                             let model = self.hud.model_mut();
-                            model.last_saved_path = saved_path_after_event(
-                                model.last_saved_path.take(),
-                                &SavedPathEvent::Started,
-                            );
+                            model.last_saved_path =
+                                saved_path_after_event(&SavedPathEvent::Started);
                             let safe = PiiSafeWindowLog::from_window(
                                 hwnd,
                                 &target.process_name,
@@ -2987,27 +2986,27 @@ impl ShareStageRuntime {
                 }
                 RecorderEvent::TargetSwitched { hwnd } => {
                     tracing::info!(?hwnd, "recording continues from another window");
-                    self.switch_prev = None;
+                    self.switch_book.confirm(hwnd);
                     let model = self.hud.model_mut();
-                    if model
-                        .status_banner
-                        .as_deref()
-                        .is_some_and(is_app_audio_banner)
-                    {
-                        model.status_banner = None;
-                    }
+                    model.status_banner = banner_after_target_switched(model.status_banner.take());
                     self.hud.invalidate_all();
                 }
                 RecorderEvent::SwitchFailed { hwnd, reason } => {
                     tracing::warn!(?hwnd, %reason, "recording window switch failed");
-                    if let Some(prev) = self.switch_prev.take() {
-                        // The recorder never left the old window: put the machine back.
-                        let _ = prepare_switch_recording(
-                            &mut self.record_machine,
-                            &self.privacy_engine,
-                            self.config.privacy.auto_shield_on_title_change,
-                            prev,
-                        );
+                    let restore = self.switch_book.fail(
+                        hwnd,
+                        &mut self.record_machine,
+                        &self.privacy_engine,
+                        self.config.privacy.auto_shield_on_title_change,
+                        |h| get_window_title(h).filter(|t| !t.trim().is_empty()),
+                    );
+                    let Some(restore_effects) = restore else {
+                        // A newer request superseded this one; its answer decides.
+                        continue;
+                    };
+                    self.execute_record_effects(restore_effects);
+                    if let Some(active) = self.record_machine.active_hwnd() {
+                        let _ = self.check_record_title_now(active);
                     }
                     self.hud.model_mut().status_banner =
                         Some(strings::NOTICE_RECORD_SWITCH_FAILED.get().to_string());
@@ -3031,12 +3030,10 @@ impl ShareStageRuntime {
                     self.record_gate = None;
                     self.record_auto_resume_safe_since = None;
                     self.record_last_title_poll = None;
-                    self.switch_prev = None;
+                    self.switch_book.clear();
                     let model = self.hud.model_mut();
-                    model.last_saved_path = saved_path_after_event(
-                        model.last_saved_path.take(),
-                        &SavedPathEvent::Finished(final_path.clone()),
-                    );
+                    model.last_saved_path =
+                        saved_path_after_event(&SavedPathEvent::Finished(final_path.clone()));
 
                     let next_target = finish_recording_state(
                         &mut self.record_machine,
@@ -3064,7 +3061,7 @@ impl ShareStageRuntime {
                     self.record_auto_resume_safe_since = None;
                     self.record_last_title_poll = None;
                     self.pending_record_start = None;
-                    self.switch_prev = None;
+                    self.switch_book.clear();
                     self.last_saved_recording = None;
                     self.saved_banner_expires_at = None;
                     self.rollback_record_machine_to_idle();
@@ -3850,6 +3847,99 @@ fn prepare_switch_recording(
     )
 }
 
+/// Tracks the window the recorder really records from (`confirmed`) next to the switch
+/// requests it has not answered yet, so a failed switch can put the record machine back.
+#[derive(Debug, Default)]
+struct SwitchBook {
+    confirmed: Option<RecordTarget>,
+    pending: Vec<RecordTarget>,
+    /// Temporary grants of windows left by a switch (the machine revokes them on switch).
+    grants: Vec<core_domain::TemporaryGrant>,
+}
+
+impl SwitchBook {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn on_start(&mut self, target: RecordTarget) {
+        self.clear();
+        self.confirmed = Some(target);
+    }
+
+    /// Applies a switch request to the machine and remembers it until the recorder answers.
+    fn request(
+        &mut self,
+        machine: &mut RecordMachine,
+        engine: &PrivacyRuleEngine,
+        auto_shield: bool,
+        target: RecordTarget,
+    ) -> Vec<RecordEffect> {
+        let old = machine.active_hwnd();
+        let old_grants: Vec<_> = machine
+            .grants()
+            .iter()
+            .filter(|g| Some(g.hwnd) == old)
+            .copied()
+            .collect();
+        let effects = prepare_switch_recording(machine, engine, auto_shield, target.clone());
+        if effects.is_empty() {
+            return effects;
+        }
+        for g in old_grants {
+            if !self.grants.contains(&g) {
+                self.grants.push(g);
+            }
+        }
+        self.pending.push(target);
+        effects
+    }
+
+    /// The recorder is now on `hwnd`.
+    fn confirm(&mut self, hwnd: WindowId) {
+        if let Some(pos) = self.pending.iter().position(|t| t.hwnd == hwnd) {
+            let mut done: Vec<_> = self.pending.drain(..=pos).collect();
+            self.confirmed = done.pop();
+        }
+    }
+
+    /// The recorder could not switch to `hwnd`. `None` = ignore (a newer request is in
+    /// flight or there is nothing to restore); otherwise the machine is back on the
+    /// confirmed window and the returned effects (gate only) must be executed.
+    fn fail(
+        &mut self,
+        hwnd: WindowId,
+        machine: &mut RecordMachine,
+        engine: &PrivacyRuleEngine,
+        auto_shield: bool,
+        fresh_title: impl Fn(WindowId) -> Option<String>,
+    ) -> Option<Vec<RecordEffect>> {
+        if machine.active_hwnd() != Some(hwnd) {
+            self.pending.retain(|t| t.hwnd != hwnd);
+            return None;
+        }
+        self.pending.clear();
+        let mut prev = self.confirmed.clone()?;
+        if let Some(title) = fresh_title(prev.hwnd) {
+            prev.title = title;
+        }
+        for g in self.grants.iter().filter(|g| g.hwnd == prev.hwnd) {
+            let _ = machine.handle(
+                RecordEvent::GrantTemporaryUnlock {
+                    hwnd: g.hwnd,
+                    rule_id: g.rule_id.clone(),
+                },
+                engine,
+                auto_shield,
+            );
+        }
+        let mut effects = prepare_switch_recording(machine, engine, auto_shield, prev);
+        // The recorder never left the old window.
+        effects.retain(|e| !matches!(e, RecordEffect::SwitchRecorderTarget { .. }));
+        Some(effects)
+    }
+}
+
 /// What changes the path shown in the Record tab's "Saved" line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SavedPathEvent {
@@ -3858,18 +3948,16 @@ enum SavedPathEvent {
 }
 
 /// The saved line stays until the next recording starts.
-fn saved_path_after_event(prev: Option<PathBuf>, ev: &SavedPathEvent) -> Option<PathBuf> {
+fn saved_path_after_event(ev: &SavedPathEvent) -> Option<PathBuf> {
     match ev {
         SavedPathEvent::Finished(path) => Some(path.clone()),
-        SavedPathEvent::Started => {
-            let _ = prev;
-            None
-        }
+        SavedPathEvent::Started => None,
     }
 }
 
-fn is_app_audio_banner(msg: &str) -> bool {
-    msg == strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get()
+/// A successful switch clears a stale "app audio unavailable" banner (and only that one).
+fn banner_after_target_switched(banner: Option<String>) -> Option<String> {
+    banner.filter(|b| b != strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get())
 }
 
 fn hide_window_in_record_machine(
@@ -4384,35 +4472,114 @@ mod tests {
     #[test]
     fn saved_line_shows_last_file_until_next_recording() {
         let saved = PathBuf::from("demo.mp4");
-        let after = saved_path_after_event(None, &SavedPathEvent::Finished(saved.clone()));
-        assert_eq!(after, Some(saved.clone()));
-        // Unrelated time passing does not clear it; the next start does.
         assert_eq!(
-            saved_path_after_event(after, &SavedPathEvent::Started),
-            None
+            saved_path_after_event(&SavedPathEvent::Finished(saved.clone())),
+            Some(saved)
         );
-        let newer = PathBuf::from("newer.mp4");
-        assert_eq!(
-            saved_path_after_event(Some(saved), &SavedPathEvent::Finished(newer.clone())),
-            Some(newer)
-        );
+        assert_eq!(saved_path_after_event(&SavedPathEvent::Started), None);
     }
 
     #[test]
-    fn repeated_audio_warnings_keep_one_banner_and_a_switch_clears_the_app_one() {
-        let mut banner = None;
-        for _ in 0..3 {
-            banner =
-                Some(notice_for_audio_warning(AudioWarningKind::AppAudioUnavailable).to_string());
+    fn switch_clears_only_the_app_audio_banner() {
+        let app = strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get().to_string();
+        let mic = strings::NOTICE_RECORD_MIC_UNAVAILABLE.get().to_string();
+        assert_eq!(banner_after_target_switched(Some(app)), None);
+        assert_eq!(banner_after_target_switched(Some(mic.clone())), Some(mic));
+        assert_eq!(banner_after_target_switched(None), None);
+    }
+
+    fn started_book(
+        engine: &PrivacyRuleEngine,
+        grant_a: bool,
+    ) -> (RecordMachine, SwitchBook, RecordTarget) {
+        let mut machine = RecordMachine::new();
+        if grant_a {
+            let _ = machine.handle(
+                RecordEvent::GrantTemporaryUnlock {
+                    hwnd: WindowId(1),
+                    rule_id: core_domain::RuleId::TitleRegex(0),
+                },
+                engine,
+                true,
+            );
         }
-        assert_eq!(
-            banner.as_deref(),
-            Some(strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get())
+        let a = record_target(1, if grant_a { "Gmail inbox" } else { "A" });
+        let _ = machine.handle(
+            RecordEvent::Start {
+                hwnd: a.hwnd,
+                process_name: a.process_name.clone(),
+                title: a.title.clone(),
+                output_path: PathBuf::from("a.mp4"),
+            },
+            engine,
+            true,
         );
-        assert!(is_app_audio_banner(banner.as_deref().unwrap()));
-        assert!(!is_app_audio_banner(
-            strings::NOTICE_RECORD_MIC_UNAVAILABLE.get()
-        ));
+        let mut book = SwitchBook::default();
+        book.on_start(a.clone());
+        (machine, book, a)
+    }
+
+    fn no_title(_: WindowId) -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn single_failed_switch_restores_window_gate_and_grant() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let (mut m, mut book, _) = started_book(&engine, true);
+        assert!(matches!(m.state(), RecordState::Recording { .. }));
+        let fx = book.request(&mut m, &engine, true, record_target(2, "Messenger"));
+        assert!(fx.contains(&RecordEffect::SetRecorderGate { accepting: false }));
+        assert!(matches!(m.state(), RecordState::AutoPausedPrivacy { .. }));
+
+        let restore = book
+            .fail(WindowId(2), &mut m, &engine, true, no_title)
+            .expect("restores");
+        assert!(restore.contains(&RecordEffect::SetRecorderGate { accepting: true }));
+        assert!(!restore
+            .iter()
+            .any(|e| matches!(e, RecordEffect::SwitchRecorderTarget { .. })));
+        // The session grant for A came back: A records again, not auto-paused.
+        assert!(matches!(m.state(), RecordState::Recording { .. }));
+        assert_eq!(m.active_hwnd(), Some(WindowId(1)));
+    }
+
+    #[test]
+    fn chained_switches_restore_to_the_last_confirmed_window() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&core_domain::PrivacyConfig::default());
+        // B ok, then C fails: back to B.
+        let (mut m, mut book, _) = started_book(&engine, false);
+        book.request(&mut m, &engine, true, record_target(2, "B"));
+        book.request(&mut m, &engine, true, record_target(3, "C"));
+        book.confirm(WindowId(2));
+        assert!(book
+            .fail(WindowId(3), &mut m, &engine, true, no_title)
+            .is_some());
+        assert_eq!(m.active_hwnd(), Some(WindowId(2)));
+
+        // B fails after C was requested: ignored, machine stays on C; C ok.
+        let (mut m, mut book, _) = started_book(&engine, false);
+        book.request(&mut m, &engine, true, record_target(2, "B"));
+        book.request(&mut m, &engine, true, record_target(3, "C"));
+        assert!(book
+            .fail(WindowId(2), &mut m, &engine, true, no_title)
+            .is_none());
+        assert_eq!(m.active_hwnd(), Some(WindowId(3)));
+        book.confirm(WindowId(3));
+        assert_eq!(book.confirmed.as_ref().map(|t| t.hwnd), Some(WindowId(3)));
+        assert!(book.pending.is_empty());
+
+        // B ignored, then C fails: back to A (never left).
+        let (mut m, mut book, _) = started_book(&engine, false);
+        book.request(&mut m, &engine, true, record_target(2, "B"));
+        book.request(&mut m, &engine, true, record_target(3, "C"));
+        assert!(book
+            .fail(WindowId(2), &mut m, &engine, true, no_title)
+            .is_none());
+        assert!(book
+            .fail(WindowId(3), &mut m, &engine, true, no_title)
+            .is_some());
+        assert_eq!(m.active_hwnd(), Some(WindowId(1)));
     }
 
     #[test]

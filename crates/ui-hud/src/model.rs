@@ -721,7 +721,16 @@ impl UiModel {
         let Some(confirm) = self.record_confirm.take() else {
             return Vec::new();
         };
-        if !yes || self.record_status.active_hwnd().is_none() {
+        if matches!(
+            self.keyboard_focus,
+            Some(Target::RecordConfirmYes | Target::RecordConfirmNo)
+        ) {
+            self.keyboard_focus = None;
+        }
+        if !yes
+            || self.record_status.active_hwnd().is_none()
+            || self.switcher_mode != SwitcherMode::Record
+        {
             return Vec::new();
         }
         match confirm {
@@ -731,12 +740,11 @@ impl UiModel {
                 process_name,
                 title,
             } => {
-                let mut cmds = self
-                    .windows
-                    .iter()
-                    .find(|e| e.info.id == hwnd)
-                    .map(|e| self.record_grant_cmds_for(e))
-                    .unwrap_or_default();
+                // The window may have closed while the card was open: keep recording as is.
+                let Some(entry) = self.windows.iter().find(|e| e.info.id == hwnd) else {
+                    return Vec::new();
+                };
+                let mut cmds = self.record_grant_cmds_for(entry);
                 cmds.push(UiCommand::StartRecording {
                     hwnd,
                     process_name,
@@ -851,6 +859,11 @@ impl UiModel {
         let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
             return Vec::new();
         };
+        self.record_row_action(&entry)
+    }
+
+    /// Record / Join / Stop for `entry` (a safe row, or a blocked row just unlocked).
+    fn record_row_action(&mut self, entry: &PickerWindowEntry) -> Vec<UiCommand> {
         let recording = self.record_status.active_hwnd();
         if recording == Some(entry.info.id) {
             return self.request_stop_confirm();
@@ -861,7 +874,7 @@ impl UiModel {
             if self.config.recording.chain_mode {
                 // The record machine drops the old window's grant on a switch: the new
                 // window's grant has to arrive first.
-                let mut cmds = self.record_grant_cmds_for(&entry);
+                let mut cmds = self.record_grant_cmds_for(entry);
                 cmds.push(UiCommand::SwitchRecordTarget {
                     hwnd,
                     process_name,
@@ -876,7 +889,7 @@ impl UiModel {
             });
             return Vec::new();
         }
-        let mut cmds = self.record_grant_cmds_for(&entry);
+        let mut cmds = self.record_grant_cmds_for(entry);
         cmds.push(UiCommand::StartRecording {
             hwnd,
             process_name,
@@ -1037,18 +1050,16 @@ impl UiModel {
                 let released_on = crate::layout::hit_test(rects, x, y);
                 self.hover = released_on;
                 if self.record_confirm.is_some() {
+                    let on_card_button = |t: Option<Target>| {
+                        matches!(t, Some(Target::RecordConfirmYes | Target::RecordConfirmNo))
+                    };
                     return match pressed {
-                        Some(t @ (Target::RecordConfirmYes | Target::RecordConfirmNo))
-                            if released_on == Some(t) =>
-                        {
+                        Some(t) if on_card_button(pressed) && released_on == Some(t) => {
                             self.activate_target(t)
                         }
-                        // A click anywhere else in the switcher answers "keep recording".
-                        _ if !matches!(
-                            released_on,
-                            Some(Target::RecordConfirmYes | Target::RecordConfirmNo)
-                        ) =>
-                        {
+                        // A click that started and ended outside the card's buttons answers
+                        // "keep recording"; a drag that began on a button just aborts.
+                        _ if !on_card_button(pressed) && !on_card_button(released_on) => {
                             self.record_confirm = None;
                             Vec::new()
                         }
@@ -1074,6 +1085,7 @@ impl UiModel {
             } => self.handle_key_down(vk, shift, ctrl, is_repeat, rects),
             UiEvent::Char(c) => {
                 if !self.is_busy()
+                    && self.record_confirm.is_none()
                     && matches!(self.dialog, DialogState::None)
                     && self.recorder.action_id.is_none()
                     && !c.is_control()
@@ -1086,6 +1098,7 @@ impl UiModel {
             }
             UiEvent::Paste(text) => {
                 if !self.is_busy()
+                    && self.record_confirm.is_none()
                     && matches!(self.dialog, DialogState::None)
                     && self.recorder.action_id.is_none()
                 {
@@ -1097,6 +1110,7 @@ impl UiModel {
             }
             UiEvent::ImeComposition(comp) => {
                 if !self.is_busy()
+                    && self.record_confirm.is_none()
                     && matches!(self.dialog, DialogState::None)
                     && self.recorder.action_id.is_none()
                 {
@@ -1108,6 +1122,7 @@ impl UiModel {
             }
             UiEvent::ImeCommit(text) => {
                 if !self.is_busy()
+                    && self.record_confirm.is_none()
                     && matches!(self.dialog, DialogState::None)
                     && self.recorder.action_id.is_none()
                 {
@@ -1134,12 +1149,27 @@ impl UiModel {
         is_repeat: bool,
         rects: &[LayoutRect],
     ) -> Vec<UiCommand> {
-        // The confirm card owns Enter (yes) and Esc (no, card only); the switcher stays open.
-        if self.record_confirm.is_some() && (vk == VK_RETURN || vk == VK_ESCAPE) {
+        // The confirm card owns the keyboard: Enter answers (the focused button, else yes),
+        // Esc says no (card only), Tab moves between its two buttons.
+        if self.record_confirm.is_some() {
             if is_repeat {
                 return Vec::new();
             }
-            return self.answer_record_confirm(vk == VK_RETURN);
+            if vk == VK_RETURN {
+                let yes = self.keyboard_focus != Some(Target::RecordConfirmNo);
+                return self.answer_record_confirm(yes);
+            }
+            if vk == VK_ESCAPE {
+                return self.answer_record_confirm(false);
+            }
+            if vk == VK_TAB {
+                self.keyboard_focus = Some(match self.keyboard_focus {
+                    Some(Target::RecordConfirmYes) => Target::RecordConfirmNo,
+                    _ => Target::RecordConfirmYes,
+                });
+                return Vec::new();
+            }
+            return Vec::new();
         }
 
         if self.is_busy() {
@@ -1356,8 +1386,13 @@ impl UiModel {
         self.curtain_msg_input.focused = matches!(target, Some(Target::DisplayCurtainMsgInput));
     }
 
-    fn close_switcher(&mut self, cmds: &mut Vec<UiCommand>) {
+    /// Called by every path that hides the switcher window: the confirm card never outlives it.
+    pub fn on_switcher_hidden(&mut self) {
         self.record_confirm = None;
+    }
+
+    fn close_switcher(&mut self, cmds: &mut Vec<UiCommand>) {
+        self.on_switcher_hidden();
         self.switcher_search.focused = false;
         self.switcher_search.clear_ime_composition();
         self.keyboard_focus = None;
@@ -1890,23 +1925,9 @@ impl UiModel {
                     self.keyboard_focus = Some(Target::SwitcherSearchInput);
                 }
                 if self.switcher_mode == SwitcherMode::Record {
+                    // Same rules as the row button; the switcher stays open.
                     let mut cmds = self.unlock_app(&entry);
-                    if let PrivacyDecision::Blocked { rule_id, .. } = &entry.decision {
-                        cmds.push(UiCommand::GrantRecordUnlock {
-                            hwnd: entry.info.id,
-                            rule_id: *rule_id,
-                        });
-                    }
-                    if self.record_status.active_hwnd() == Some(entry.info.id) {
-                        cmds.push(UiCommand::StopRecording);
-                    } else {
-                        cmds.push(UiCommand::StartRecording {
-                            hwnd: entry.info.id,
-                            process_name: entry.info.process_name,
-                            title: entry.info.title,
-                        });
-                    }
-                    self.close_switcher(&mut cmds);
+                    cmds.extend(self.record_row_action(&entry));
                     cmds
                 } else {
                     self.unlock_app(&entry)
@@ -3596,7 +3617,7 @@ mod tests {
             })
             .expect("StartRecording present");
         assert!(grant_pos < start_pos);
-        assert!(unlock_cmds.contains(&UiCommand::CloseSwitcher));
+        assert!(!unlock_cmds.contains(&UiCommand::CloseSwitcher));
         assert!(!unlock_cmds.iter().any(|c| matches!(c, UiCommand::Stage(_))));
 
         // 3. Confirming DialogState::UnlockConfirm with for_recording=true never touches Stage.
@@ -4178,5 +4199,137 @@ mod tests {
             m.activate_target(Target::SwitcherOpenSavedFolder),
             vec![UiCommand::OpenSavedRecordingFolder]
         );
+    }
+
+    #[test]
+    fn hidden_switcher_drops_the_card_and_enter_cannot_stop() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        m.on_switcher_hidden();
+        assert_eq!(m.record_confirm, None);
+        m.switcher_mode = SwitcherMode::Record;
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        assert!(!m
+            .handle(key_event(VK_RETURN), &rects)
+            .contains(&UiCommand::StopRecording));
+        // A card left over in another tab can never be confirmed.
+        m.record_confirm = Some(RecordConfirm::Stop);
+        m.switcher_mode = SwitcherMode::Present;
+        assert!(m.handle(key_event(VK_RETURN), &rects).is_empty());
+    }
+
+    #[test]
+    fn unlock_blocked_in_record_mode_follows_the_row_rules() {
+        let fresh = |chain: bool, status: RecordUiStatus| {
+            let mut m = UiModel::new_for_test();
+            m.busy_keys.clear();
+            m.switcher_mode = SwitcherMode::Record;
+            m.config.recording.chain_mode = chain;
+            m.record_status = status;
+            m
+        };
+        let no_close = |c: &[UiCommand]| !c.contains(&UiCommand::CloseSwitcher);
+        // Recording that very window: stop card.
+        let mut m = fresh(false, recording(103));
+        let cmds = m.activate_target(Target::SwitcherUnlockBlocked(0));
+        assert!(no_close(&cmds));
+        assert!(!cmds.contains(&UiCommand::StopRecording));
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        // Another window recording, chain on: grant then switch.
+        let mut m = fresh(true, recording(101));
+        let cmds = m.activate_target(Target::SwitcherUnlockBlocked(0));
+        let g = cmds
+            .iter()
+            .position(|c| matches!(c, UiCommand::GrantRecordUnlock { .. }))
+            .expect("grant");
+        let sw = cmds
+            .iter()
+            .position(|c| matches!(c, UiCommand::SwitchRecordTarget { .. }))
+            .expect("switch");
+        assert!(g < sw && no_close(&cmds));
+        assert!(!cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::StartRecording { .. } | UiCommand::StopRecording
+        )));
+        // Chain off: replace card, nothing started.
+        let mut m = fresh(false, recording(101));
+        let cmds = m.activate_target(Target::SwitcherUnlockBlocked(0));
+        assert!(!cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::StartRecording { .. } | UiCommand::StopRecording
+        )));
+        assert!(matches!(
+            m.record_confirm,
+            Some(RecordConfirm::Replace { .. })
+        ));
+        // Idle: grant + start, switcher stays open.
+        let mut m = fresh(false, RecordUiStatus::Idle);
+        let cmds = m.activate_target(Target::SwitcherUnlockBlocked(0));
+        let g = cmds
+            .iter()
+            .position(|c| matches!(c, UiCommand::GrantRecordUnlock { .. }))
+            .expect("grant");
+        let st = cmds
+            .iter()
+            .position(|c| matches!(c, UiCommand::StartRecording { .. }))
+            .expect("start");
+        assert!(g < st && no_close(&cmds));
+    }
+
+    #[test]
+    fn replace_yes_for_a_gone_window_keeps_recording() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.activate_target(Target::SwitcherRecordSafe(1));
+        m.windows.retain(|e| e.info.id != WindowId(102));
+        assert!(m.activate_target(Target::RecordConfirmYes).is_empty());
+        assert_eq!(m.record_confirm, None);
+    }
+
+    #[test]
+    fn card_keyboard_tab_enter_and_text_input() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        m.switcher_search.focused = true;
+        m.handle(UiEvent::Char('x'), &rects);
+        m.handle(UiEvent::Paste("abc".to_string()), &rects);
+        assert_eq!(m.switcher_search.value, "");
+        // Tab to "keep recording", Enter cancels.
+        let tab = UiEvent::KeyDown {
+            vk: VK_TAB,
+            shift: false,
+            ctrl: false,
+            is_repeat: false,
+        };
+        m.handle(tab.clone(), &rects);
+        assert_eq!(m.keyboard_focus, Some(Target::RecordConfirmYes));
+        m.handle(tab, &rects);
+        assert_eq!(m.keyboard_focus, Some(Target::RecordConfirmNo));
+        assert!(m.handle(key_event(VK_RETURN), &rects).is_empty());
+        assert_eq!(m.record_confirm, None);
+        assert_eq!(m.keyboard_focus, None);
+    }
+
+    #[test]
+    fn drag_from_a_card_button_to_outside_keeps_the_card() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        let rects = [LayoutRect {
+            target: Target::RecordConfirmYes,
+            rect: core_domain::RectF {
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 40.0,
+            },
+            focusable: true,
+        }];
+        m.handle(UiEvent::MouseDown(10.0, 10.0), &rects);
+        assert!(m.handle(UiEvent::MouseUp(200.0, 200.0), &rects).is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
     }
 }

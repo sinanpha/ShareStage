@@ -1420,6 +1420,9 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
         storage.with_mut(|s| {
             s.switcher.scale = mon_scale;
             s.model.dialog = DialogState::None;
+            if s.model.switcher_mode != SwitcherMode::Record {
+                s.model.on_switcher_hidden();
+            }
             s.model.pip_hovered = false;
             s.model.switcher_search.focused = true;
             s.model.privacy_add_input.focused = false;
@@ -1475,6 +1478,7 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
 fn close_switcher_window(storage: &Rc<HudStorage>) {
     let sw_hwnd = storage
         .with_mut(|s| {
+            s.model.on_switcher_hidden();
             s.model.switcher_mode = SwitcherMode::Present;
             s.model.switcher_search.focused = false;
             s.model.switcher_search.clear_ime_composition();

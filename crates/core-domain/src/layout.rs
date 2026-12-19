@@ -73,6 +73,41 @@ pub fn compute_aspect_fit(src_w: u32, src_h: u32, dst: RectF) -> RectF {
     }
 }
 
+/// Smallest fit scale at which a source a little larger than its target is shown 1:1 with its
+/// edges cropped instead of shrunk. Shrinking by a few percent resamples every pixel and
+/// softens text; cropping a thin band off each edge keeps it pixel-sharp.
+pub const CROP_FILL_MIN_SCALE: f32 = 0.9;
+
+/// True when a `src_w` x `src_h` source must shrink to fit `dst_w` x `dst_h`, but by less than
+/// [`CROP_FILL_MIN_SCALE`], so it is better shown 1:1 with its edges cropped.
+pub fn crops_instead_of_shrinking(src_w: u32, src_h: u32, dst_w: f32, dst_h: f32) -> bool {
+    if src_w == 0 || src_h == 0 || !dst_w.is_finite() || !dst_h.is_finite() {
+        return false;
+    }
+    let scale = (dst_w / src_w as f32).min(dst_h / src_h as f32);
+    (CROP_FILL_MIN_SCALE..1.0).contains(&scale)
+}
+
+/// Like [`compute_aspect_fit`], except that a source only slightly larger than `dst` (see
+/// [`crops_instead_of_shrinking`]) is placed 1:1 and centered, overflowing `dst` evenly so
+/// its edges are cropped. The returned rect is pixel-aligned in that case.
+pub fn compute_crop_or_fit(src_w: u32, src_h: u32, dst: RectF) -> RectF {
+    if !crops_instead_of_shrinking(src_w, src_h, dst.width, dst.height)
+        || !dst.x.is_finite()
+        || !dst.y.is_finite()
+    {
+        return compute_aspect_fit(src_w, src_h, dst);
+    }
+    let width = src_w as f32;
+    let height = src_h as f32;
+    RectF {
+        x: (dst.x - ((width - dst.width) * 0.5).floor()).round(),
+        y: (dst.y - ((height - dst.height) * 0.5).floor()).round(),
+        width,
+        height,
+    }
+}
+
 /// Computes left, divider, and right rectangles for a `dst_w` x `dst_h` canvas.
 pub fn compute_split_layout(
     dst_w: u32,
@@ -124,6 +159,64 @@ pub fn compute_split_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rect(width: f32, height: f32) -> RectF {
+        RectF {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn crop_or_fit_shows_a_slightly_larger_source_one_to_one_cropped_evenly() {
+        // A maximized 2880x1648 window on a stage client a few percent smaller.
+        let r = compute_crop_or_fit(2880, 1648, rect(2862.0, 1590.0));
+        assert_eq!(
+            r,
+            RectF {
+                x: -9.0,
+                y: -29.0,
+                width: 2880.0,
+                height: 1648.0
+            }
+        );
+        // An odd one-pixel overflow on one axis only.
+        let r = compute_crop_or_fit(1919, 1079, rect(1918.0, 1078.0));
+        // The odd pixel comes off the right and bottom edges.
+        assert_eq!(
+            r,
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                width: 1919.0,
+                height: 1079.0
+            }
+        );
+    }
+
+    #[test]
+    fn crop_or_fit_keeps_aspect_fit_for_exact_large_shrinks_and_upscales() {
+        let exact = compute_crop_or_fit(1920, 1080, rect(1920.0, 1080.0));
+        assert_eq!(exact, compute_aspect_fit(1920, 1080, rect(1920.0, 1080.0)));
+        // Shrinking by more than 10% still scales the whole picture down.
+        let big = compute_crop_or_fit(2880, 1648, rect(1920.0, 1080.0));
+        assert_eq!(big, compute_aspect_fit(2880, 1648, rect(1920.0, 1080.0)));
+        assert!(big.width <= 1920.0 && big.height <= 1080.0);
+        // A smaller source is not cropped.
+        let up = compute_crop_or_fit(1280, 720, rect(1920.0, 1080.0));
+        assert_eq!(up, compute_aspect_fit(1280, 720, rect(1920.0, 1080.0)));
+    }
+
+    #[test]
+    fn crops_instead_of_shrinking_draws_the_line_at_ninety_percent() {
+        assert!(crops_instead_of_shrinking(1000, 500, 900.0, 500.0));
+        assert!(!crops_instead_of_shrinking(1000, 500, 899.0, 500.0));
+        assert!(!crops_instead_of_shrinking(1000, 500, 1000.0, 500.0));
+        assert!(!crops_instead_of_shrinking(0, 500, 900.0, 500.0));
+        assert!(!crops_instead_of_shrinking(1000, 500, f32::NAN, 500.0));
+    }
 
     #[test]
     fn aspect_fit_16_10_on_16_10_projector_has_zero_bars() {

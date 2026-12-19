@@ -6,7 +6,7 @@ pub mod shaders;
 pub mod sinks;
 pub mod teams_sink;
 
-pub use compositor::{CurtainStyle, RenderMode, RenderPlan, StageCompositor};
+pub use compositor::{CurtainStyle, RenderMode, RenderPlan, SingleFit, StageCompositor};
 pub use device::D3d11Context;
 pub use hdmi_sink::HdmiSink;
 pub use pip::{PipDownsampler, PipRateLimiter, PIP_HEIGHT, PIP_WIDTH};

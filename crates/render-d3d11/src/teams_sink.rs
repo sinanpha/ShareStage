@@ -3,7 +3,7 @@ use crate::sinks::{
     register_sink_class, to_wide_nul, SwapChainTarget, WindowCreateGuard, DEFAULT_STAGE_HEIGHT,
     DEFAULT_STAGE_WIDTH,
 };
-use crate::{D3d11Context, RenderError, RenderPlan, StageCompositor};
+use crate::{D3d11Context, RenderError, RenderPlan, SingleFit, StageCompositor};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::OnceLock;
@@ -246,7 +246,10 @@ impl TeamsStageSink {
         immediate: bool,
     ) -> Result<(), RenderError> {
         self.resize_if_needed(ctx)?;
-        self.target.render_and_present(ctx, comp, plan, immediate)
+        // The stage is sized to the capture but kept inside the work area, so it is often a
+        // few percent smaller: crop that thin band rather than resample the whole picture.
+        self.target
+            .render_and_present(ctx, comp, plan, SingleFit::CropSlightOverflow, immediate)
     }
 
     #[cfg(all(test, feature = "win-integration"))]

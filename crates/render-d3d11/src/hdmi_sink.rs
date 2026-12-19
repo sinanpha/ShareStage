@@ -2,7 +2,7 @@ use crate::sinks::{
     destroy_sink_window, module_hinstance, register_sink_class, to_wide_nul, SwapChainTarget,
     WindowCreateGuard,
 };
-use crate::{D3d11Context, RenderError, RenderPlan, StageCompositor};
+use crate::{D3d11Context, RenderError, RenderPlan, SingleFit, StageCompositor};
 use core_domain::MonitorInfo;
 use std::sync::OnceLock;
 use windows::core::PCWSTR;
@@ -122,7 +122,8 @@ impl HdmiSink {
         plan: &RenderPlan<'_>,
         immediate: bool,
     ) -> Result<(), RenderError> {
-        self.target.render_and_present(ctx, comp, plan, immediate)
+        self.target
+            .render_and_present(ctx, comp, plan, SingleFit::AspectFit, immediate)
     }
 }
 

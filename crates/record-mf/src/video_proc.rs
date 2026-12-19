@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 
-use crate::geometry::fit_frame_in_canvas;
+use crate::geometry::place_frame_in_canvas;
 use crate::RecordError;
 
 #[inline]
@@ -92,7 +92,8 @@ pub(crate) fn bgra_to_nv12_bt709_cpu(
         return;
     }
 
-    let (fit_x, fit_y, fit_w, fit_h) = fit_frame_in_canvas(src_w, src_h, dst_w, dst_h);
+    let placement = place_frame_in_canvas(src_w, src_h, dst_w, dst_h);
+    let (fit_x, fit_y, fit_w, fit_h) = placement.dst;
     if fit_w == 0 || fit_h == 0 {
         return;
     }
@@ -101,15 +102,17 @@ pub(crate) fn bgra_to_nv12_bt709_cpu(
     let fy = fit_y as usize;
     let fw = fit_w as usize;
     let fh = fit_h as usize;
-    let sw = src_w as usize;
-    let sh = src_h as usize;
+    let (crop_x, crop_y, crop_w, crop_h) = placement.src;
+    let (sx0, sy0) = (crop_x as usize, crop_y as usize);
+    let (sw, sh) = (crop_w as usize, crop_h as usize);
+    let src_row_of = |ly: usize| sy0 + (((ly as u64 * sh as u64) / fh as u64) as usize).min(sh - 1);
 
     let x_offsets: Vec<usize> = (0..fw)
-        .map(|lx| (((lx as u64 * sw as u64) / fw as u64) as usize).min(sw - 1) * 4)
+        .map(|lx| (sx0 + (((lx as u64 * sw as u64) / fw as u64) as usize).min(sw - 1)) * 4)
         .collect();
 
     for ly in 0..fh {
-        let sy = (((ly as u64 * sh as u64) / fh as u64) as usize).min(sh - 1);
+        let sy = src_row_of(ly);
         let src_row = &bgra[sy * src_stride..sy * src_stride + min_stride];
         let dst_row = &mut y_plane[(fy + ly) * dw..(fy + ly + 1) * dw];
         for (lx, &off) in x_offsets.iter().enumerate() {
@@ -126,7 +129,7 @@ pub(crate) fn bgra_to_nv12_bt709_cpu(
         }
         let lx = dx - fx;
         let ly = dy - fy;
-        let sy = (((ly as u64 * sh as u64) / fh as u64) as usize).min(sh - 1);
+        let sy = src_row_of(ly);
         let off = sy * src_stride + x_offsets[lx];
         (bgra[off + 2] as i32, bgra[off + 1] as i32, bgra[off] as i32)
     };
@@ -331,11 +334,16 @@ impl GpuVideoProcessor {
             self.nv12_bind_flags,
         )?;
 
-        let (fit_x, fit_y, fit_w, fit_h) = if clamped_w == 0 || clamped_h == 0 {
-            (0, 0, 0, 0)
+        let placement = if clamped_w == 0 || clamped_h == 0 {
+            None
         } else {
-            fit_frame_in_canvas(clamped_w, clamped_h, self.dst_w, self.dst_h)
+            Some(place_frame_in_canvas(
+                clamped_w, clamped_h, self.dst_w, self.dst_h,
+            ))
         };
+        let (fit_x, fit_y, fit_w, fit_h) = placement.map_or((0, 0, 0, 0), |p| p.dst);
+        let (crop_x, crop_y, crop_w, crop_h) =
+            placement.map_or((0, 0, clamped_w, clamped_h), |p| p.src);
 
         let (input_view, src_rect, dst_rect) = if fit_w == 0 || fit_h == 0 {
             let black_tex = self.ensure_black_bgra_tex()?;
@@ -367,10 +375,10 @@ impl GpuVideoProcessor {
             (
                 view,
                 RECT {
-                    left: 0,
-                    top: 0,
-                    right: clamped_w as i32,
-                    bottom: clamped_h as i32,
+                    left: crop_x as i32,
+                    top: crop_y as i32,
+                    right: (crop_x + crop_w) as i32,
+                    bottom: (crop_y + crop_h) as i32,
                 },
                 RECT {
                     left: fit_x as i32,
@@ -732,6 +740,31 @@ mod tests {
         assert_near(cy, 63, 2, "letterbox center red Y");
         assert_near(cu, 102, 2, "letterbox center red U");
         assert_near(cv, 240, 2, "letterbox center red V");
+    }
+
+    #[test]
+    fn cpu_bgra_to_nv12_copies_an_odd_sized_frame_one_to_one_onto_the_even_canvas() {
+        // 41x21 frame, each column its own grey level; the canvas is 40x20.
+        let (sw, sh) = (41u32, 21u32);
+        let mut src = Vec::with_capacity((sw * sh * 4) as usize);
+        for _y in 0..sh {
+            for x in 0..sw {
+                let v = (x * 6) as u8;
+                src.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let (dw, dh) = (40u32, 20u32);
+        let mut nv12 = vec![0u8; (dw * dh * 3 / 2) as usize];
+        bgra_to_nv12_bt709_cpu(&src, sw, sh, (sw * 4) as usize, dw, dh, &mut nv12);
+        for x in 0..dw {
+            let v = (x * 6) as i32;
+            let (y, _, _) = nv12_pixel(&nv12, dw, dh, x, 3);
+            assert_eq!(
+                y,
+                rgb_to_y_bt709(v, v, v),
+                "column {x} must be source column {x}"
+            );
+        }
     }
 
     #[test]

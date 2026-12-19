@@ -11,7 +11,10 @@ pub use config::{
     GeneralConfig, HotkeysConfig, NamedRegexRule, PrivacyConfig, RecordingConfig, StageConfig,
     UnlockedApp, PILL_POSITION_AUTO,
 };
-pub use layout::{compute_aspect_fit, compute_split_layout, RectF, SplitLayout, SplitRatio};
+pub use layout::{
+    compute_aspect_fit, compute_crop_or_fit, compute_split_layout, crops_instead_of_shrinking,
+    RectF, SplitLayout, SplitRatio, CROP_FILL_MIN_SCALE,
+};
 pub use privacy::{PrivacyDecision, PrivacyRuleEngine, RuleCompileWarning, RuleId, TemporaryGrant};
 pub use record_state::{RecordEffect, RecordEvent, RecordMachine, RecordState, RecordTarget};
 pub use state::{

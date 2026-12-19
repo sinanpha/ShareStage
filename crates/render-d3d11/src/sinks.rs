@@ -1,4 +1,4 @@
-use crate::{D3d11Context, RenderError, RenderPlan, StageCompositor};
+use crate::{D3d11Context, RenderError, RenderPlan, SingleFit, StageCompositor};
 use std::sync::OnceLock;
 use windows::core::{Interface, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND};
@@ -178,6 +178,7 @@ impl SwapChainTarget {
         ctx: &D3d11Context,
         comp: &StageCompositor,
         plan: &RenderPlan<'_>,
+        fit: SingleFit,
         immediate: bool,
     ) -> Result<(), RenderError> {
         let rtv = self.rtv.as_ref().ok_or_else(|| {
@@ -188,7 +189,7 @@ impl SwapChainTarget {
             .as_ref()
             .ok_or_else(|| RenderError::ResourceCreation("swapchain is unavailable".into()))?;
 
-        comp.render_to_target(ctx, rtv, self.width, self.height, plan)?;
+        comp.render_to_target_with_fit(ctx, rtv, self.width, self.height, plan, fit)?;
 
         let sync_interval = u32::from(!immediate);
         // SAFETY: `swap_chain` backbuffer RTV is unbound by `render_to_target` before `Present`.

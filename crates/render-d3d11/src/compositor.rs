@@ -1,6 +1,8 @@
 use crate::shaders::compile_embedded_shaders;
 use crate::{D3d11Context, RenderError};
-use core_domain::{compute_aspect_fit, compute_split_layout, RectF, SlotId, SplitRatio};
+use core_domain::{
+    compute_aspect_fit, compute_crop_or_fit, compute_split_layout, RectF, SlotId, SplitRatio,
+};
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D::{
     D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_SRV_DIMENSION_TEXTURE2D,
@@ -67,6 +69,17 @@ pub enum RenderMode<'a> {
         right: (&'a ID3D11Texture2D, (u32, u32)),
         ratio: SplitRatio,
     },
+}
+
+/// How a single (non-split) source is placed in its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SingleFit {
+    /// Letterbox or pillarbox the whole source, scaling it to fit.
+    #[default]
+    AspectFit,
+    /// Like `AspectFit`, but a source only slightly larger than the target is shown 1:1 with
+    /// its edges cropped (`core_domain::compute_crop_or_fit`), so text stays pixel-sharp.
+    CropSlightOverflow,
 }
 
 /// Full rendering instruction passed to `StageCompositor::render_to_target`.
@@ -445,6 +458,19 @@ impl StageCompositor {
         dst_h: u32,
         plan: &RenderPlan<'_>,
     ) -> Result<(), RenderError> {
+        self.render_to_target_with_fit(ctx, rtv, dst_w, dst_h, plan, SingleFit::AspectFit)
+    }
+
+    /// `render_to_target`, with `fit` choosing how a single source is placed.
+    pub fn render_to_target_with_fit(
+        &self,
+        ctx: &D3d11Context,
+        rtv: &ID3D11RenderTargetView,
+        dst_w: u32,
+        dst_h: u32,
+        plan: &RenderPlan<'_>,
+        fit: SingleFit,
+    ) -> Result<(), RenderError> {
         if dst_w == 0 || dst_h == 0 {
             return Ok(());
         }
@@ -472,7 +498,7 @@ impl StageCompositor {
             context.OMSetDepthStencilState(None, 0);
         }
 
-        let result = self.render_mode_passes(ctx, dst_w, dst_h, plan);
+        let result = self.render_mode_passes(ctx, dst_w, dst_h, plan, fit);
 
         // Unbind SRV slot 0 and RTV immediately to prevent WGC/staging/present resource hazards.
         // SAFETY: Clearing resource bindings with `None` is always valid on `ID3D11DeviceContext`.
@@ -490,6 +516,7 @@ impl StageCompositor {
         dst_w: u32,
         dst_h: u32,
         plan: &RenderPlan<'_>,
+        single_fit: SingleFit,
     ) -> Result<(), RenderError> {
         match plan.mode {
             RenderMode::Standby | RenderMode::Curtain => {
@@ -534,7 +561,10 @@ impl StageCompositor {
                     width: dst_w as f32,
                     height: dst_h as f32,
                 };
-                let fit = compute_aspect_fit(size.0, size.1, dst);
+                let fit = match single_fit {
+                    SingleFit::AspectFit => compute_aspect_fit(size.0, size.1, dst),
+                    SingleFit::CropSlightOverflow => compute_crop_or_fit(size.0, size.1, dst),
+                };
                 self.draw_textured(ctx, tex, size, fit, (dst_w, dst_h))?;
             }
             RenderMode::Split { left, right, ratio } => {
@@ -730,13 +760,18 @@ fn is_drawable_rect(rect: RectF) -> bool {
         && rect.height > 0.0
 }
 
+/// Rounds `rect` to whole pixels inside the bounds. An axis wider than the bounds (a
+/// deliberately cropped 1:1 source) keeps its size and offset, and the rasterizer clips it.
 fn snap_rect_to_pixels(rect: RectF, bounds_w: u32, bounds_h: u32) -> RectF {
-    let bw = bounds_w as f32;
-    let bh = bounds_h as f32;
-    let w = rect.width.round().clamp(1.0, bw);
-    let h = rect.height.round().clamp(1.0, bh);
-    let x = rect.x.round().clamp(0.0, (bw - w).max(0.0));
-    let y = rect.y.round().clamp(0.0, (bh - h).max(0.0));
+    fn snap_axis(pos: f32, len: f32, bound: f32) -> (f32, f32) {
+        let len = len.round().max(1.0);
+        if len > bound {
+            return (pos.round(), len);
+        }
+        (pos.round().clamp(0.0, (bound - len).max(0.0)), len)
+    }
+    let (x, w) = snap_axis(rect.x, rect.width, bounds_w as f32);
+    let (y, h) = snap_axis(rect.y, rect.height, bounds_h as f32);
     RectF {
         x,
         y,
@@ -1194,6 +1229,65 @@ mod tests {
         )
         .expect("0x0 target should be a safe no-op");
 
+        assert_no_d3d11_debug_warnings(&ctx);
+    }
+
+    #[test]
+    fn crop_fit_shows_a_slightly_larger_source_bit_exact_with_even_edge_crop() {
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let comp = StageCompositor::new(&ctx).expect("StageCompositor::new should succeed");
+        // Every source pixel is unique, so any resampling or offset shows up.
+        let src = create_bgra_source_texture(&ctx, 100, 50, |x, y| [x as u8, y as u8, 77, 255]);
+        let plan = RenderPlan {
+            mode: RenderMode::Single {
+                tex: &src,
+                size: (100, 50),
+            },
+            curtain_style: CurtainStyle::PureBlack,
+        };
+        let (rt, rtv) = create_target_rtv(&ctx, 96, 48);
+        comp.render_to_target_with_fit(&ctx, &rtv, 96, 48, &plan, SingleFit::CropSlightOverflow)
+            .expect("crop render failed");
+        let px = readback_bgra(&ctx, &rt, 96, 48);
+        // 4 columns and 2 rows too many: 2 come off the left and right, 1 off the top and bottom.
+        for y in 0..48u32 {
+            for x in 0..96u32 {
+                assert_eq!(
+                    px[(y * 96 + x) as usize],
+                    [(x + 2) as u8, (y + 1) as u8, 77, 255],
+                    "cropped pixel mismatch at ({x}, {y})"
+                );
+            }
+        }
+
+        // The default fit still shrinks the whole picture (no source pixel is cut off).
+        comp.render_to_target(&ctx, &rtv, 96, 48, &plan)
+            .expect("aspect-fit render failed");
+        let fit_px = readback_bgra(&ctx, &rt, 96, 48);
+        assert_ne!(fit_px, px, "AspectFit must not crop");
+
+        // Far too large a source (scale < 0.9) is shrunk, not cropped, even in crop mode.
+        let (rt_small, rtv_small) = create_target_rtv(&ctx, 50, 25);
+        comp.render_to_target_with_fit(
+            &ctx,
+            &rtv_small,
+            50,
+            25,
+            &plan,
+            SingleFit::CropSlightOverflow,
+        )
+        .expect("large shrink render failed");
+        let small = readback_bgra(&ctx, &rt_small, 50, 25);
+        assert!(
+            small[0][0] < 4,
+            "a 2x shrink starts at the source's left edge: {:?}",
+            small[0]
+        );
+        assert!(
+            small[49][0] > 90,
+            "and reaches its right edge: {:?}",
+            small[49]
+        );
         assert_no_d3d11_debug_warnings(&ctx);
     }
 

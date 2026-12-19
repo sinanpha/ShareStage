@@ -1,4 +1,4 @@
-use core_domain::{compute_aspect_fit, RectF};
+use core_domain::{compute_aspect_fit, crops_instead_of_shrinking, RectF};
 
 const MAX_CANVAS_WIDTH: u32 = 3840;
 const MAX_CANVAS_HEIGHT: u32 = 2160;
@@ -70,9 +70,68 @@ pub fn fit_frame_in_canvas(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (u
     (x, y, w, h)
 }
 
+/// Which part of a captured frame goes where on the recording canvas, as `(x, y, w, h)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FramePlacement {
+    /// The region of the source frame that is drawn.
+    pub src: (u32, u32, u32, u32),
+    /// Where that region lands on the canvas.
+    pub dst: (u32, u32, u32, u32),
+}
+
+/// Places a `src_w` x `src_h` frame on a `dst_w` x `dst_h` canvas. A frame only slightly larger
+/// than the canvas (an odd size rounded down to even, or a window grown a little since the
+/// recording started) is copied 1:1 with its edges cropped, so it stays pixel-sharp; any other
+/// frame is scaled whole to fit, as [`fit_frame_in_canvas`] places it.
+pub fn place_frame_in_canvas(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> FramePlacement {
+    if crops_instead_of_shrinking(src_w, src_h, dst_w as f32, dst_h as f32) {
+        let w = src_w.min(dst_w);
+        let h = src_h.min(dst_h);
+        // Odd leftovers come off the right and bottom edges.
+        return FramePlacement {
+            src: ((src_w - w) / 2, (src_h - h) / 2, w, h),
+            dst: ((dst_w - w) / 2, (dst_h - h) / 2, w, h),
+        };
+    }
+    FramePlacement {
+        src: (0, 0, src_w, src_h),
+        dst: fit_frame_in_canvas(src_w, src_h, dst_w, dst_h),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn place_frame_crops_an_odd_sized_frame_instead_of_shrinking_it() {
+        let canvas = compute_record_canvas(1919, 1079);
+        let p = place_frame_in_canvas(1919, 1079, canvas.0, canvas.1);
+        assert_eq!(p.src, (0, 0, 1918, 1078));
+        assert_eq!(p.dst, (0, 0, 1918, 1078));
+    }
+
+    #[test]
+    fn place_frame_crops_a_slightly_grown_window_evenly_and_centers_the_short_axis() {
+        // Grew 40 px wider and shrank 20 px shorter than the 1920x1080 canvas.
+        let p = place_frame_in_canvas(1960, 1060, 1920, 1080);
+        assert_eq!(p.src, (20, 0, 1920, 1060));
+        assert_eq!(p.dst, (0, 10, 1920, 1060));
+    }
+
+    #[test]
+    fn place_frame_scales_exact_much_larger_and_smaller_frames_whole() {
+        let exact = place_frame_in_canvas(1920, 1080, 1920, 1080);
+        assert_eq!(exact.src, (0, 0, 1920, 1080));
+        assert_eq!(exact.dst, (0, 0, 1920, 1080));
+        let big = place_frame_in_canvas(3840, 2160, 1920, 1080);
+        assert_eq!(big.src, (0, 0, 3840, 2160));
+        assert_eq!(big.dst, (0, 0, 1920, 1080));
+        let small = place_frame_in_canvas(800, 600, 1920, 1080);
+        assert_eq!(small.src, (0, 0, 800, 600));
+        assert_eq!(small.dst, fit_frame_in_canvas(800, 600, 1920, 1080));
+        assert_eq!(place_frame_in_canvas(0, 0, 1920, 1080).dst, (0, 0, 0, 0));
+    }
 
     #[test]
     fn canvas_rounds_odd_dimensions_down_to_even() {

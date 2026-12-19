@@ -52,6 +52,12 @@ pub enum RecordEvent {
         rule_id: RuleId,
     },
     PrivacyRulesUpdated,
+    /// Retarget a running recording to another window (chain recording).
+    SwitchTarget {
+        hwnd: WindowId,
+        process_name: String,
+        title: String,
+    },
 }
 
 /// Side effects emitted by `RecordMachine::handle` for the platform runtime to execute.
@@ -69,6 +75,9 @@ pub enum RecordEffect {
         hwnd: WindowId,
         rule_id: RuleId,
         label: String,
+    },
+    SwitchRecorderTarget {
+        hwnd: WindowId,
     },
 }
 
@@ -146,6 +155,11 @@ impl RecordMachine {
                 Vec::new()
             }
             RecordEvent::PrivacyRulesUpdated => self.handle_privacy_rules_updated(engine),
+            RecordEvent::SwitchTarget {
+                hwnd,
+                process_name,
+                title,
+            } => self.handle_switch_target(hwnd, process_name, title, engine),
         }
     }
 
@@ -180,6 +194,62 @@ impl RecordMachine {
             output_path: output_path.clone(),
         };
         vec![RecordEffect::StartRecorder { hwnd, output_path }]
+    }
+
+    fn handle_switch_target(
+        &mut self,
+        hwnd: WindowId,
+        process_name: String,
+        title: String,
+        engine: &PrivacyRuleEngine,
+    ) -> Vec<RecordEffect> {
+        let (old_hwnd, was_paused, output_path) = match &self.state {
+            RecordState::Recording {
+                target,
+                output_path,
+            } => (target.hwnd, false, output_path.clone()),
+            RecordState::AutoPausedPrivacy {
+                target,
+                output_path,
+                ..
+            } => (target.hwnd, true, output_path.clone()),
+            RecordState::Idle | RecordState::Finalizing { .. } => return Vec::new(),
+        };
+        if old_hwnd != hwnd {
+            self.revoke_grants_for(old_hwnd);
+        }
+
+        let target = RecordTarget {
+            hwnd,
+            process_name,
+            title,
+        };
+        match engine.evaluate(&target.process_name, &target.title, &self.grants, hwnd) {
+            PrivacyDecision::Allowed => {
+                self.state = RecordState::Recording {
+                    target,
+                    output_path,
+                };
+                let mut effects = vec![RecordEffect::SwitchRecorderTarget { hwnd }];
+                if was_paused {
+                    effects.push(RecordEffect::SetRecorderGate { accepting: true });
+                }
+                effects
+            }
+            PrivacyDecision::Blocked { rule_id, label } => {
+                self.state = RecordState::AutoPausedPrivacy {
+                    target,
+                    rule_id,
+                    rule_label: label,
+                    output_path,
+                };
+                // Close the gate before the new window's frames can arrive.
+                vec![
+                    RecordEffect::SetRecorderGate { accepting: false },
+                    RecordEffect::SwitchRecorderTarget { hwnd },
+                ]
+            }
+        }
     }
 
     fn handle_stop(&mut self) -> Vec<RecordEffect> {
@@ -893,5 +963,117 @@ mod tests {
 
         machine.clear_grants();
         assert!(machine.grants().is_empty());
+    }
+
+    fn switch_event(hwnd: WindowId, process: &str, title: &str) -> RecordEvent {
+        RecordEvent::SwitchTarget {
+            hwnd,
+            process_name: process.to_string(),
+            title: title.to_string(),
+        }
+    }
+
+    #[test]
+    fn switch_target_while_recording_retargets_and_emits_switch_effect() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        machine.handle(safe_start_event(WindowId(1), "out.mp4"), &engine, true);
+
+        let effects = machine.handle(
+            switch_event(WindowId(2), "code.exe", "lib.rs"),
+            &engine,
+            true,
+        );
+
+        assert_eq!(
+            machine.state(),
+            &RecordState::Recording {
+                target: RecordTarget {
+                    hwnd: WindowId(2),
+                    process_name: "code.exe".to_string(),
+                    title: "lib.rs".to_string(),
+                },
+                output_path: PathBuf::from("out.mp4"),
+            }
+        );
+        assert!(effects.contains(&RecordEffect::SwitchRecorderTarget { hwnd: WindowId(2) }));
+        assert!(!effects.contains(&RecordEffect::StopRecorder));
+    }
+
+    #[test]
+    fn switch_target_while_privacy_paused_resumes_when_new_window_is_allowed() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        machine.handle(safe_start_event(WindowId(1), "out.mp4"), &engine, true);
+        machine.handle(
+            RecordEvent::TitleChanged {
+                hwnd: WindowId(1),
+                new_title: "Gmail".to_string(),
+            },
+            &engine,
+            true,
+        );
+        assert!(matches!(
+            machine.state(),
+            RecordState::AutoPausedPrivacy { .. }
+        ));
+
+        let effects = machine.handle(
+            switch_event(WindowId(2), "code.exe", "lib.rs"),
+            &engine,
+            true,
+        );
+
+        assert!(matches!(
+            machine.state(),
+            RecordState::Recording { target, .. } if target.hwnd == WindowId(2)
+        ));
+        assert!(effects.contains(&RecordEffect::SwitchRecorderTarget { hwnd: WindowId(2) }));
+        assert!(effects.contains(&RecordEffect::SetRecorderGate { accepting: true }));
+    }
+
+    #[test]
+    fn switch_target_is_ignored_when_idle_or_finalizing() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        let effects = machine.handle(
+            switch_event(WindowId(2), "code.exe", "lib.rs"),
+            &engine,
+            true,
+        );
+        assert!(effects.is_empty());
+        assert_eq!(machine.state(), &RecordState::Idle);
+
+        machine.handle(safe_start_event(WindowId(1), "out.mp4"), &engine, true);
+        machine.handle(RecordEvent::Stop, &engine, true);
+        let before = machine.state().clone();
+        assert!(matches!(before, RecordState::Finalizing { .. }));
+        let effects = machine.handle(
+            switch_event(WindowId(2), "code.exe", "lib.rs"),
+            &engine,
+            true,
+        );
+        assert!(effects.is_empty());
+        assert_eq!(machine.state(), &before);
+    }
+
+    #[test]
+    fn switch_target_to_blocked_window_pauses() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        machine.handle(safe_start_event(WindowId(1), "out.mp4"), &engine, true);
+
+        let effects = machine.handle(
+            switch_event(WindowId(2), "chrome.exe", "Gmail"),
+            &engine,
+            true,
+        );
+
+        assert!(matches!(
+            machine.state(),
+            RecordState::AutoPausedPrivacy { target, .. } if target.hwnd == WindowId(2)
+        ));
+        assert!(effects.contains(&RecordEffect::SwitchRecorderTarget { hwnd: WindowId(2) }));
+        assert!(effects.contains(&RecordEffect::SetRecorderGate { accepting: false }));
     }
 }

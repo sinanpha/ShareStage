@@ -176,6 +176,8 @@ pub struct RecordingConfig {
     pub capture_app_audio: bool,
     pub capture_mic: bool,
     pub fps: u32,
+    /// Chain recording: clicking another window switches the running recording to it.
+    pub chain_mode: bool,
 }
 
 impl Default for RecordingConfig {
@@ -185,6 +187,7 @@ impl Default for RecordingConfig {
             capture_app_audio: true,
             capture_mic: false,
             fps: 60,
+            chain_mode: false,
         }
     }
 }
@@ -681,11 +684,21 @@ mod tests {
             capture_app_audio: false,
             capture_mic: true,
             fps: 30,
+            chain_mode: true,
         };
         custom.hotkeys.toggle_record = "Ctrl+Shift+R".to_string();
         save_config_atomic(&cfg_path, &custom).expect("save custom config");
         let (reloaded, reload_warn) = load_config_or_default(&cfg_path);
         assert!(reload_warn.is_none());
         assert_eq!(reloaded, custom);
+    }
+
+    #[test]
+    fn chain_mode_defaults_off_and_old_files_load() {
+        assert!(!RecordingConfig::default().chain_mode);
+        let cfg: AppConfig =
+            toml::from_str("[recording]\nfps = 30\n").expect("recording table without chain_mode");
+        assert!(!cfg.recording.chain_mode);
+        assert_eq!(cfg.recording.fps, 30);
     }
 }

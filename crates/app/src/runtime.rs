@@ -2826,7 +2826,9 @@ impl ShareStageRuntime {
                         }
                     }
                 }
-                RecordEffect::StopRecorder | RecordEffect::SetRecorderGate { .. } => {}
+                RecordEffect::StopRecorder
+                | RecordEffect::SetRecorderGate { .. }
+                | RecordEffect::SwitchRecorderTarget { .. } => {}
             }
         }
     }
@@ -2894,7 +2896,9 @@ impl ShareStageRuntime {
                         self.record_auto_resume_safe_since = None;
                     }
                 }
-                RecordEffect::StartRecorder { .. } | RecordEffect::PromptUnlockConfirm { .. } => {}
+                RecordEffect::StartRecorder { .. }
+                | RecordEffect::PromptUnlockConfirm { .. }
+                | RecordEffect::SwitchRecorderTarget { .. } => {}
             }
         }
     }

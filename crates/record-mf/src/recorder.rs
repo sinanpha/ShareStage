@@ -17,10 +17,10 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
     D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
     MFShutdown, MFStartup, MFSTARTUP_NOSOCKET, MF_VERSION,
 };
@@ -43,6 +43,9 @@ const AUDIO_CATCHUP_LAG_100NS: i64 = 600_000;
 const WORKER_TICK: Duration = Duration::from_millis(10);
 const VIDEO_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(250);
 const VIDEO_HEARTBEAT_DURATION_100NS: i64 = 2_500_000;
+/// Side of the black still frame shown after a switch until the new window sends a frame
+/// (fitted into the output, so its size does not matter).
+const BLACK_FRAME_DIM: u32 = 64;
 
 static QPC_FREQ: OnceLock<i64> = OnceLock::new();
 
@@ -448,8 +451,9 @@ fn run_recorder_session(
 
     let app_ring = Arc::new(AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES));
     let mic_ring = Arc::new(AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES));
-    let audio_stop = Arc::new(AtomicBool::new(false));
-    let first_app_stream = start_requested_audio(&opts, &gate, &audio_stop, &app_ring, &event_tx);
+    let first_app_stop = Arc::new(AtomicBool::new(false));
+    let first_app_stream =
+        start_requested_audio(&opts, &gate, &first_app_stop, &app_ring, &event_tx);
     let mut app_audio = AppAudioSwitch::new(
         {
             let app_ring = Arc::clone(&app_ring);
@@ -463,7 +467,7 @@ fn run_recorder_session(
                 )
             }
         },
-        first_app_stream.map(|(pid, handle)| (pid, handle, audio_stop)),
+        first_app_stream.map(|(pid, handle)| (pid, handle, first_app_stop)),
     );
     let mut mic = MicSwitch::new({
         let mic_ring = Arc::clone(&mic_ring);
@@ -615,7 +619,7 @@ fn ensure_output_parent_dir(temp_path: &std::path::Path) -> Result<(), String> {
 fn start_requested_audio(
     opts: &RecorderOptions,
     gate: &Arc<RecordGate>,
-    audio_stop: &Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
     app_ring: &Arc<AudioRingBuffer>,
     event_tx: &Sender<RecorderEvent>,
 ) -> Option<(u32, AudioCaptureHandle)> {
@@ -624,7 +628,7 @@ fn start_requested_audio(
             pid,
             Arc::clone(app_ring),
             Arc::clone(gate),
-            Arc::clone(audio_stop),
+            Arc::clone(stop),
         )
     })
 }
@@ -825,7 +829,7 @@ fn next_mic_action(wanted: bool, running: bool, start_failed: bool) -> MicAction
 
 /// Microphone capture that can be opened and closed while recording.
 ///
-/// The stream has its own stop flag (not the shared app-audio one) so it can be stopped
+/// The stream has its own stop flag (like each app-audio stream) so it can be stopped
 /// alone. Opening runs on a helper thread (WASAPI init can take seconds, e.g. a Bluetooth
 /// headset switching profile, or never return), so the recording loop is never blocked;
 /// a pending open counts as a stream, so at most one exists at a time.
@@ -1029,6 +1033,10 @@ struct RecordingLoopState {
     mic_pcm: Vec<f32>,
     mixed_pcm: Vec<i16>,
     encode_error: Option<RecordError>,
+    /// Set by a switch until the new window's first frame is written.
+    awaiting_source_frame: bool,
+    /// Gate state seen on the previous tick, to notice a resume.
+    gate_was_accepting: bool,
 }
 
 impl RecordingLoopState {
@@ -1056,6 +1064,8 @@ impl RecordingLoopState {
             mic_pcm: vec![0.0f32; AUDIO_CHUNK_SAMPLES],
             mixed_pcm: vec![0i16; AUDIO_CHUNK_SAMPLES],
             encode_error: None,
+            awaiting_source_frame: false,
+            gate_was_accepting: gate.is_accepting(),
         };
 
         if let Some(ts) = gate.map_timestamp_100ns(first_frame.qpc_100ns) {
@@ -1087,6 +1097,60 @@ impl RecordingLoopState {
             None => mapped_ts,
         }
     }
+
+    /// After a switch: until the new window sends a frame, still-frame heartbeats show black,
+    /// never the previous window, starting with the next tick.
+    fn begin_new_source(&mut self, d3d_device: &ID3D11Device) {
+        self.awaiting_source_frame = true;
+        match create_black_texture(d3d_device, BLACK_FRAME_DIM, BLACK_FRAME_DIM) {
+            Ok(black) => {
+                self.last_safe_tex = Some(black);
+                self.last_safe_content_size = (BLACK_FRAME_DIM, BLACK_FRAME_DIM);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "black still frame unavailable after window switch");
+                self.last_safe_tex = None;
+            }
+        }
+        let now = Instant::now();
+        self.last_video_write_instant = now.checked_sub(VIDEO_HEARTBEAT_INTERVAL).unwrap_or(now);
+    }
+}
+
+/// A BGRA texture of `width` x `height` filled with black.
+fn create_black_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<ID3D11Texture2D, RecordError> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let pixels = vec![0u8; (width * height * 4) as usize];
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: pixels.as_ptr().cast(),
+        SysMemPitch: width * 4,
+        SysMemSlicePitch: 0,
+    };
+    let mut tex = None;
+    // SAFETY: `desc` is valid, `init` points at `width * height` BGRA pixels that outlive the
+    // call, and `tex` is a stack out-pointer.
+    unsafe { device.CreateTexture2D(&desc, Some(&init), Some(&mut tex)) }.map_err(|e| {
+        RecordError::EncodeFailed(format!("CreateTexture2D black frame failed: {e}"))
+    })?;
+    tex.ok_or_else(|| RecordError::EncodeFailed("CreateTexture2D black frame returned None".into()))
 }
 
 /// The window being recorded now and its capture.
@@ -1098,7 +1162,8 @@ struct CaptureTarget {
 /// Continues the recording from `request.hwnd`. The new capture starts before the old one
 /// is dropped, so a window that cannot be captured leaves the recording on the current one.
 /// Its frames reuse the resize path (fitted into the first window's frame size) and its
-/// timestamps come from the shared gate clock, so the file stays continuous.
+/// timestamps come from the shared gate clock, so the file stays continuous. Returns
+/// whether the recording moved to another window.
 #[allow(clippy::too_many_arguments)]
 fn switch_capture_target(
     request: SwitchRequest,
@@ -1113,43 +1178,28 @@ fn switch_capture_target(
     app_audio: &mut AppAudioSwitch<AudioCaptureHandle>,
     app_ring: &AudioRingBuffer,
     event_tx: &Sender<RecorderEvent>,
-) {
+) -> bool {
     let hwnd = request.hwnd;
     let emit = |event| emit_event(event_tx, opts.notify_hwnd, opts.notify_msg, event);
     if hwnd == target.hwnd {
         emit(RecorderEvent::TargetSwitched { hwnd });
-        return;
+        return false;
     }
 
     let started = if hwnd.0 == 0 || !is_window_alive(hwnd) {
         Err("window is not open".to_string())
     } else {
-        let policy = (
-            show_cursor.load(Ordering::Acquire),
-            smart_cursor_privacy.load(Ordering::Acquire),
-        );
-        // A fresh guard: its first evaluation always reports the new window's cursor state.
-        let mut guard = SmartCursorGuard::new();
-        let cursor = guard
-            .force_evaluate(Instant::now(), policy.0, policy.1, &[hwnd])
-            .unwrap_or(policy.0);
-        WgcSource::start(d3d_device, hwnd, cursor, Arc::clone(gate))
-            .map(|wgc| (wgc, guard, policy))
-            .map_err(|err| err.to_string())
+        start_capture(d3d_device, hwnd, gate, show_cursor, smart_cursor_privacy)
     };
 
     match started {
         Err(reason) => {
             tracing::warn!(error = %reason, "recording window switch failed; keeping the current window");
             emit(RecorderEvent::SwitchFailed { hwnd, reason });
+            false
         }
-        Ok((wgc, guard, policy)) => {
-            // Shut down at once so the old window's close is never reported.
-            let mut old = std::mem::replace(&mut target.wgc, wgc);
-            old.shutdown();
-            target.hwnd = hwnd;
-            *cursor_guard = guard;
-            *prev_cursor_policy = policy;
+        Ok(capture) => {
+            install_capture(target, cursor_guard, prev_cursor_policy, hwnd, capture);
             emit(RecorderEvent::TargetSwitched { hwnd });
             if opts.capture_app_audio {
                 let pid = resolve_loopback_pid(request.target_pid, hwnd);
@@ -1157,6 +1207,68 @@ fn switch_capture_target(
                     emit_app_audio_warning(opts, event_tx, reason);
                 }
             }
+            true
+        }
+    }
+}
+
+/// A started capture with the cursor guard and policy it was started with.
+type StartedCapture = (WgcSource, SmartCursorGuard, (bool, bool));
+
+fn start_capture(
+    d3d_device: &ID3D11Device,
+    hwnd: WindowId,
+    gate: &Arc<RecordGate>,
+    show_cursor: &AtomicBool,
+    smart_cursor_privacy: &AtomicBool,
+) -> Result<StartedCapture, String> {
+    let policy = (
+        show_cursor.load(Ordering::Acquire),
+        smart_cursor_privacy.load(Ordering::Acquire),
+    );
+    // A fresh guard: its first evaluation always reports this window's cursor state.
+    let mut guard = SmartCursorGuard::new();
+    let cursor = guard
+        .force_evaluate(Instant::now(), policy.0, policy.1, &[hwnd])
+        .unwrap_or(policy.0);
+    WgcSource::start(d3d_device, hwnd, cursor, Arc::clone(gate))
+        .map(|wgc| (wgc, guard, policy))
+        .map_err(|err| err.to_string())
+}
+
+/// Makes `capture` (of `hwnd`) the recorded one; the previous capture is shut down at once
+/// so its window's close is never reported.
+fn install_capture(
+    target: &mut CaptureTarget,
+    cursor_guard: &mut SmartCursorGuard,
+    prev_cursor_policy: &mut (bool, bool),
+    hwnd: WindowId,
+    (wgc, guard, policy): StartedCapture,
+) {
+    let mut old = std::mem::replace(&mut target.wgc, wgc);
+    old.shutdown();
+    target.hwnd = hwnd;
+    *cursor_guard = guard;
+    *prev_cursor_policy = policy;
+}
+
+/// Restarts the capture of the current window. Used on resume when a window switched to
+/// has sent no frame yet: its frames during the pause were dropped (privacy) and a still
+/// or hidden window sends no more, while a fresh capture delivers its current content.
+fn restart_capture(
+    d3d_device: &ID3D11Device,
+    gate: &Arc<RecordGate>,
+    show_cursor: &AtomicBool,
+    smart_cursor_privacy: &AtomicBool,
+    cursor_guard: &mut SmartCursorGuard,
+    prev_cursor_policy: &mut (bool, bool),
+    target: &mut CaptureTarget,
+) {
+    let hwnd = target.hwnd;
+    match start_capture(d3d_device, hwnd, gate, show_cursor, smart_cursor_privacy) {
+        Ok(capture) => install_capture(target, cursor_guard, prev_cursor_policy, hwnd, capture),
+        Err(reason) => {
+            tracing::warn!(error = %reason, "capture restart on resume failed; keeping the current capture");
         }
     }
 }
@@ -1202,7 +1314,7 @@ fn pump_recording_loop<H, F>(
         // Before the closed check: a window closed right after a switch was asked for no
         // longer ends the recording.
         if let Some(request) = take_latest_switch(switch_rx) {
-            switch_capture_target(
+            let switched = switch_capture_target(
                 request,
                 opts,
                 d3d_device,
@@ -1216,6 +1328,9 @@ fn pump_recording_loop<H, F>(
                 app_ring,
                 event_tx,
             );
+            if switched {
+                state.begin_new_source(d3d_device);
+            }
         }
         if target.wgc.is_closed() || !is_window_alive(target.hwnd) {
             emit_event(
@@ -1233,8 +1348,22 @@ fn pump_recording_loop<H, F>(
             emit_app_audio_warning(opts, event_tx, reason);
         }
 
+        let accepting = gate.is_accepting();
+        if accepting && !state.gate_was_accepting && state.awaiting_source_frame {
+            restart_capture(
+                d3d_device,
+                gate,
+                show_cursor,
+                smart_cursor_privacy,
+                cursor_guard,
+                prev_cursor_policy,
+                target,
+            );
+        }
+        state.gate_was_accepting = accepting;
+
         let incoming = target.wgc.take_latest_frame();
-        if !gate.is_accepting() {
+        if !accepting {
             drop(incoming);
             drain_ring(app_ring);
             drain_ring(mic_ring);
@@ -1260,6 +1389,7 @@ fn pump_recording_loop<H, F>(
                 state.last_safe_content_size = frame.content_size;
                 state.last_written_video_ts_100ns = Some(write_ts);
                 state.last_video_write_instant = Instant::now();
+                state.awaiting_source_frame = false;
             } else {
                 drop(frame);
                 drain_ring(app_ring);
@@ -2138,17 +2268,20 @@ mod win_tests {
         UpdateWindow, PAINTSTRUCT,
     };
     use windows::Win32::Media::MediaFoundation::{
-        MFAudioFormat_AAC, MFCreateSourceReaderFromURL, MFShutdown, MFStartup, MFVideoFormat_H264,
-        MFSTARTUP_NOSOCKET, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SOURCE_READERF_ENDOFSTREAM,
+        MFAudioFormat_AAC, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
+        MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_H264, MFVideoFormat_RGB32,
+        MFSTARTUP_NOSOCKET, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+        MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
         MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
-        RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, MSG,
-        PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE,
-        SW_SHOWNOACTIVATE, WM_APP, WM_PAINT, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
+        PeekMessageW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        TranslateMessage, UnregisterClassW, GWLP_USERDATA, MSG, PM_REMOVE, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WM_APP, WM_PAINT,
+        WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     struct TempDirGuard(PathBuf);
@@ -2206,6 +2339,36 @@ mod win_tests {
         }
     }
 
+    /// Upper bound for a recording to start (the active clock starts once the MF encoder is
+    /// created, which takes seconds when several recording tests run in parallel).
+    const RECORDING_START_TIMEOUT: Duration = Duration::from_secs(10);
+    const DEFAULT_PAINT_COLOR: u32 = 0x0022_88CC;
+    const PAINT_RED: u32 = 0x0000_00FF;
+    const PAINT_GREEN: u32 = 0x0000_FF00;
+
+    /// Dispatches this thread's window messages for `duration` without asking any window to
+    /// repaint (a still window sends no new capture frames).
+    fn pump_messages_for(duration: Duration) {
+        pump_messages_until(duration, || false);
+    }
+
+    fn pump_messages_until(timeout: Duration, mut stop_when: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        let mut msg = MSG::default();
+        while Instant::now() < deadline {
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if stop_when() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    }
+
     struct SyntheticPaintWindow {
         hwnd: Option<HWND>,
         class_name: Vec<u16>,
@@ -2214,6 +2377,11 @@ mod win_tests {
 
     impl SyntheticPaintWindow {
         fn new(tag: &str, width: i32, height: i32) -> Self {
+            Self::new_colored(tag, width, height, DEFAULT_PAINT_COLOR)
+        }
+
+        /// A window painted in solid `color` (a non-zero `COLORREF` value, 0x00BBGGRR).
+        fn new_colored(tag: &str, width: i32, height: i32, color: u32) -> Self {
             unsafe extern "system" fn wnd_proc(
                 hwnd: HWND,
                 msg: u32,
@@ -2223,7 +2391,11 @@ mod win_tests {
                 if msg == WM_PAINT {
                     let mut ps = PAINTSTRUCT::default();
                     let hdc = BeginPaint(hwnd, &mut ps);
-                    let brush = CreateSolidBrush(COLORREF(0x0022_88CC));
+                    let color = match GetWindowLongPtrW(hwnd, GWLP_USERDATA) {
+                        0 => DEFAULT_PAINT_COLOR,
+                        c => c as u32,
+                    };
+                    let brush = CreateSolidBrush(COLORREF(color));
                     let _ = FillRect(hdc, &ps.rcPaint, brush);
                     let _ = DeleteObject(brush.into());
                     let _ = EndPaint(hwnd, &ps);
@@ -2275,6 +2447,7 @@ mod win_tests {
                 .expect("CreateWindowExW should succeed")
             };
             unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, color as isize);
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 let _ = UpdateWindow(hwnd);
             }
@@ -2376,7 +2549,7 @@ mod win_tests {
         .expect("ActiveRecorder::start should succeed");
 
         // Ensure initial frames are encoded before privacy pause.
-        win.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 400);
+        win.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 400);
         assert!(
             rec.active_elapsed_ms() >= 200,
             "expected active recording elapsed >= 200ms before pause, got {}ms",
@@ -2665,7 +2838,7 @@ mod win_tests {
         )
         .expect("ActiveRecorder::start should succeed");
 
-        win.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 150);
+        win.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 150);
         assert!(rec.active_elapsed_ms() >= 100);
 
         // Exercise live cursor policy update + dynamic resize.
@@ -2822,7 +2995,7 @@ mod win_tests {
             Arc::new(RecordGate::new_accepting()),
         )
         .expect("ActiveRecorder::start on A should succeed");
-        win_a.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 200);
+        win_a.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 200);
         let ref_events = stop_and_collect(rec, &win_a, Vec::new());
         assert!(finished_frames(&ref_events) > 0);
         let a_size = mp4_frame_size(&ref_paths.final_path);
@@ -2837,7 +3010,7 @@ mod win_tests {
             Arc::new(RecordGate::new_accepting()),
         )
         .expect("ActiveRecorder::start on A should succeed");
-        win_a.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 300);
+        win_a.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 300);
 
         rec.switch_target(win_b.window_id(), None);
         let mut seen = Vec::new();
@@ -2934,7 +3107,7 @@ mod win_tests {
             Arc::clone(&gate),
         )
         .expect("ActiveRecorder::start should succeed");
-        win_a.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 300);
+        win_a.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 300);
         // The gate clock starts at the first frame, before the encoder is created; record a
         // while longer so frames are flowing from A when the pause starts.
         win_a.pump_and_paint_for(Duration::from_millis(600));
@@ -2981,6 +3154,193 @@ mod win_tests {
         }
     }
 
+    /// Decodes every video frame of a finished MP4 and returns (time in 100 ns, centre pixel
+    /// as [r, g, b]) per frame, in file order.
+    fn mp4_center_pixels(path: &std::path::Path) -> Vec<(i64, [u8; 3])> {
+        let url = HSTRING::from(path.as_os_str());
+        let mut attrs = None;
+        unsafe { MFCreateAttributes(&mut attrs, 1) }.expect("MFCreateAttributes");
+        let attrs = attrs.expect("attributes");
+        unsafe { attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1) }
+            .expect("enable video processing");
+        let reader = unsafe { MFCreateSourceReaderFromURL(&url, &attrs) }
+            .expect("MFCreateSourceReaderFromURL should open recorded MP4");
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        let rgb = unsafe { MFCreateMediaType() }.expect("MFCreateMediaType");
+        unsafe {
+            rgb.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .expect("major type");
+            rgb.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                .expect("subtype");
+            reader
+                .SetCurrentMediaType(stream, None, &rgb)
+                .expect("decode to RGB32");
+        }
+        let current = unsafe { reader.GetCurrentMediaType(stream) }.expect("current type");
+        let packed = unsafe { current.GetUINT64(&MF_MT_FRAME_SIZE) }.expect("frame size");
+        let (w, h) = ((packed >> 32) as usize, (packed & 0xFFFF_FFFF) as usize);
+
+        let mut pixels = Vec::new();
+        loop {
+            let mut flags = 0u32;
+            let mut ts = 0i64;
+            let mut sample = None;
+            unsafe {
+                reader.ReadSample(
+                    stream,
+                    0,
+                    None,
+                    Some(&mut flags),
+                    Some(&mut ts),
+                    Some(&mut sample),
+                )
+            }
+            .expect("ReadSample decoded video should succeed");
+            if let Some(sample) = sample {
+                let buffer = unsafe { sample.ConvertToContiguousBuffer() }.expect("buffer");
+                let mut data = std::ptr::null_mut();
+                let mut len = 0u32;
+                unsafe { buffer.Lock(&mut data, None, Some(&mut len)) }.expect("lock");
+                let bytes = unsafe { std::slice::from_raw_parts(data, len as usize) };
+                let stride = bytes.len() / h;
+                let at = (h / 2) * stride + (w / 2) * 4;
+                pixels.push((ts, [bytes[at + 2], bytes[at + 1], bytes[at]]));
+                unsafe { buffer.Unlock() }.expect("unlock");
+            } else if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                return pixels;
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                return pixels;
+            }
+        }
+    }
+
+    fn is_red([r, g, b]: [u8; 3]) -> bool {
+        r > 150 && g < 100 && b < 100
+    }
+
+    fn is_green([r, g, b]: [u8; 3]) -> bool {
+        g > 150 && r < 100 && b < 100
+    }
+
+    /// Pumps messages (no repaint) until `TargetSwitched { hwnd }` arrives; returns the events.
+    fn wait_switched(rec: &ActiveRecorder, hwnd: WindowId) -> Vec<RecorderEvent> {
+        let mut seen = Vec::new();
+        let switched = |events: &[RecorderEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e, RecorderEvent::TargetSwitched { hwnd: h } if *h == hwnd))
+        };
+        pump_messages_until(Duration::from_secs(3), || {
+            while let Some(ev) = rec.try_recv_event() {
+                seen.push(ev);
+            }
+            switched(&seen)
+        });
+        assert!(switched(&seen), "expected TargetSwitched; events={seen:?}");
+        seen
+    }
+
+    #[test]
+    fn switch_to_a_window_that_sends_no_frames_never_shows_the_old_window_again() {
+        let _com = ComStaGuard::init();
+        let _mf = MfGuard::init();
+        let dir = TempDirGuard::new("switch-no-frames");
+        let win_a = SyntheticPaintWindow::new_colored("NoFramesA", 480, 320, PAINT_RED);
+        let win_b = SyntheticPaintWindow::new_colored("NoFramesB", 320, 480, PAINT_GREEN);
+        unsafe {
+            let _ = ShowWindow(win_b.hwnd(), SW_MINIMIZE);
+        }
+        let paths = RecordingPaths {
+            temp_path: dir.0.join("noframes.recording.mp4"),
+            final_path: dir.0.join("noframes.mp4"),
+        };
+        let rec = ActiveRecorder::start(
+            switch_test_opts(win_a.window_id(), &paths),
+            Arc::new(RecordGate::new_accepting()),
+        )
+        .expect("ActiveRecorder::start should succeed");
+        win_a.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 300);
+        win_a.pump_and_paint_for(Duration::from_millis(600));
+
+        // B is minimized: its capture sends no frames.
+        rec.switch_target(win_b.window_id(), None);
+        let seen = wait_switched(&rec, win_b.window_id());
+        let switched_ms = rec.active_elapsed_ms() as i64;
+        pump_messages_for(Duration::from_millis(900));
+
+        let events = stop_and_collect(rec, &win_b, seen);
+        assert!(finished_frames(&events) > 0);
+        let pixels = mp4_center_pixels(&paths.final_path);
+        assert!(
+            pixels.iter().any(|&(_, px)| is_red(px)),
+            "A's frames are in the file: {pixels:?}"
+        );
+        let after: Vec<_> = pixels
+            .iter()
+            .filter(|&&(ts, _)| ts > (switched_ms + 300) * 10_000)
+            .collect();
+        assert!(
+            !after.is_empty(),
+            "video keeps going after the switch: {pixels:?}"
+        );
+        assert!(
+            after.iter().all(|&&(_, px)| !is_red(px)),
+            "no frame after the switch shows the old window: {after:?}"
+        );
+    }
+
+    #[test]
+    fn switch_while_paused_to_a_still_window_resumes_with_its_content() {
+        let _com = ComStaGuard::init();
+        let _mf = MfGuard::init();
+        let dir = TempDirGuard::new("switch-paused-still");
+        let win_a = SyntheticPaintWindow::new_colored("StillA", 480, 320, PAINT_RED);
+        let win_b = SyntheticPaintWindow::new_colored("StillB", 320, 480, PAINT_GREEN);
+        pump_messages_for(Duration::from_millis(100)); // B paints once, then never again
+        let paths = RecordingPaths {
+            temp_path: dir.0.join("still.recording.mp4"),
+            final_path: dir.0.join("still.mp4"),
+        };
+        let gate = Arc::new(RecordGate::new_accepting());
+        let rec = ActiveRecorder::start(
+            switch_test_opts(win_a.window_id(), &paths),
+            Arc::clone(&gate),
+        )
+        .expect("ActiveRecorder::start should succeed");
+        win_a.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 300);
+        win_a.pump_and_paint_for(Duration::from_millis(600));
+
+        gate.set_accepting(false, query_qpc_100ns());
+        rec.switch_target(win_b.window_id(), None);
+        let seen = wait_switched(&rec, win_b.window_id());
+        pump_messages_for(Duration::from_millis(400));
+
+        let resumed_ms = rec.active_elapsed_ms() as i64;
+        gate.set_accepting(true, query_qpc_100ns());
+        pump_messages_for(Duration::from_millis(900));
+
+        let events = stop_and_collect(rec, &win_b, seen);
+        assert!(finished_frames(&events) > 0);
+        let pixels = mp4_center_pixels(&paths.final_path);
+        let after: Vec<_> = pixels
+            .iter()
+            .filter(|&&(ts, _)| ts > (resumed_ms + 300) * 10_000)
+            .collect();
+        assert!(
+            !after.is_empty(),
+            "video keeps going after resume: {pixels:?}"
+        );
+        assert!(
+            after.iter().all(|&&(_, px)| !is_red(px)),
+            "no frame after the switch shows the old window: {after:?}"
+        );
+        assert!(
+            is_green(after.last().expect("frames after resume").1),
+            "the still new window's content is recorded after resume: {after:?}"
+        );
+    }
+
     #[test]
     fn switch_to_invalid_window_keeps_recording_old_one() {
         let _com = ComStaGuard::init();
@@ -2996,7 +3356,7 @@ mod win_tests {
             Arc::new(RecordGate::new_accepting()),
         )
         .expect("ActiveRecorder::start should succeed");
-        win.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 200);
+        win.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 200);
 
         let bogus = WindowId(0x7fff_fff0);
         rec.switch_target(bogus, None);
@@ -3019,13 +3379,18 @@ mod win_tests {
 
         // Still recording the old window.
         win.pump_and_paint_for(Duration::from_millis(300));
+
+        // A switch asked for after stop is ignored: no switch, a normal finish.
+        let other = SyntheticPaintWindow::new("SwitchAfterStop", 300, 200);
+        rec.request_stop();
+        rec.switch_target(other.window_id(), None);
         let events = stop_and_collect(rec, &win, seen);
         assert!(
             !events.iter().any(|e| matches!(
                 e,
                 RecorderEvent::TargetSwitched { .. } | RecorderEvent::TargetClosed
             )),
-            "events={events:?}"
+            "no switch after a failed one or after stop; events={events:?}"
         );
         assert!(finished_frames(&events) > 0);
         assert!(paths.final_path.exists());

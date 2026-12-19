@@ -171,12 +171,6 @@ impl AudioCaptureHandle {
             }
         }
     }
-
-    pub(crate) fn join(mut self) {
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
 }
 
 impl Drop for AudioCaptureHandle {

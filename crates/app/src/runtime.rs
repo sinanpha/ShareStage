@@ -2927,6 +2927,12 @@ impl ShareStageRuntime {
                         Some(notice_for_audio_warning(kind).to_string());
                     self.hud.invalidate_all();
                 }
+                RecorderEvent::TargetSwitched { hwnd } => {
+                    tracing::info!(?hwnd, "recording continues from another window");
+                }
+                RecorderEvent::SwitchFailed { hwnd, reason } => {
+                    tracing::warn!(?hwnd, %reason, "recording window switch failed");
+                }
                 RecorderEvent::TargetClosed => {
                     if let Some(hwnd) = self.record_machine.active_hwnd() {
                         self.handle_record_event(RecordEvent::WindowClosed(hwnd));

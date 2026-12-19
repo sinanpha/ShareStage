@@ -79,7 +79,30 @@ pub enum RecorderEvent {
         frame_count: u64,
     },
     Failed(String),
+    /// The recorded window closed (after a switch: the window being recorded now).
     TargetClosed,
+    /// The recording continues from `hwnd` in the same file.
+    TargetSwitched {
+        hwnd: WindowId,
+    },
+    /// `hwnd` could not be recorded; the recording continues on the previous window.
+    SwitchFailed {
+        hwnd: WindowId,
+        reason: String,
+    },
+}
+
+/// A request to continue the recording from another window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SwitchRequest {
+    hwnd: WindowId,
+    target_pid: Option<u32>,
+}
+
+/// Takes every queued switch request and returns only the newest: when the user switches
+/// twice between two worker ticks, only the last window is opened.
+fn take_latest_switch(rx: &Receiver<SwitchRequest>) -> Option<SwitchRequest> {
+    rx.try_iter().last()
 }
 
 /// Returns a monotonic 100 ns QPC timestamp suitable for `RecordGate` and MF sample times.
@@ -110,6 +133,7 @@ pub struct ActiveRecorder {
     show_cursor: Arc<AtomicBool>,
     smart_cursor_privacy: Arc<AtomicBool>,
     mic_wanted: Arc<AtomicBool>,
+    switch_tx: Sender<SwitchRequest>,
     event_rx: Receiver<RecorderEvent>,
     finished: Arc<(Mutex<bool>, Condvar)>,
     worker: Option<JoinHandle<()>>,
@@ -138,6 +162,7 @@ impl ActiveRecorder {
         let mic_wanted = Arc::new(AtomicBool::new(opts.capture_mic));
         let finished = Arc::new((Mutex::new(false), Condvar::new()));
         let (event_tx, event_rx) = unbounded();
+        let (switch_tx, switch_rx) = unbounded();
         let (startup_tx, startup_rx) = bounded::<Result<(), RecordError>>(1);
 
         let worker_opts = opts;
@@ -158,6 +183,7 @@ impl ActiveRecorder {
                     worker_show_cursor,
                     worker_smart_cursor,
                     worker_mic_wanted,
+                    switch_rx,
                     worker_finished,
                     event_tx,
                     startup_tx,
@@ -174,6 +200,7 @@ impl ActiveRecorder {
                 show_cursor,
                 smart_cursor_privacy,
                 mic_wanted,
+                switch_tx,
                 event_rx,
                 finished,
                 worker: Some(worker),
@@ -201,6 +228,14 @@ impl ActiveRecorder {
     /// Opens or closes the microphone while recording; the mic part is silent while off.
     pub fn set_mic_enabled(&self, enabled: bool) {
         self.mic_wanted.store(enabled, Ordering::Release);
+    }
+
+    /// Continues the recording from `hwnd` in the same file. Returns at once: the worker
+    /// answers with [`RecorderEvent::TargetSwitched`], or [`RecorderEvent::SwitchFailed`]
+    /// and keeps the current window. Of several requests queued between two worker ticks
+    /// only the newest is applied; requests after the recording stopped are ignored.
+    pub fn switch_target(&self, hwnd: WindowId, target_pid: Option<u32>) {
+        let _ = self.switch_tx.send(SwitchRequest { hwnd, target_pid });
     }
 
     /// Signals the recorder worker to stop and finalize asynchronously.
@@ -292,6 +327,7 @@ fn recorder_worker_entry(
     show_cursor: Arc<AtomicBool>,
     smart_cursor_privacy: Arc<AtomicBool>,
     mic_wanted: Arc<AtomicBool>,
+    switch_rx: Receiver<SwitchRequest>,
     finished: Arc<(Mutex<bool>, Condvar)>,
     event_tx: Sender<RecorderEvent>,
     startup_tx: Sender<Result<(), RecordError>>,
@@ -320,6 +356,7 @@ fn recorder_worker_entry(
         show_cursor,
         smart_cursor_privacy,
         mic_wanted,
+        switch_rx,
         event_tx,
         startup_tx,
     );
@@ -333,6 +370,7 @@ fn run_recorder_session(
     show_cursor: Arc<AtomicBool>,
     smart_cursor_privacy: Arc<AtomicBool>,
     mic_wanted: Arc<AtomicBool>,
+    switch_rx: Receiver<SwitchRequest>,
     event_tx: Sender<RecorderEvent>,
     startup_tx: Sender<Result<(), RecordError>>,
 ) {
@@ -411,7 +449,22 @@ fn run_recorder_session(
     let app_ring = Arc::new(AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES));
     let mic_ring = Arc::new(AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES));
     let audio_stop = Arc::new(AtomicBool::new(false));
-    let mut app_audio = start_requested_audio(&opts, &gate, &audio_stop, &app_ring, &event_tx);
+    let first_app_stream = start_requested_audio(&opts, &gate, &audio_stop, &app_ring, &event_tx);
+    let mut app_audio = AppAudioSwitch::new(
+        {
+            let app_ring = Arc::clone(&app_ring);
+            let gate = Arc::clone(&gate);
+            move |pid, stop| {
+                AudioCaptureHandle::start_process_loopback(
+                    pid,
+                    Arc::clone(&app_ring),
+                    Arc::clone(&gate),
+                    stop,
+                )
+            }
+        },
+        first_app_stream.map(|(pid, handle)| (pid, handle, audio_stop)),
+    );
     let mut mic = MicSwitch::new({
         let mic_ring = Arc::clone(&mic_ring);
         let gate = Arc::clone(&gate);
@@ -427,7 +480,7 @@ fn run_recorder_session(
         Ok(enc) => enc,
         Err(err) => {
             wgc.shutdown();
-            stop_audio_threads(&audio_stop, &mut app_audio, &mut mic, &mic_ring);
+            stop_audio_threads(&mut app_audio, &mut mic, &app_ring, &mic_ring);
             cleanup_temp_file(&opts.output_paths.temp_path);
             emit_event(
                 &event_tx,
@@ -450,6 +503,10 @@ fn run_recorder_session(
         &mic_ring,
     );
 
+    let mut target = CaptureTarget {
+        hwnd: opts.hwnd,
+        wgc,
+    };
     if state.encode_error.is_none() {
         pump_recording_loop(
             &opts,
@@ -459,13 +516,14 @@ fn run_recorder_session(
             &smart_cursor_privacy,
             &mut cursor_guard,
             &mut prev_cursor_policy,
-            &wgc,
+            &mut target,
+            &switch_rx,
             &d3d_device,
             &d3d_ctx,
             &mut encoder,
             &app_ring,
             &mic_ring,
-            app_audio.is_some(),
+            &mut app_audio,
             &mic_wanted,
             &mut mic,
             &event_tx,
@@ -473,8 +531,8 @@ fn run_recorder_session(
         );
     }
 
-    wgc.shutdown();
-    stop_audio_threads(&audio_stop, &mut app_audio, &mut mic, &mic_ring);
+    target.wgc.shutdown();
+    stop_audio_threads(&mut app_audio, &mut mic, &app_ring, &mic_ring);
     finalize_recording(&opts, &gate, encoder, state.encode_error, &event_tx);
 }
 
@@ -560,7 +618,7 @@ fn start_requested_audio(
     audio_stop: &Arc<AtomicBool>,
     app_ring: &Arc<AudioRingBuffer>,
     event_tx: &Sender<RecorderEvent>,
-) -> Option<AudioCaptureHandle> {
+) -> Option<(u32, AudioCaptureHandle)> {
     start_audio_streams_with(opts, event_tx, |pid| {
         AudioCaptureHandle::start_process_loopback(
             pid,
@@ -575,46 +633,176 @@ fn start_audio_streams_with<FApp>(
     opts: &RecorderOptions,
     event_tx: &Sender<RecorderEvent>,
     start_app: FApp,
-) -> Option<AudioCaptureHandle>
+) -> Option<(u32, AudioCaptureHandle)>
 where
     FApp: FnOnce(u32) -> Result<AudioCaptureHandle, String>,
 {
     if opts.capture_app_audio {
         match resolve_loopback_pid(opts.target_pid, opts.hwnd) {
             Some(pid) => match start_app(pid) {
-                Ok(handle) => Some(handle),
+                Ok(handle) => Some((pid, handle)),
                 Err(reason) => {
-                    tracing::warn!(pid, error = %reason, "process loopback audio unavailable; continuing without app audio");
-                    emit_event(
-                        event_tx,
-                        opts.notify_hwnd,
-                        opts.notify_msg,
-                        RecorderEvent::AudioWarning {
-                            kind: AudioWarningKind::AppAudioUnavailable,
-                            reason,
-                        },
-                    );
+                    emit_app_audio_warning(opts, event_tx, reason);
                     None
                 }
             },
             None => {
-                let reason =
-                    "target process PID unavailable for process audio loopback".to_string();
-                tracing::warn!("{reason}");
-                emit_event(
-                    event_tx,
-                    opts.notify_hwnd,
-                    opts.notify_msg,
-                    RecorderEvent::AudioWarning {
-                        kind: AudioWarningKind::AppAudioUnavailable,
-                        reason,
-                    },
-                );
+                emit_app_audio_warning(opts, event_tx, NO_LOOPBACK_PID.to_string());
                 None
             }
         }
     } else {
         None
+    }
+}
+
+const NO_LOOPBACK_PID: &str = "target process PID unavailable for process audio loopback";
+
+/// Reports that the app's own audio is missing from the recording (it goes on without it).
+fn emit_app_audio_warning(
+    opts: &RecorderOptions,
+    event_tx: &Sender<RecorderEvent>,
+    reason: String,
+) {
+    tracing::warn!(error = %reason, "process loopback audio unavailable; continuing without app audio");
+    emit_event(
+        event_tx,
+        opts.notify_hwnd,
+        opts.notify_msg,
+        RecorderEvent::AudioWarning {
+            kind: AudioWarningKind::AppAudioUnavailable,
+            reason,
+        },
+    );
+}
+
+/// App (process loopback) audio that can follow the recording to another window's process.
+///
+/// Each stream has its own stop flag so the old one can be stopped alone. A new stream is
+/// opened on a helper thread (loopback activation can take seconds), so the recording loop
+/// is never blocked; an open that is given up is told to stop, and its helper thread joins
+/// whatever it opened. Samples left by an old stream are dropped, never mixed in.
+struct AppAudioSwitch<H> {
+    start: OpenAppStream<H>,
+    /// Process the current (or opening) stream captures.
+    pid: Option<u32>,
+    stream: CaptureStream<H>,
+}
+
+type OpenAppStream<H> = Arc<dyn Fn(u32, Arc<AtomicBool>) -> Result<H, String> + Send + Sync>;
+
+impl<H: Send + 'static> AppAudioSwitch<H> {
+    /// `running` is the stream opened at the start of the recording, if any.
+    fn new(
+        start: impl Fn(u32, Arc<AtomicBool>) -> Result<H, String> + Send + Sync + 'static,
+        running: Option<(u32, H, Arc<AtomicBool>)>,
+    ) -> Self {
+        let (pid, stream) = match running {
+            Some((pid, handle, stop)) => (Some(pid), CaptureStream::Running { handle, stop }),
+            None => (None, CaptureStream::Off),
+        };
+        Self {
+            start: Arc::new(start),
+            pid,
+            stream,
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(self.stream, CaptureStream::Running { .. })
+    }
+
+    /// Moves app audio to process `pid`: a stream on the same process is kept; otherwise the
+    /// old stream stops now and the new one opens in the background. Returns a reason when
+    /// app audio is unavailable right away (no process id, no helper thread).
+    fn retarget(&mut self, pid: Option<u32>, ring: &AudioRingBuffer) -> Option<String> {
+        if pid.is_some() && pid == self.pid && !matches!(self.stream, CaptureStream::Off) {
+            return None;
+        }
+        self.stop(ring);
+        self.pid = pid;
+        let Some(pid) = pid else {
+            return Some(NO_LOOPBACK_PID.to_string());
+        };
+        self.begin_start(pid).err()
+    }
+
+    /// One worker tick: takes the result of a pending open, if it has arrived. Returns the
+    /// reason an open failed (once).
+    fn poll(&mut self, ring: &AudioRingBuffer) -> Option<String> {
+        let CaptureStream::Starting { result_rx, .. } = &self.stream else {
+            return None;
+        };
+        let result = match result_rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("app audio open thread exited".to_string()),
+        };
+        let CaptureStream::Starting { stop, .. } =
+            std::mem::replace(&mut self.stream, CaptureStream::Off)
+        else {
+            unreachable!("checked above");
+        };
+        match result {
+            Ok(handle) => {
+                // Whatever an old or given-up stream left behind is not this process's audio.
+                drain_ring(ring);
+                self.stream = CaptureStream::Running { handle, stop };
+                None
+            }
+            Err(reason) => Some(reason),
+        }
+    }
+
+    fn begin_start(&mut self, pid: u32) -> Result<(), String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (result_tx, result_rx) = bounded(1);
+        let start = Arc::clone(&self.start);
+        let opener_stop = Arc::clone(&stop);
+        thread::Builder::new()
+            .name("sharestage-app-audio-open".to_string())
+            .spawn(move || {
+                // If the open was given up the send fails and the stream (already told to
+                // stop) is joined here, off the recording thread.
+                let _ = result_tx.send(start(pid, opener_stop));
+            })
+            .map_err(|e| format!("failed to spawn app audio open thread: {e}"))?;
+        self.stream = CaptureStream::Starting { result_rx, stop };
+        Ok(())
+    }
+
+    /// Stops and joins a running stream and drops its samples; a pending open is given up
+    /// without waiting for it.
+    fn stop(&mut self, ring: &AudioRingBuffer) {
+        if self.release() {
+            drain_ring(ring);
+        }
+    }
+}
+
+impl<H> AppAudioSwitch<H> {
+    /// Ends the current stream; returns whether a running one was joined.
+    fn release(&mut self) -> bool {
+        match std::mem::replace(&mut self.stream, CaptureStream::Off) {
+            CaptureStream::Off => false,
+            CaptureStream::Starting { stop, .. } => {
+                stop.store(true, Ordering::Release);
+                false
+            }
+            CaptureStream::Running { handle, stop } => {
+                stop.store(true, Ordering::Release);
+                // `AudioCaptureHandle` joins its capture thread on drop.
+                drop(handle);
+                true
+            }
+        }
+    }
+}
+
+impl<H> Drop for AppAudioSwitch<H> {
+    fn drop(&mut self) {
+        // Never join a capture thread that was not told to stop, never wait on an open.
+        self.release();
     }
 }
 
@@ -643,11 +831,12 @@ fn next_mic_action(wanted: bool, running: bool, start_failed: bool) -> MicAction
 /// a pending open counts as a stream, so at most one exists at a time.
 struct MicSwitch<H, F> {
     start: Arc<F>,
-    stream: MicStream<H>,
+    stream: CaptureStream<H>,
     start_failed: bool,
 }
 
-enum MicStream<H> {
+/// One audio capture stream (mic or app) that can be opened and closed while recording.
+enum CaptureStream<H> {
     Off,
     /// Opening on a helper thread; a set stop flag means the open was abandoned.
     Starting {
@@ -668,18 +857,18 @@ where
     fn new(start: F) -> Self {
         Self {
             start: Arc::new(start),
-            stream: MicStream::Off,
+            stream: CaptureStream::Off,
             start_failed: false,
         }
     }
 
     fn is_running(&self) -> bool {
-        matches!(self.stream, MicStream::Running { .. })
+        matches!(self.stream, CaptureStream::Running { .. })
     }
 
     #[cfg(test)]
     fn is_starting(&self) -> bool {
-        matches!(self.stream, MicStream::Starting { .. })
+        matches!(self.stream, CaptureStream::Starting { .. })
     }
 
     /// One worker tick: collects a finished open, then opens or closes the stream to match
@@ -689,7 +878,7 @@ where
         if !wanted {
             self.start_failed = false;
         }
-        let busy = !matches!(self.stream, MicStream::Off);
+        let busy = !matches!(self.stream, CaptureStream::Off);
         match next_mic_action(wanted, busy, self.start_failed) {
             MicAction::Start => {
                 if let Err(reason) = self.begin_start() {
@@ -705,7 +894,7 @@ where
 
     /// Takes the result of a pending open, if it has arrived.
     fn poll_start(&mut self, ring: &AudioRingBuffer) -> Option<String> {
-        let MicStream::Starting { result_rx, .. } = &self.stream else {
+        let CaptureStream::Starting { result_rx, .. } = &self.stream else {
             return None;
         };
         let result = match result_rx.try_recv() {
@@ -713,14 +902,15 @@ where
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err("microphone open thread exited".to_string()),
         };
-        let MicStream::Starting { stop, .. } = std::mem::replace(&mut self.stream, MicStream::Off)
+        let CaptureStream::Starting { stop, .. } =
+            std::mem::replace(&mut self.stream, CaptureStream::Off)
         else {
             unreachable!("checked above");
         };
         let abandoned = stop.load(Ordering::Acquire);
         match result {
             Ok(handle) if !abandoned => {
-                self.stream = MicStream::Running { handle, stop };
+                self.stream = CaptureStream::Running { handle, stop };
                 None
             }
             Ok(handle) => {
@@ -750,7 +940,7 @@ where
                 let _ = result_tx.send(start(opener_stop));
             })
             .map_err(|e| format!("failed to spawn microphone open thread: {e}"))?;
-        self.stream = MicStream::Starting { result_rx, stop };
+        self.stream = CaptureStream::Starting { result_rx, stop };
         Ok(())
     }
 
@@ -759,11 +949,11 @@ where
     /// the switch is gone, so this never waits on WASAPI init.
     fn stop(&mut self, ring: &AudioRingBuffer) {
         match &self.stream {
-            MicStream::Off => {}
-            MicStream::Starting { stop, .. } => stop.store(true, Ordering::Release),
-            MicStream::Running { .. } => {
-                if let MicStream::Running { handle, stop } =
-                    std::mem::replace(&mut self.stream, MicStream::Off)
+            CaptureStream::Off => {}
+            CaptureStream::Starting { stop, .. } => stop.store(true, Ordering::Release),
+            CaptureStream::Running { .. } => {
+                if let CaptureStream::Running { handle, stop } =
+                    std::mem::replace(&mut self.stream, CaptureStream::Off)
                 {
                     stop.store(true, Ordering::Release);
                     // `AudioCaptureHandle` joins its capture thread on drop.
@@ -779,10 +969,10 @@ impl<H, F> Drop for MicSwitch<H, F> {
     fn drop(&mut self) {
         // Never join a capture thread that was not told to stop, and never wait on a
         // pending open (its helper thread reaps the stream).
-        match std::mem::replace(&mut self.stream, MicStream::Off) {
-            MicStream::Off => {}
-            MicStream::Starting { stop, .. } => stop.store(true, Ordering::Release),
-            MicStream::Running { handle, stop } => {
+        match std::mem::replace(&mut self.stream, CaptureStream::Off) {
+            CaptureStream::Off => {}
+            CaptureStream::Starting { stop, .. } => stop.store(true, Ordering::Release),
+            CaptureStream::Running { handle, stop } => {
                 stop.store(true, Ordering::Release);
                 drop(handle);
             }
@@ -899,22 +1089,95 @@ impl RecordingLoopState {
     }
 }
 
+/// The window being recorded now and its capture.
+struct CaptureTarget {
+    hwnd: WindowId,
+    wgc: WgcSource,
+}
+
+/// Continues the recording from `request.hwnd`. The new capture starts before the old one
+/// is dropped, so a window that cannot be captured leaves the recording on the current one.
+/// Its frames reuse the resize path (fitted into the first window's frame size) and its
+/// timestamps come from the shared gate clock, so the file stays continuous.
+#[allow(clippy::too_many_arguments)]
+fn switch_capture_target(
+    request: SwitchRequest,
+    opts: &RecorderOptions,
+    d3d_device: &ID3D11Device,
+    gate: &Arc<RecordGate>,
+    show_cursor: &AtomicBool,
+    smart_cursor_privacy: &AtomicBool,
+    cursor_guard: &mut SmartCursorGuard,
+    prev_cursor_policy: &mut (bool, bool),
+    target: &mut CaptureTarget,
+    app_audio: &mut AppAudioSwitch<AudioCaptureHandle>,
+    app_ring: &AudioRingBuffer,
+    event_tx: &Sender<RecorderEvent>,
+) {
+    let hwnd = request.hwnd;
+    let emit = |event| emit_event(event_tx, opts.notify_hwnd, opts.notify_msg, event);
+    if hwnd == target.hwnd {
+        emit(RecorderEvent::TargetSwitched { hwnd });
+        return;
+    }
+
+    let started = if hwnd.0 == 0 || !is_window_alive(hwnd) {
+        Err("window is not open".to_string())
+    } else {
+        let policy = (
+            show_cursor.load(Ordering::Acquire),
+            smart_cursor_privacy.load(Ordering::Acquire),
+        );
+        // A fresh guard: its first evaluation always reports the new window's cursor state.
+        let mut guard = SmartCursorGuard::new();
+        let cursor = guard
+            .force_evaluate(Instant::now(), policy.0, policy.1, &[hwnd])
+            .unwrap_or(policy.0);
+        WgcSource::start(d3d_device, hwnd, cursor, Arc::clone(gate))
+            .map(|wgc| (wgc, guard, policy))
+            .map_err(|err| err.to_string())
+    };
+
+    match started {
+        Err(reason) => {
+            tracing::warn!(error = %reason, "recording window switch failed; keeping the current window");
+            emit(RecorderEvent::SwitchFailed { hwnd, reason });
+        }
+        Ok((wgc, guard, policy)) => {
+            // Shut down at once so the old window's close is never reported.
+            let mut old = std::mem::replace(&mut target.wgc, wgc);
+            old.shutdown();
+            target.hwnd = hwnd;
+            *cursor_guard = guard;
+            *prev_cursor_policy = policy;
+            emit(RecorderEvent::TargetSwitched { hwnd });
+            if opts.capture_app_audio {
+                let pid = resolve_loopback_pid(request.target_pid, hwnd);
+                if let Some(reason) = app_audio.retarget(pid, app_ring) {
+                    emit_app_audio_warning(opts, event_tx, reason);
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pump_recording_loop<H, F>(
     opts: &RecorderOptions,
-    gate: &RecordGate,
+    gate: &Arc<RecordGate>,
     stop_flag: &AtomicBool,
     show_cursor: &AtomicBool,
     smart_cursor_privacy: &AtomicBool,
     cursor_guard: &mut SmartCursorGuard,
     prev_cursor_policy: &mut (bool, bool),
-    wgc: &WgcSource,
+    target: &mut CaptureTarget,
+    switch_rx: &Receiver<SwitchRequest>,
     d3d_device: &ID3D11Device,
     d3d_ctx: &ID3D11DeviceContext,
     encoder: &mut MfEncoder,
     app_ring: &AudioRingBuffer,
     mic_ring: &AudioRingBuffer,
-    has_app_audio: bool,
+    app_audio: &mut AppAudioSwitch<AudioCaptureHandle>,
     mic_wanted: &AtomicBool,
     mic: &mut MicSwitch<H, F>,
     event_tx: &Sender<RecorderEvent>,
@@ -929,14 +1192,32 @@ fn pump_recording_loop<H, F>(
             prev_cursor_policy,
             show_cursor,
             smart_cursor_privacy,
-            opts.hwnd,
-            wgc,
+            target.hwnd,
+            &target.wgc,
         );
 
         if stop_flag.load(Ordering::Acquire) {
             break;
         }
-        if wgc.is_closed() || !is_window_alive(opts.hwnd) {
+        // Before the closed check: a window closed right after a switch was asked for no
+        // longer ends the recording.
+        if let Some(request) = take_latest_switch(switch_rx) {
+            switch_capture_target(
+                request,
+                opts,
+                d3d_device,
+                gate,
+                show_cursor,
+                smart_cursor_privacy,
+                cursor_guard,
+                prev_cursor_policy,
+                target,
+                app_audio,
+                app_ring,
+                event_tx,
+            );
+        }
+        if target.wgc.is_closed() || !is_window_alive(target.hwnd) {
             emit_event(
                 event_tx,
                 opts.notify_hwnd,
@@ -948,8 +1229,11 @@ fn pump_recording_loop<H, F>(
 
         // Applied while privacy-paused too, so turning the mic off always closes it.
         sync_mic(opts, mic_wanted, mic, mic_ring, event_tx);
+        if let Some(reason) = app_audio.poll(app_ring) {
+            emit_app_audio_warning(opts, event_tx, reason);
+        }
 
-        let incoming = wgc.take_latest_frame();
+        let incoming = target.wgc.take_latest_frame();
         if !gate.is_accepting() {
             drop(incoming);
             drain_ring(app_ring);
@@ -994,7 +1278,7 @@ fn pump_recording_loop<H, F>(
             encoder,
             app_ring,
             mic_ring,
-            has_app_audio,
+            app_audio.is_running(),
             mic.is_running(),
             state,
         ) {
@@ -1157,19 +1441,17 @@ fn resolve_loopback_pid(target_pid: Option<u32>, hwnd: WindowId) -> Option<u32> 
         .or_else(|| get_window_pid(hwnd))
 }
 
-fn stop_audio_threads<H, F>(
-    audio_stop: &AtomicBool,
-    app_audio: &mut Option<AudioCaptureHandle>,
+fn stop_audio_threads<A, H, F>(
+    app_audio: &mut AppAudioSwitch<A>,
     mic: &mut MicSwitch<H, F>,
+    app_ring: &AudioRingBuffer,
     mic_ring: &AudioRingBuffer,
 ) where
+    A: Send + 'static,
     H: Send + 'static,
     F: Fn(Arc<AtomicBool>) -> Result<H, String> + Send + Sync + 'static,
 {
-    audio_stop.store(true, Ordering::Release);
-    if let Some(handle) = app_audio.take() {
-        handle.join();
-    }
+    app_audio.stop(app_ring);
     mic.stop(mic_ring);
 }
 
@@ -1439,12 +1721,12 @@ mod tests {
     }
 
     /// Stand-in for a mic capture thread: counts live streams and checks it was told to stop.
-    struct FakeMicStream {
+    struct FakeCaptureStream {
         live: Arc<std::sync::atomic::AtomicUsize>,
         stop: Arc<AtomicBool>,
     }
 
-    impl Drop for FakeMicStream {
+    impl Drop for FakeCaptureStream {
         fn drop(&mut self) {
             assert!(
                 std::thread::panicking() || self.stop.load(Ordering::Acquire),
@@ -1476,7 +1758,7 @@ mod tests {
         fn opener(
             &self,
             gated: bool,
-        ) -> impl Fn(Arc<AtomicBool>) -> Result<FakeMicStream, String> + Send + Sync + 'static
+        ) -> impl Fn(Arc<AtomicBool>) -> Result<FakeCaptureStream, String> + Send + Sync + 'static
         {
             let live = Arc::clone(&self.live);
             let starts = Arc::clone(&self.starts);
@@ -1491,7 +1773,7 @@ mod tests {
                     0,
                     "never two mic capture streams"
                 );
-                Ok(FakeMicStream {
+                Ok(FakeCaptureStream {
                     live: Arc::clone(&live),
                     stop,
                 })
@@ -1641,7 +1923,7 @@ mod tests {
             let attempts = Arc::clone(&attempts);
             move |_stop: Arc<AtomicBool>| {
                 attempts.fetch_add(1, Ordering::AcqRel);
-                Err::<FakeMicStream, _>("no mic device".to_string())
+                Err::<FakeCaptureStream, _>("no mic device".to_string())
             }
         });
         let wanted = AtomicBool::new(true);
@@ -1681,6 +1963,128 @@ mod tests {
         };
         let events: Vec<_> = rx.try_iter().collect();
         assert_eq!(events, vec![warning.clone(), warning]);
+    }
+
+    #[test]
+    fn only_the_latest_switch_request_is_applied() {
+        let (tx, rx) = unbounded();
+        assert_eq!(take_latest_switch(&rx), None);
+
+        let req = |hwnd: u64, target_pid: Option<u32>| SwitchRequest {
+            hwnd: WindowId(hwnd),
+            target_pid,
+        };
+        // A fast double (triple) switch between two loop ticks collapses to the last one.
+        tx.send(req(0x10, Some(1))).unwrap();
+        tx.send(req(0x20, None)).unwrap();
+        tx.send(req(0x30, Some(3))).unwrap();
+        assert_eq!(take_latest_switch(&rx), Some(req(0x30, Some(3))));
+        assert_eq!(take_latest_switch(&rx), None, "older requests are dropped");
+
+        tx.send(req(0x40, None)).unwrap();
+        assert_eq!(take_latest_switch(&rx), Some(req(0x40, None)));
+
+        // After the recorder handle is gone nothing is pending and nothing panics.
+        drop(tx);
+        assert_eq!(take_latest_switch(&rx), None);
+    }
+
+    /// Stand-in for a loopback capture thread on one process.
+    struct FakeAppStream {
+        live: Arc<std::sync::atomic::AtomicUsize>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Drop for FakeAppStream {
+        fn drop(&mut self) {
+            assert!(
+                std::thread::panicking() || self.stop.load(Ordering::Acquire),
+                "an app stream must be told to stop before it is joined"
+            );
+            self.live.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    #[test]
+    fn app_audio_follows_the_new_process_without_blocking_the_loop() {
+        let live = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (release_tx, release_rx) = unbounded::<()>();
+        let open = {
+            let live = Arc::clone(&live);
+            let starts = Arc::clone(&starts);
+            move |pid: u32, stop: Arc<AtomicBool>| {
+                starts.fetch_add(1, Ordering::AcqRel);
+                if pid == 0xBAD {
+                    return Err("loopback unsupported".to_string());
+                }
+                if release_rx.recv().is_err() {
+                    return Err("abandoned".to_string());
+                }
+                live.fetch_add(1, Ordering::AcqRel);
+                Ok(FakeAppStream {
+                    live: Arc::clone(&live),
+                    stop,
+                })
+            }
+        };
+        let ring = AudioRingBuffer::new(AUDIO_RING_CAPACITY_SAMPLES);
+        let first_stop = Arc::new(AtomicBool::new(false));
+        live.fetch_add(1, Ordering::AcqRel);
+        let first = FakeAppStream {
+            live: Arc::clone(&live),
+            stop: Arc::clone(&first_stop),
+        };
+        let mut app = AppAudioSwitch::new(open, Some((1, first, first_stop)));
+        assert!(app.is_running());
+
+        // Same process (two windows of one app): the stream is kept, nothing reopens.
+        assert_eq!(app.retarget(Some(1), &ring), None);
+        assert!(app.is_running());
+        assert_eq!(starts.load(Ordering::Acquire), 0);
+
+        // Another process: the old stream stops at once, the new one opens off the loop.
+        ring.push(&[0.5f32; 960]);
+        let began = Instant::now();
+        assert_eq!(app.retarget(Some(2), &ring), None);
+        assert!(began.elapsed() < Duration::from_millis(500));
+        assert!(!app.is_running(), "silent while the new stream opens");
+        assert_eq!(live.load(Ordering::Acquire), 0, "old stream stopped");
+        assert_eq!(ring.len(), 0, "the old process's samples are dropped");
+        for _ in 0..5 {
+            assert_eq!(app.poll(&ring), None);
+            assert!(!app.is_running());
+        }
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.is_running() {
+            assert_eq!(app.poll(&ring), None);
+            assert!(Instant::now() < deadline, "new app stream never ran");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(live.load(Ordering::Acquire), 1);
+
+        // A process whose loopback cannot open: warned once, recording goes on silent.
+        assert_eq!(app.retarget(Some(0xBAD), &ring), None);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let failure = loop {
+            if let Some(reason) = app.poll(&ring) {
+                break reason;
+            }
+            assert!(Instant::now() < deadline, "failed open never reported");
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(failure, "loopback unsupported");
+        assert_eq!(app.poll(&ring), None, "reported once");
+        assert!(!app.is_running());
+        assert_eq!(live.load(Ordering::Acquire), 0);
+
+        // No process id at all: the old stream is not left running for the new window.
+        assert!(app.retarget(None, &ring).is_some());
+        assert!(!app.is_running());
+
+        drop(app);
+        drop(release_tx);
     }
 
     #[test]
@@ -1735,8 +2139,8 @@ mod win_tests {
     };
     use windows::Win32::Media::MediaFoundation::{
         MFAudioFormat_AAC, MFCreateSourceReaderFromURL, MFShutdown, MFStartup, MFVideoFormat_H264,
-        MFSTARTUP_NOSOCKET, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-        MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
+        MFSTARTUP_NOSOCKET, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_SOURCE_READERF_ENDOFSTREAM,
+        MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -2338,5 +2742,292 @@ mod win_tests {
                 .expect("a recording without audio sources still has an audio track");
         let audio_subtype = unsafe { audio_type.GetGUID(&MF_MT_SUBTYPE) }.expect("audio subtype");
         assert_eq!(audio_subtype, MFAudioFormat_AAC);
+    }
+
+    fn switch_test_opts(hwnd: WindowId, paths: &RecordingPaths) -> RecorderOptions {
+        RecorderOptions {
+            hwnd,
+            target_pid: None,
+            output_paths: paths.clone(),
+            fps: 30,
+            capture_app_audio: false,
+            capture_mic: false,
+            show_cursor: true,
+            smart_cursor_privacy: false,
+            notify_hwnd: 0,
+            notify_msg: 0,
+        }
+    }
+
+    /// Reads the (width, height) of the first video stream of a finished MP4.
+    fn mp4_frame_size(path: &std::path::Path) -> (u32, u32) {
+        let url = HSTRING::from(path.as_os_str());
+        let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
+            .expect("MFCreateSourceReaderFromURL should open recorded MP4");
+        let video_type =
+            unsafe { reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) }
+                .expect("video native media type");
+        let packed = unsafe { video_type.GetUINT64(&MF_MT_FRAME_SIZE) }.expect("video frame size");
+        ((packed >> 32) as u32, (packed & 0xFFFF_FFFF) as u32)
+    }
+
+    /// Stops `rec`, pumping `win` until `Finished`/`Failed`; returns every event seen.
+    fn stop_and_collect(
+        rec: ActiveRecorder,
+        win: &SyntheticPaintWindow,
+        mut seen: Vec<RecorderEvent>,
+    ) -> Vec<RecorderEvent> {
+        rec.request_stop();
+        let done = |events: &[RecorderEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e, RecorderEvent::Finished { .. } | RecorderEvent::Failed(_)))
+        };
+        win.pump_and_paint_until(Duration::from_secs(5), || {
+            while let Some(ev) = rec.try_recv_event() {
+                seen.push(ev);
+            }
+            done(&seen)
+        });
+        rec.stop_and_join(Duration::from_secs(3));
+        assert!(done(&seen), "recording never finished: {seen:?}");
+        seen
+    }
+
+    fn finished_frames(events: &[RecorderEvent]) -> u64 {
+        events
+            .iter()
+            .find_map(|e| match e {
+                RecorderEvent::Finished { frame_count, .. } => Some(*frame_count),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected RecorderEvent::Finished; events={events:?}"))
+    }
+
+    #[test]
+    fn recording_switches_to_another_window_in_the_same_file() {
+        let _com = ComStaGuard::init();
+        let _mf = MfGuard::init();
+        let dir = TempDirGuard::new("switch");
+        let mut win_a = SyntheticPaintWindow::new("SwitchA", 640, 360);
+        let win_b = SyntheticPaintWindow::new("SwitchB", 300, 500);
+
+        // Reference: the frame size a recording of window A alone gets.
+        let ref_paths = RecordingPaths {
+            temp_path: dir.0.join("ref.recording.mp4"),
+            final_path: dir.0.join("ref.mp4"),
+        };
+        let rec = ActiveRecorder::start(
+            switch_test_opts(win_a.window_id(), &ref_paths),
+            Arc::new(RecordGate::new_accepting()),
+        )
+        .expect("ActiveRecorder::start on A should succeed");
+        win_a.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 200);
+        let ref_events = stop_and_collect(rec, &win_a, Vec::new());
+        assert!(finished_frames(&ref_events) > 0);
+        let a_size = mp4_frame_size(&ref_paths.final_path);
+
+        // Record A, then switch to B (other size and aspect) into the same file.
+        let paths = RecordingPaths {
+            temp_path: dir.0.join("switch.recording.mp4"),
+            final_path: dir.0.join("switch.mp4"),
+        };
+        let rec = ActiveRecorder::start(
+            switch_test_opts(win_a.window_id(), &paths),
+            Arc::new(RecordGate::new_accepting()),
+        )
+        .expect("ActiveRecorder::start on A should succeed");
+        win_a.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 300);
+
+        rec.switch_target(win_b.window_id(), None);
+        let mut seen = Vec::new();
+        let switched = |events: &[RecorderEvent]| {
+            events.iter().any(|e| {
+                matches!(e, RecorderEvent::TargetSwitched { hwnd } if *hwnd == win_b.window_id())
+            })
+        };
+        win_b.pump_and_paint_until(Duration::from_secs(3), || {
+            while let Some(ev) = rec.try_recv_event() {
+                seen.push(ev);
+            }
+            switched(&seen)
+        });
+        assert!(
+            switched(&seen),
+            "expected TargetSwitched{{B}}; events={seen:?}"
+        );
+
+        // The old window closes: the recording follows B only and keeps going.
+        let elapsed_at_close = rec.active_elapsed_ms();
+        win_a.destroy_now();
+        win_b.pump_and_paint_for(Duration::from_millis(600));
+        while let Some(ev) = rec.try_recv_event() {
+            seen.push(ev);
+        }
+        assert!(
+            rec.active_elapsed_ms() >= elapsed_at_close + 300,
+            "recording must keep running on B after A closes"
+        );
+
+        let events = stop_and_collect(rec, &win_b, seen);
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                RecorderEvent::TargetClosed | RecorderEvent::SwitchFailed { .. }
+            )),
+            "no TargetClosed for the old window and no failed switch; events={events:?}"
+        );
+        assert!(finished_frames(&events) > 0);
+        assert!(paths.final_path.exists());
+        assert!(!paths.temp_path.exists());
+        assert_eq!(
+            mp4_frame_size(&paths.final_path),
+            a_size,
+            "the output keeps the first window's frame size"
+        );
+    }
+
+    /// Presentation times (100 ns) of every video sample in a finished MP4, in file order.
+    fn mp4_video_sample_times(path: &std::path::Path) -> Vec<i64> {
+        let url = HSTRING::from(path.as_os_str());
+        let reader = unsafe { MFCreateSourceReaderFromURL(&url, None) }
+            .expect("MFCreateSourceReaderFromURL should open recorded MP4");
+        let mut times = Vec::new();
+        loop {
+            let mut flags = 0u32;
+            let mut ts = 0i64;
+            let mut sample = None;
+            unsafe {
+                reader.ReadSample(
+                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                    0,
+                    None,
+                    Some(&mut flags),
+                    Some(&mut ts),
+                    Some(&mut sample),
+                )
+            }
+            .expect("ReadSample video should succeed");
+            if sample.is_some() {
+                times.push(ts);
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || sample.is_none() {
+                return times;
+            }
+        }
+    }
+
+    #[test]
+    fn switch_while_privacy_paused_resumes_on_the_new_window_without_a_time_jump() {
+        let _com = ComStaGuard::init();
+        let _mf = MfGuard::init();
+        let dir = TempDirGuard::new("switch-paused");
+        let win_a = SyntheticPaintWindow::new("PausedA", 480, 320);
+        let win_b = SyntheticPaintWindow::new("PausedB", 320, 480);
+        let paths = RecordingPaths {
+            temp_path: dir.0.join("paused.recording.mp4"),
+            final_path: dir.0.join("paused.mp4"),
+        };
+        let gate = Arc::new(RecordGate::new_accepting());
+        let rec = ActiveRecorder::start(
+            switch_test_opts(win_a.window_id(), &paths),
+            Arc::clone(&gate),
+        )
+        .expect("ActiveRecorder::start should succeed");
+        win_a.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 300);
+        // The gate clock starts at the first frame, before the encoder is created; record a
+        // while longer so frames are flowing from A when the pause starts.
+        win_a.pump_and_paint_for(Duration::from_millis(600));
+
+        // Privacy pause, switch while paused, stay paused well past the heartbeat.
+        gate.set_accepting(false, query_qpc_100ns());
+        rec.switch_target(win_b.window_id(), None);
+        let mut seen = Vec::new();
+        win_b.pump_and_paint_until(Duration::from_secs(3), || {
+            while let Some(ev) = rec.try_recv_event() {
+                seen.push(ev);
+            }
+            seen.iter()
+                .any(|e| matches!(e, RecorderEvent::TargetSwitched { .. }))
+        });
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, RecorderEvent::TargetSwitched { hwnd } if *hwnd == win_b.window_id())),
+            "a switch while paused still succeeds; events={seen:?}"
+        );
+        win_b.pump_and_paint_for(Duration::from_millis(800));
+
+        // Resume: the new window records.
+        let elapsed_at_resume = rec.active_elapsed_ms();
+        gate.set_accepting(true, query_qpc_100ns());
+        win_b.pump_and_paint_for(Duration::from_millis(500));
+        assert!(rec.active_elapsed_ms() >= elapsed_at_resume + 300);
+
+        let events = stop_and_collect(rec, &win_b, seen);
+        assert!(finished_frames(&events) > 0);
+        let times = mp4_video_sample_times(&paths.final_path);
+        assert!(
+            times.len() > 10,
+            "expected frames from both windows: {times:?}"
+        );
+        // The first frame is held while the encoder starts up (not part of this test).
+        for pair in times[1..].windows(2) {
+            assert!(pair[1] > pair[0], "timestamps must never rewind: {times:?}");
+            assert!(
+                pair[1] - pair[0] < 5_000_000,
+                "no time jump across the paused switch (gap {} ms): {times:?}",
+                (pair[1] - pair[0]) / 10_000
+            );
+        }
+    }
+
+    #[test]
+    fn switch_to_invalid_window_keeps_recording_old_one() {
+        let _com = ComStaGuard::init();
+        let _mf = MfGuard::init();
+        let dir = TempDirGuard::new("switch-invalid");
+        let win = SyntheticPaintWindow::new("SwitchInvalid", 400, 300);
+        let paths = RecordingPaths {
+            temp_path: dir.0.join("invalid.recording.mp4"),
+            final_path: dir.0.join("invalid.mp4"),
+        };
+        let rec = ActiveRecorder::start(
+            switch_test_opts(win.window_id(), &paths),
+            Arc::new(RecordGate::new_accepting()),
+        )
+        .expect("ActiveRecorder::start should succeed");
+        win.pump_and_paint_until(Duration::from_secs(3), || rec.active_elapsed_ms() >= 200);
+
+        let bogus = WindowId(0x7fff_fff0);
+        rec.switch_target(bogus, None);
+        let mut seen = Vec::new();
+        let failed = |events: &[RecorderEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e, RecorderEvent::SwitchFailed { hwnd, .. } if *hwnd == bogus))
+        };
+        win.pump_and_paint_until(Duration::from_secs(3), || {
+            while let Some(ev) = rec.try_recv_event() {
+                seen.push(ev);
+            }
+            failed(&seen)
+        });
+        assert!(
+            failed(&seen),
+            "expected SwitchFailed for a non-window; events={seen:?}"
+        );
+
+        // Still recording the old window.
+        win.pump_and_paint_for(Duration::from_millis(300));
+        let events = stop_and_collect(rec, &win, seen);
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                RecorderEvent::TargetSwitched { .. } | RecorderEvent::TargetClosed
+            )),
+            "events={events:?}"
+        );
+        assert!(finished_frames(&events) > 0);
+        assert!(paths.final_path.exists());
     }
 }

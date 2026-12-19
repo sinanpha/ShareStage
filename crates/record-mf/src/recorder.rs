@@ -496,6 +496,12 @@ fn run_recorder_session(
         }
     };
 
+    // Creating the encoder takes a second or more. Open the file on the freshest frame and drop
+    // the audio queued meanwhile, so it does not start on one frame held for that long.
+    let first_frame = wgc.take_latest_frame().unwrap_or(first_frame);
+    app_ring.clear();
+    mic_ring.clear();
+
     let mut state = RecordingLoopState::new(
         &d3d_device,
         &d3d_ctx,
@@ -1051,7 +1057,8 @@ impl RecordingLoopState {
         app_ring: &AudioRingBuffer,
         mic_ring: &AudioRingBuffer,
     ) -> Self {
-        gate.begin_clock(first_frame.qpc_100ns);
+        // The clock starts now, once the encoder is ready, not when `first_frame` was captured.
+        gate.begin_clock(query_qpc_100ns().max(first_frame.qpc_100ns));
         let mut state = Self {
             last_safe_tex: None,
             heartbeat_tex: None,
@@ -3091,6 +3098,38 @@ mod win_tests {
     }
 
     #[test]
+    fn recording_starts_live_instead_of_holding_the_first_frame_while_the_encoder_starts() {
+        let _com = ComStaGuard::init();
+        let _mf = MfGuard::init();
+        let dir = TempDirGuard::new("live-start");
+        let win = SyntheticPaintWindow::new("LiveStart", 480, 320);
+        let paths = RecordingPaths {
+            temp_path: dir.0.join("live.recording.mp4"),
+            final_path: dir.0.join("live.mp4"),
+        };
+        let rec = ActiveRecorder::start(
+            switch_test_opts(win.window_id(), &paths),
+            Arc::new(RecordGate::new_accepting()),
+        )
+        .expect("ActiveRecorder::start should succeed");
+        win.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 600);
+        win.pump_and_paint_for(Duration::from_millis(600));
+        let events = stop_and_collect(rec, &win, Vec::new());
+        assert!(finished_frames(&events) > 0);
+
+        let times = mp4_video_sample_times(&paths.final_path);
+        assert!(times.len() > 5, "expected a few frames: {times:?}");
+        // The window repaints continuously, so the file must move from its very first frame:
+        // no frame may stand still for the second or so the encoder takes to start.
+        let first_gap = times[1] - times[0];
+        assert!(
+            first_gap < 2_000_000,
+            "first frame held for {} ms while the encoder started: {times:?}",
+            first_gap / 10_000
+        );
+    }
+
+    #[test]
     fn switch_while_privacy_paused_resumes_on_the_new_window_without_a_time_jump() {
         let _com = ComStaGuard::init();
         let _mf = MfGuard::init();
@@ -3108,8 +3147,7 @@ mod win_tests {
         )
         .expect("ActiveRecorder::start should succeed");
         win_a.pump_and_paint_until(RECORDING_START_TIMEOUT, || rec.active_elapsed_ms() >= 300);
-        // The gate clock starts at the first frame, before the encoder is created; record a
-        // while longer so frames are flowing from A when the pause starts.
+        // Record a while longer so frames are flowing from A when the pause starts.
         win_a.pump_and_paint_for(Duration::from_millis(600));
 
         // Privacy pause, switch while paused, stay paused well past the heartbeat.
@@ -3143,8 +3181,7 @@ mod win_tests {
             times.len() > 10,
             "expected frames from both windows: {times:?}"
         );
-        // The first frame is held while the encoder starts up (not part of this test).
-        for pair in times[1..].windows(2) {
+        for pair in times.windows(2) {
             assert!(pair[1] > pair[0], "timestamps must never rewind: {times:?}");
             assert!(
                 pair[1] - pair[0] < 5_000_000,

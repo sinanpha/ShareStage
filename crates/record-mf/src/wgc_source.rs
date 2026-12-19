@@ -8,7 +8,7 @@ use windows::core::{h, AgileReference, IInspectable, Interface, Ref, HRESULT};
 use windows::Foundation::Metadata::ApiInformation;
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -26,12 +26,26 @@ use crate::recorder::query_qpc_100ns;
 use crate::RecordError;
 
 const REGDB_E_CLASSNOTREG: HRESULT = HRESULT(0x8004_0154_u32 as i32);
-const POOL_FRAME_BUFFER_COUNT: i32 = 2;
+/// One surface for WGC to write into, one for the latest published frame and one the recorder
+/// is encoding: frames stay checked out of the pool until they are encoded.
+const POOL_FRAME_BUFFER_COUNT: i32 = 3;
 
 pub(crate) struct WgcFrame {
     pub texture: ID3D11Texture2D,
     pub content_size: (u32, u32),
     pub qpc_100ns: i64,
+    _lease: FrameLease,
+}
+
+/// Holds a captured frame's pool surface (which `WgcFrame::texture` points into) until the
+/// frame is dropped. Closing the frame earlier lets WGC write the next frame into that same
+/// surface while it is still being encoded, mixing two moments into one video frame.
+struct FrameLease(Direct3D11CaptureFrame);
+
+impl Drop for FrameLease {
+    fn drop(&mut self) {
+        let _ = self.0.Close();
+    }
 }
 
 // SAFETY: `ID3D11Texture2D` is a free-threaded D3D11 COM resource whose `GetDesc` and refcount
@@ -320,11 +334,11 @@ fn build_frame_arrived_handler(
             let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
             Ok(texture)
         });
-        let _ = frame.Close();
 
         let texture = match extracted {
             Ok(tex) => tex,
             Err(err) => {
+                let _ = frame.Close();
                 if alive.load(Ordering::SeqCst) {
                     tracing::debug!(error = ?err, "failed to extract ID3D11Texture2D from WGC frame");
                 }
@@ -338,6 +352,7 @@ fn build_frame_arrived_handler(
             texture.GetDesc(&mut desc);
         }
         if desc.Width == 0 || desc.Height == 0 {
+            let _ = frame.Close();
             return Ok(());
         }
 
@@ -348,6 +363,7 @@ fn build_frame_arrived_handler(
             texture,
             content_size: (clamped_w, clamped_h),
             qpc_100ns,
+            _lease: FrameLease(frame),
         });
         let stale = {
             let _guard = publish_lock.lock();

@@ -46,6 +46,11 @@ impl AudioRingBuffer {
         count
     }
 
+    /// Drops every queued sample.
+    pub fn clear(&self) {
+        self.buf.lock().clear();
+    }
+
     /// Returns the number of samples currently queued in the ring buffer.
     pub fn len(&self) -> usize {
         self.buf.lock().len()
@@ -86,6 +91,18 @@ pub fn mix_stereo_i16(app: &[f32], mic: &[f32], out: &mut [i16]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_drops_everything_queued_and_later_pushes_still_arrive() {
+        let ring = AudioRingBuffer::new(16);
+        ring.push(&[0.1, 0.2, 0.3]);
+        ring.clear();
+        assert!(ring.is_empty());
+        ring.push(&[0.4]);
+        let mut out = [0.0f32; 2];
+        assert_eq!(ring.pop_into(&mut out), 1);
+        assert_eq!(out, [0.4, 0.0]);
+    }
 
     #[test]
     fn mix_empty_silence_produces_zeros() {

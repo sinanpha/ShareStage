@@ -1277,8 +1277,9 @@ fn preview_flyout_layout_with_image(image_w: f32, scale: f32) -> (f32, f32, Rect
     ((w_l * scale).round(), (h_l * scale).round(), image, caption)
 }
 
-/// Logical width of the smallest preview image (240×135) before the flyout is not shown.
-pub const PREVIEW_IMAGE_MIN_W: f32 = 240.0;
+/// Logical width of the smallest preview image (192×108) before the flyout is not shown.
+/// 1280 logical px (1920×1080 at 150 %) leaves room for a 236-wide image.
+pub const PREVIEW_IMAGE_MIN_W: f32 = 192.0;
 
 /// Where the switcher's preview flyout goes and what is inside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1295,8 +1296,8 @@ pub struct PreviewFlyoutPlacement {
 
 /// Places the preview flyout beside the switcher `anchor` (`(left, top, right, bottom)`,
 /// screen px) for the row centred at `row_mid_y`, never over the switcher: full size on
-/// the right, else the left; when neither side has room, shrunk (16:9, whole multiples of
-/// 16 logical px) to the larger side; `None` when not even a 240×135 image fits.
+/// the right, else the left; when neither side has room, shrunk (16:9, whole logical px) to
+/// the larger side; `None` when not even a 192×108 image fits.
 pub fn fit_preview_flyout(
     anchor: (i32, i32, i32, i32),
     row_mid_y: i32,
@@ -1307,8 +1308,8 @@ pub fn fit_preview_flyout(
     let gap = (PREVIEW_GAP * scale).round() as i32;
     let room = (work.2 - anchor.2).max(anchor.0 - work.0) - gap;
     let fits = |w: i32| w <= room;
-    // The widest whole-16 image whose window fits the room (rounding can cost a pixel).
-    let mut image_w = ((room as f32 / scale - 2.0 * PREVIEW_PAD) / 16.0).floor() * 16.0;
+    // The widest whole-px image whose window fits the room (rounding can cost a pixel).
+    let mut image_w = (room as f32 / scale - 2.0 * PREVIEW_PAD).floor();
     image_w = image_w.min(PREVIEW_IMAGE_W);
     loop {
         if image_w < PREVIEW_IMAGE_MIN_W {
@@ -1327,7 +1328,7 @@ pub fn fit_preview_flyout(
                 caption,
             });
         }
-        image_w -= 16.0;
+        image_w -= 1.0;
     }
 }
 
@@ -2253,9 +2254,16 @@ mod tests {
 
     #[test]
     fn preview_flyout_shrinks_to_the_larger_side_instead_of_covering_the_switcher() {
-        // A centred 760-wide switcher on 1366 / 1440 logical px leaves 303 / 340 a side,
-        // less than the 8 + 336 a full-size flyout needs.
-        for (scale, work_w) in [(1.0_f32, 1366), (1.0, 1440), (1.5, 2100)] {
+        // A centred 760-wide switcher on 1280 / 1366 / 1440 logical px leaves 260 / 303 / 340
+        // a side, less than the 8 + 336 a full-size flyout needs. 1280 logical is 1920×1080
+        // at 150 %, the most common laptop setup.
+        for (scale, work_w) in [
+            (1.0_f32, 1280),
+            (1.5, 1920),
+            (1.0, 1366),
+            (1.0, 1440),
+            (1.5, 2100),
+        ] {
             let sw_w = (760.0 * scale).round() as i32;
             let left = (work_w - sw_w) / 2;
             let anchor = (left, 100, left + sw_w, 600);
@@ -2268,7 +2276,11 @@ mod tests {
             );
             assert!(p.x >= work.0 && p.x + p.w <= work.2, "inside the work area");
             let (img_w, img_h) = (p.image.width / scale, p.image.height / scale);
-            assert!((240.0..320.0).contains(&img_w), "{img_w} at {scale}");
+            assert!((192.0..320.0).contains(&img_w), "{img_w} at {scale}");
+            if work_w as f32 / scale == 1280.0 {
+                // 260 − 8 gap − 2 × 8 padding.
+                assert_eq!(img_w, 236.0, "1280 logical at {scale}");
+            }
             assert!(
                 (img_w * 9.0 / 16.0 - img_h).abs() <= 1.0,
                 "16:9: {img_w}x{img_h}"
@@ -2287,21 +2299,21 @@ mod tests {
 
     #[test]
     fn preview_flyout_is_hidden_when_even_the_smallest_size_does_not_fit() {
-        // 1024 px at 1x: 132 px a side, less than 8 + 240 + 16.
+        // 1024 px at 1x: 132 px a side, less than 8 + 192 + 16.
         let anchor = (132, 100, 892, 600);
         assert_eq!(
             fit_preview_flyout(anchor, 300, (0, 0, 1024, 768), 1.0),
             None
         );
-        // 1280 logical (1280 at 1x, 1920 at 150 %): 260 a side, 4 short of 8 + 240 + 16.
+        // 215 px a side at 1x: one short of 8 + 192 + 16 = 216.
         assert_eq!(
-            fit_preview_flyout((260, 100, 1020, 600), 300, (0, 0, 1280, 1040), 1.0),
+            fit_preview_flyout((215, 100, 975, 600), 300, (0, 0, 1190, 1040), 1.0),
             None
         );
-        assert_eq!(
-            fit_preview_flyout((390, 100, 1530, 600), 300, (0, 0, 1920, 1040), 1.5),
-            None
-        );
+        // 216 a side: the smallest flyout just fits.
+        let p = fit_preview_flyout((216, 100, 976, 600), 300, (0, 0, 1192, 1040), 1.0)
+            .expect("192-wide image fits");
+        assert_eq!(p.image.width, 192.0);
         // A switcher as wide as the work area leaves no room at all.
         assert_eq!(
             fit_preview_flyout((0, 100, 800, 600), 300, (0, 0, 800, 600), 1.0),

@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use core_domain::{StageEvent, StageState, WindowId};
+use core_domain::{RectF, StageEvent, StageState, WindowId};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -47,8 +47,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
 use crate::layout::{
     compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
-    compute_pip_layout, compute_switcher_layout, control_center_logical_width, hit_test,
-    LayoutRect, TITLEBAR_HEIGHT,
+    compute_pip_layout, compute_preview_flyout_layout, compute_switcher_layout,
+    control_center_logical_width, hit_test, place_preview_flyout, LayoutRect, PREVIEW_GAP,
+    TITLEBAR_HEIGHT,
 };
 use crate::menu::{
     app_hinstance, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
@@ -59,11 +60,13 @@ use crate::model::{
     ControlCenterTab, DialogState, SwitcherMode, Target, UiCommand, UiEvent, UiModel,
 };
 use crate::paint::{
-    paint_control_center, paint_floating_pill, paint_pip_flyout, paint_quick_switcher,
-    paint_tooltip, tooltip_size, PipFrameRef,
+    paint_control_center, paint_floating_pill, paint_pip_flyout, paint_preview_flyout,
+    paint_quick_switcher, paint_tooltip, tooltip_size, PipFrameRef,
 };
+use crate::preview::{PreviewState, RecordingPreview};
 use crate::strings;
 use crate::theme::Theme;
+use crate::thumbnail::ThumbSlot;
 use crate::tray::create_sharestage_hicon;
 
 /// Registered Win32 class name for ShareStage Control Center.
@@ -73,6 +76,7 @@ pub const CONTROL_CENTER_CLASS: &str = "ShareStage.ControlCenter";
 pub const PILL_CLASS: &str = "ShareStage.FloatingPill";
 const PIP_CLASS: &str = "ShareStage.PipFlyout";
 const SWITCHER_CLASS: &str = "ShareStage.QuickSwitcher";
+const PREVIEW_CLASS: &str = "ShareStage.PreviewFlyout";
 
 const WM_APP_MENU_ACTION: u32 = WM_APP + 11;
 
@@ -88,6 +92,8 @@ enum SurfaceKind {
     FloatingPill,
     PipFlyout,
     QuickSwitcher,
+    /// The live preview of the hovered or focused switcher row, beside the switcher.
+    PreviewFlyout,
 }
 
 struct WindowSlot {
@@ -132,6 +138,22 @@ struct HudShared {
     pill: WindowSlot,
     pip: WindowSlot,
     switcher: WindowSlot,
+    preview: WindowSlot,
+    /// The switcher row's live image in the preview flyout.
+    preview_thumb: ThumbSlot,
+    /// The recorded window's live image in the switcher's Record tab.
+    switcher_thumb: ThumbSlot,
+    /// The recorded window's live image in the bar's PiP flyout.
+    pip_thumb: ThumbSlot,
+    /// What the preview flyout shows: the window's title and its image's state.
+    preview_content: Option<(String, PreviewState)>,
+    switcher_thumb_state: Option<PreviewState>,
+    pip_thumb_state: Option<PreviewState>,
+    /// The `(source, rect)` each slot was last asked to show; with an `Unavailable` result
+    /// it stops a frequently repainted surface from re-registering on every paint.
+    preview_thumb_want: Option<(HWND, RECT)>,
+    switcher_thumb_want: Option<(HWND, RECT)>,
+    pip_thumb_want: Option<(HWND, RECT)>,
     /// Where the bar was put (logical px, top-left; persisted as `general.pill_position`).
     /// The single source of truth for the bar's place: its on-screen origin is always derived
     /// from this, `pill_logical_w` and its current width (see `anchored_pill_origin`).
@@ -252,6 +274,7 @@ impl HudShared {
             SurfaceKind::FloatingPill => &self.pill,
             SurfaceKind::PipFlyout => &self.pip,
             SurfaceKind::QuickSwitcher => &self.switcher,
+            SurfaceKind::PreviewFlyout => &self.preview,
         }
     }
 
@@ -261,6 +284,7 @@ impl HudShared {
             SurfaceKind::FloatingPill => &mut self.pill,
             SurfaceKind::PipFlyout => &mut self.pip,
             SurfaceKind::QuickSwitcher => &mut self.switcher,
+            SurfaceKind::PreviewFlyout => &mut self.preview,
         }
     }
 
@@ -272,7 +296,7 @@ impl HudShared {
             }
             SurfaceKind::FloatingPill => compute_pill_layout(&self.model, scale).2,
             SurfaceKind::QuickSwitcher => compute_switcher_layout(&self.model, scale).2,
-            SurfaceKind::PipFlyout => Vec::new(),
+            SurfaceKind::PipFlyout | SurfaceKind::PreviewFlyout => Vec::new(),
         }
     }
 
@@ -290,6 +314,12 @@ impl HudShared {
         }
         let scale = self.slot(kind).scale;
         let has_backdrop = self.slot(kind).has_backdrop;
+        let preview_content = match kind {
+            SurfaceKind::PreviewFlyout => self.preview_content.clone(),
+            _ => None,
+        };
+        let (switcher_thumb_state, pip_thumb_state) =
+            (self.switcher_thumb_state, self.pip_thumb_state);
         let rects = if kind != SurfaceKind::PipFlyout {
             self.layout_rects_for(kind, w as f32, h as f32)
         } else {
@@ -334,6 +364,7 @@ impl HudShared {
                 self.pip_rgba.as_deref(),
                 &mut self.switcher,
             ),
+            SurfaceKind::PreviewFlyout => (&self.model, &self.theme, None, &mut self.preview),
         };
         let Some(dib) = slot.dib.as_mut() else {
             return;
@@ -366,16 +397,44 @@ impl HudShared {
                 }
             }
             SurfaceKind::PipFlyout => {
-                let status = match (model.hdmi_enabled, model.teams_enabled) {
-                    (true, true) => strings::PIP_OUTPUT_BOTH.get(),
-                    (true, false) => strings::PIP_OUTPUT_HDMI.get(),
-                    (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
-                    (false, false) => strings::PIP_OUTPUT_NONE.get(),
+                let status = match model.recording_preview() {
+                    Some(
+                        RecordingPreview::Live { title, .. }
+                        | RecordingPreview::PrivacyPaused { title },
+                    ) => strings::pill_recording_label(&title),
+                    None => match (model.hdmi_enabled, model.teams_enabled) {
+                        (true, true) => strings::PIP_OUTPUT_BOTH.get(),
+                        (true, false) => strings::PIP_OUTPUT_HDMI.get(),
+                        (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
+                        (false, false) => strings::PIP_OUTPUT_NONE.get(),
+                    }
+                    .to_string(),
                 };
-                paint_pip_flyout(&mut pm, status, pip_ref, theme, has_backdrop, scale, None);
+                paint_pip_flyout(
+                    &mut pm,
+                    &status,
+                    pip_ref,
+                    theme,
+                    has_backdrop,
+                    scale,
+                    pip_thumb_state,
+                );
             }
             SurfaceKind::QuickSwitcher => {
-                paint_quick_switcher(&mut pm, model, &rects, theme, has_backdrop, scale, None);
+                paint_quick_switcher(
+                    &mut pm,
+                    model,
+                    &rects,
+                    theme,
+                    has_backdrop,
+                    scale,
+                    switcher_thumb_state,
+                );
+            }
+            SurfaceKind::PreviewFlyout => {
+                if let Some((title, state)) = &preview_content {
+                    paint_preview_flyout(&mut pm, title, *state, theme, has_backdrop, scale);
+                }
             }
         }
 
@@ -493,25 +552,28 @@ impl HudShared {
                 post.sync_switcher_size = true;
             }
             SurfaceKind::PipFlyout => post.invalidate_pip = true,
+            SurfaceKind::PreviewFlyout => {}
         }
     }
 }
 
-/// Owns the four ShareStage Win32 HUD windows:
+/// Owns the five ShareStage Win32 HUD windows:
 /// Control Center (Mica Alt), Floating Control Pill (Acrylic),
-/// Live PiP Flyout (Acrylic), and Spotlight Quick Switcher (Acrylic).
+/// Live PiP Flyout (Acrylic), Spotlight Quick Switcher (Acrylic), and the switcher's
+/// window Preview Flyout (Acrylic).
 pub struct HudWindowSet {
     storage: Rc<HudStorage>,
 }
 
 impl HudWindowSet {
-    /// Creates all four ShareStage HUD windows (initially hidden) with `WDA_EXCLUDEFROMCAPTURE`
+    /// Creates all five ShareStage HUD windows (initially hidden) with `WDA_EXCLUDEFROMCAPTURE`
     /// and Windows 11 DWM Mica Alt / Acrylic attributes applied.
     pub fn create(model: UiModel, theme: Theme) -> windows::core::Result<Self> {
         register_class_once(CONTROL_CENTER_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
         register_class_once(PILL_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
         register_class_once(PIP_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
         register_class_once(SWITCHER_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
+        register_class_once(PREVIEW_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
 
         let (work, scale) = primary_monitor_work_and_scale();
         let pill_logical_pos = model.config.general.pill_position;
@@ -529,6 +591,16 @@ impl HudWindowSet {
                 pill: WindowSlot::new(scale),
                 pip: WindowSlot::new(scale),
                 switcher: WindowSlot::new(scale),
+                preview: WindowSlot::new(scale),
+                preview_thumb: ThumbSlot::default(),
+                switcher_thumb: ThumbSlot::default(),
+                pip_thumb: ThumbSlot::default(),
+                preview_content: None,
+                switcher_thumb_state: None,
+                pip_thumb_state: None,
+                preview_thumb_want: None,
+                switcher_thumb_want: None,
+                pip_thumb_want: None,
                 pill_logical_pos,
                 // Set below from the bar's width once it is created.
                 pill_logical_w: 0,
@@ -542,7 +614,7 @@ impl HudWindowSet {
             in_mut: Cell::new(false),
         });
 
-        let mut created_hwnds: Vec<HWND> = Vec::with_capacity(4);
+        let mut created_hwnds: Vec<HWND> = Vec::with_capacity(5);
         let setup_res = (|| -> windows::core::Result<()> {
             let hinst = app_hinstance();
             let empty_title = to_wide_nul("");
@@ -698,6 +770,37 @@ impl HudWindowSet {
             win_platform::set_exclude_from_capture(sw_hwnd.0 as isize, exclude_from_capture)?;
             let sw_has_acrylic = style_acrylic_popup(sw_hwnd, theme.is_dark);
 
+            // 5. Preview flyout beside the switcher: Acrylic, topmost, toolwindow; it never
+            //    takes focus and the mouse goes through it (layered + transparent). Windows
+            //    composes the previewed window's live image onto it. Unowned like the switcher.
+            let (pv_wf, pv_hf, _, _) = compute_preview_flyout_layout(scale);
+            let pv_class_w = to_wide_nul(PREVIEW_CLASS);
+            let pv_hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOPMOST
+                        | WS_EX_TOOLWINDOW
+                        | WS_EX_NOACTIVATE
+                        | WS_EX_LAYERED
+                        | WS_EX_TRANSPARENT,
+                    PCWSTR(pv_class_w.as_ptr()),
+                    PCWSTR(empty_title.as_ptr()),
+                    WS_POPUP,
+                    sw_x,
+                    sw_y,
+                    pv_wf.round() as i32,
+                    pv_hf.round() as i32,
+                    None,
+                    None,
+                    Some(hinst),
+                    None,
+                )?
+            };
+            created_hwnds.push(pv_hwnd);
+            unsafe { SetLayeredWindowAttributes(pv_hwnd, COLORREF(0), 255, LWA_ALPHA)? };
+            attach_tag(pv_hwnd, Rc::clone(&storage), SurfaceKind::PreviewFlyout);
+            win_platform::set_exclude_from_capture(pv_hwnd.0 as isize, exclude_from_capture)?;
+            let pv_has_acrylic = style_acrylic_popup(pv_hwnd, theme.is_dark);
+
             storage.with_mut(|s| {
                 s.cc.hwnd = cc_hwnd;
                 s.cc.scale = cc_scale;
@@ -716,6 +819,10 @@ impl HudWindowSet {
                 s.switcher.hwnd = sw_hwnd;
                 s.switcher.scale = dpi_scale_for_hwnd(sw_hwnd);
                 s.switcher.has_backdrop = sw_has_acrylic;
+
+                s.preview.hwnd = pv_hwnd;
+                s.preview.scale = s.switcher.scale;
+                s.preview.has_backdrop = pv_has_acrylic;
             });
 
             reload_control_center_icons(&storage);
@@ -744,12 +851,13 @@ impl HudWindowSet {
     /// Returns all HUD window IDs so `enumerate_shareable_windows` excludes ShareStage surfaces.
     pub fn all_hwnds(&self) -> Vec<WindowId> {
         let s = unsafe { &*self.storage.inner.get() };
-        let mut out = Vec::with_capacity(5);
+        let mut out = Vec::with_capacity(6);
         for hwnd in [
             s.cc.hwnd,
             s.pill.hwnd,
             s.pip.hwnd,
             s.switcher.hwnd,
+            s.preview.hwnd,
             s.active_menu.as_ref().map_or(HWND::default(), |m| m.hwnd()),
         ] {
             if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
@@ -965,12 +1073,15 @@ impl HudWindowSet {
         if !hwnds[3].is_invalid() && unsafe { IsWindowVisible(hwnds[3]).as_bool() } {
             sync_switcher_size(&self.storage);
         }
+        // The window list or a filter may have changed which window sits in the row.
+        sync_switcher_preview(&self.storage);
         if show_flyout {
             sync_pip_flyout(&self.storage);
         } else if !hwnds[2].is_invalid() && unsafe { IsWindowVisible(hwnds[2]).as_bool() } {
             unsafe {
                 let _ = ShowWindow(hwnds[2], SW_HIDE);
             }
+            sync_pip_thumb(&self.storage);
         }
         for hwnd in hwnds {
             if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
@@ -993,7 +1104,13 @@ impl HudWindowSet {
             .storage
             .with_mut(|s| {
                 s.capture_excluded = exclude;
-                [s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd]
+                [
+                    s.cc.hwnd,
+                    s.pill.hwnd,
+                    s.pip.hwnd,
+                    s.switcher.hwnd,
+                    s.preview.hwnd,
+                ]
             })
             .unwrap_or_default();
         for hwnd in hwnds {
@@ -1074,18 +1191,31 @@ impl HudWindowSet {
 
 impl Drop for HudWindowSet {
     fn drop(&mut self) {
-        let (active_menu, hwnds, icons) = self
+        let (active_menu, thumbs, hwnds, icons) = self
             .storage
             .with_mut(|s| {
                 (
                     s.active_menu.take(),
-                    [s.pip.hwnd, s.switcher.hwnd, s.pill.hwnd, s.cc.hwnd],
+                    [
+                        std::mem::take(&mut s.preview_thumb),
+                        std::mem::take(&mut s.switcher_thumb),
+                        std::mem::take(&mut s.pip_thumb),
+                    ],
+                    [
+                        s.preview.hwnd,
+                        s.pip.hwnd,
+                        s.switcher.hwnd,
+                        s.pill.hwnd,
+                        s.cc.hwnd,
+                    ],
                     std::mem::take(&mut s.app_icons),
                 )
             })
-            .unwrap_or((None, [HWND::default(); 4], Vec::new()));
+            .unwrap_or_default();
 
         drop(active_menu);
+        // Unregister every thumbnail while its destination window still exists.
+        drop(thumbs);
         for hwnd in hwnds {
             if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
                 unsafe {
@@ -1269,6 +1399,7 @@ fn minimize_main(storage: &Rc<HudStorage>) {
         if !pip.is_invalid() && IsWindowVisible(pip).as_bool() {
             let _ = ShowWindow(pip, SW_HIDE);
         }
+        sync_pip_thumb(storage);
         if cc_on_screen(cc) {
             let _ = ShowWindow(cc, SW_MINIMIZE);
         } else if !pill.is_invalid() && IsWindowVisible(pill).as_bool() {
@@ -1343,6 +1474,7 @@ fn hide_pill_window(storage: &Rc<HudStorage>) {
             let _ = ShowWindow(pip_hwnd, SW_HIDE);
         }
     }
+    sync_pip_thumb(storage);
     if !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() } {
         unsafe {
             let _ = ShowWindow(pill_hwnd, SW_HIDE);
@@ -1445,6 +1577,7 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
             let _ = ShowWindow(pip_hwnd, SW_HIDE);
         }
     }
+    sync_pip_thumb(storage);
     if sw_hwnd.is_invalid() {
         return;
     }
@@ -1494,6 +1627,9 @@ fn close_switcher_window(storage: &Rc<HudStorage>) {
             let _ = ShowWindow(sw_hwnd, SW_HIDE);
         }
     }
+    // The preview flyout and the Record tab thumbnail go with the switcher.
+    sync_switcher_preview(storage);
+    sync_record_thumb(storage);
     // The flyout was held back while the switcher was open; show it now if the pointer
     // still rests on the pill's status dot.
     sync_pip_flyout(storage);
@@ -1739,6 +1875,7 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
                 let _ = ShowWindow(pip_hwnd, SW_HIDE);
             }
         }
+        sync_pip_thumb(storage);
         return;
     }
 
@@ -1779,6 +1916,7 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
                     let _ = ShowWindow(pip_hwnd, SW_HIDE);
                 }
             }
+            sync_pip_thumb(storage);
             return;
         };
         let (tw, th) = tooltip_size(&text, scale);
@@ -1812,6 +1950,257 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
         let _ = InvalidateRect(Some(pip_hwnd), None, false);
+    }
+    // A hover hint uses the same window: the recorded window's image must not cover it.
+    sync_pip_thumb(storage);
+}
+
+/// `r` (physical px) as a Win32 `RECT`, rounded to whole pixels.
+fn win_rect(r: RectF) -> RECT {
+    RECT {
+        left: r.x.round() as i32,
+        top: r.y.round() as i32,
+        right: (r.x + r.width).round() as i32,
+        bottom: (r.y + r.height).round() as i32,
+    }
+}
+
+fn window_hwnd(id: WindowId) -> HWND {
+    HWND(id.0 as usize as *mut c_void)
+}
+
+/// [`ThumbSlot::sync`], except that the same `want` that last came back `Unavailable` is not
+/// retried: a source DWM refuses (or one with no size) would otherwise be registered and
+/// unregistered again on every repaint of a surface that repaints each output frame.
+fn sync_thumb(
+    slot: &mut ThumbSlot,
+    last_want: &mut Option<(HWND, RECT)>,
+    last_state: Option<PreviewState>,
+    dest: HWND,
+    want: Option<(HWND, RECT)>,
+) -> Option<PreviewState> {
+    if want.is_some() && want == *last_want && last_state == Some(PreviewState::Unavailable) {
+        return last_state;
+    }
+    *last_want = want;
+    slot.sync(dest, want)
+}
+
+/// Shows the preview flyout beside the switcher for the hovered (else keyboard-focused)
+/// safe row, or hides it. Never called from inside `storage.with_mut`.
+fn sync_switcher_preview(storage: &Rc<HudStorage>) {
+    let (sw_hwnd, pv_hwnd, scale, entry) = {
+        let s = unsafe { &*storage.inner.get() };
+        let entry = s.model.switcher_preview_entry().and_then(|e| {
+            let idx = s
+                .model
+                .filtered_safe_windows()
+                .iter()
+                .position(|w| w.info.id == e.info.id)?;
+            let row = compute_switcher_layout(&s.model, s.switcher.scale)
+                .2
+                .into_iter()
+                .find(|r| r.target == Target::SwitcherSelectSafe(idx))?
+                .rect;
+            Some((e.info.id, e.info.title.clone(), row))
+        });
+        (s.switcher.hwnd, s.preview.hwnd, s.switcher.scale, entry)
+    };
+    if pv_hwnd.is_invalid() {
+        return;
+    }
+    let switcher_open = !sw_hwnd.is_invalid() && unsafe { IsWindowVisible(sw_hwnd).as_bool() };
+    let placed = entry
+        .filter(|_| switcher_open)
+        .and_then(|(id, title, row)| {
+            let mut sw_rc = RECT::default();
+            unsafe { GetWindowRect(sw_hwnd, &mut sw_rc) }.ok()?;
+            let mut origin = POINT { x: 0, y: 0 };
+            if !unsafe { ClientToScreen(sw_hwnd, &mut origin) }.as_bool() {
+                return None;
+            }
+            let row_mid = origin.y + (row.y + row.height / 2.0).round() as i32;
+            let (wf, hf, image, _) = compute_preview_flyout_layout(scale);
+            let size = (wf.round() as i32, hf.round() as i32);
+            let (work, _) = monitor_work_and_scale_for_hwnd(sw_hwnd);
+            let gap = (PREVIEW_GAP * scale).round() as i32;
+            let (x, y) = place_preview_flyout(
+                (sw_rc.left, sw_rc.top, sw_rc.right, sw_rc.bottom),
+                row_mid,
+                size,
+                work,
+                gap,
+            );
+            Some((
+                id,
+                title,
+                image,
+                RECT {
+                    left: x,
+                    top: y,
+                    right: x + size.0,
+                    bottom: y + size.1,
+                },
+            ))
+        });
+
+    let Some((id, title, image, at)) = placed else {
+        if unsafe { IsWindowVisible(pv_hwnd).as_bool() } {
+            unsafe {
+                let _ = ShowWindow(pv_hwnd, SW_HIDE);
+            }
+        }
+        storage.with_mut(|s| {
+            s.preview_thumb_want = None;
+            s.preview_thumb.sync(pv_hwnd, None);
+            s.preview_content = None;
+        });
+        return;
+    };
+
+    let mut cur = RECT::default();
+    let shown = unsafe { IsWindowVisible(pv_hwnd).as_bool() }
+        && unsafe { GetWindowRect(pv_hwnd, &mut cur) }.is_ok()
+        && cur == at;
+    if !shown {
+        unsafe {
+            let _ = SetWindowPos(
+                pv_hwnd,
+                Some(HWND_TOPMOST),
+                at.left,
+                at.top,
+                at.right - at.left,
+                at.bottom - at.top,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+    let changed = storage
+        .with_mut(|s| {
+            s.preview.scale = scale;
+            let last = s.preview_content.as_ref().map(|(_, st)| *st);
+            let state = sync_thumb(
+                &mut s.preview_thumb,
+                &mut s.preview_thumb_want,
+                last,
+                pv_hwnd,
+                Some((window_hwnd(id), win_rect(image))),
+            )
+            .unwrap_or(PreviewState::Unavailable);
+            let content = Some((title, state));
+            let changed = s.preview_content != content;
+            s.preview_content = content;
+            changed
+        })
+        .unwrap_or(false);
+    if changed || !shown {
+        unsafe {
+            let _ = InvalidateRect(Some(pv_hwnd), None, false);
+        }
+    }
+}
+
+/// Shows the recorded window live in the switcher's Record tab (or says why not), and
+/// repaints the switcher only when that changed.
+fn sync_record_thumb(storage: &Rc<HudStorage>) {
+    let (sw_hwnd, visible, preview, rect) = {
+        let s = unsafe { &*storage.inner.get() };
+        let rect = compute_switcher_layout(&s.model, s.switcher.scale)
+            .2
+            .into_iter()
+            .find(|r| r.target == Target::SwitcherRecordPreview)
+            .map(|r| win_rect(r.rect));
+        (
+            s.switcher.hwnd,
+            s.model.record_tab_preview_visible(),
+            s.model.recording_preview(),
+            rect,
+        )
+    };
+    if sw_hwnd.is_invalid() {
+        return;
+    }
+    let visible = visible && unsafe { IsWindowVisible(sw_hwnd).as_bool() };
+    let (want, paused) = match (visible, preview, rect) {
+        (true, Some(RecordingPreview::Live { hwnd, .. }), Some(r)) => {
+            (Some((window_hwnd(hwnd), r)), false)
+        }
+        (true, Some(RecordingPreview::PrivacyPaused { .. }), _) => (None, true),
+        _ => (None, false),
+    };
+    let changed = storage
+        .with_mut(|s| {
+            let state = sync_thumb(
+                &mut s.switcher_thumb,
+                &mut s.switcher_thumb_want,
+                s.switcher_thumb_state,
+                sw_hwnd,
+                want,
+            );
+            let state = if paused {
+                Some(PreviewState::PrivacyPaused)
+            } else {
+                state
+            };
+            let changed = s.switcher_thumb_state != state;
+            s.switcher_thumb_state = state;
+            changed
+        })
+        .unwrap_or(false);
+    if changed {
+        unsafe {
+            let _ = InvalidateRect(Some(sw_hwnd), None, false);
+        }
+    }
+}
+
+/// Shows the recorded window live in the bar's PiP flyout while it is hovered (or says why
+/// not), and repaints the flyout only when that changed.
+fn sync_pip_thumb(storage: &Rc<HudStorage>) {
+    let (pip_hwnd, hovered, preview, scale) = {
+        let s = unsafe { &*storage.inner.get() };
+        (
+            s.pip.hwnd,
+            s.model.pip_hovered,
+            s.model.recording_preview(),
+            s.pip.scale,
+        )
+    };
+    if pip_hwnd.is_invalid() {
+        return;
+    }
+    let active = hovered && unsafe { IsWindowVisible(pip_hwnd).as_bool() };
+    let (want, paused) = match (active, preview) {
+        (true, Some(RecordingPreview::Live { hwnd, .. })) => (
+            Some((window_hwnd(hwnd), win_rect(compute_pip_layout(scale).2))),
+            false,
+        ),
+        (true, Some(RecordingPreview::PrivacyPaused { .. })) => (None, true),
+        _ => (None, false),
+    };
+    let changed = storage
+        .with_mut(|s| {
+            let state = sync_thumb(
+                &mut s.pip_thumb,
+                &mut s.pip_thumb_want,
+                s.pip_thumb_state,
+                pip_hwnd,
+                want,
+            );
+            let state = if paused {
+                Some(PreviewState::PrivacyPaused)
+            } else {
+                state
+            };
+            let changed = s.pip_thumb_state != state;
+            s.pip_thumb_state = state;
+            changed
+        })
+        .unwrap_or(false);
+    if changed {
+        unsafe {
+            let _ = InvalidateRect(Some(pip_hwnd), None, false);
+        }
     }
 }
 
@@ -1859,8 +2248,9 @@ fn reload_control_center_icons(storage: &Rc<HudStorage>) {
 
 fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
     let new_theme = Theme::from_system();
-    let (cc, pill, pip, switcher) = {
+    let (cc, pill, pip, switcher, preview) = {
         let mut out = (
+            HWND::default(),
             HWND::default(),
             HWND::default(),
             HWND::default(),
@@ -1868,7 +2258,13 @@ fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
         );
         storage.with_mut(|s| {
             s.theme = new_theme;
-            out = (s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd);
+            out = (
+                s.cc.hwnd,
+                s.pill.hwnd,
+                s.pip.hwnd,
+                s.switcher.hwnd,
+                s.preview.hwnd,
+            );
         });
         out
     };
@@ -1876,6 +2272,7 @@ fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
     let pill_ac = (!pill.is_invalid()).then(|| style_acrylic_popup(pill, new_theme.is_dark));
     let pip_ac = (!pip.is_invalid()).then(|| style_acrylic_popup(pip, new_theme.is_dark));
     let sw_ac = (!switcher.is_invalid()).then(|| style_acrylic_popup(switcher, new_theme.is_dark));
+    let pv_ac = (!preview.is_invalid()).then(|| style_acrylic_popup(preview, new_theme.is_dark));
 
     storage.with_mut(|s| {
         if let Some(v) = cc_mica {
@@ -1890,10 +2287,13 @@ fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
         if let Some(v) = sw_ac {
             s.switcher.has_backdrop = v;
         }
+        if let Some(v) = pv_ac {
+            s.preview.has_backdrop = v;
+        }
     });
     reload_control_center_icons(storage);
 
-    for hwnd in [cc, pill, pip, switcher] {
+    for hwnd in [cc, pill, pip, switcher, preview] {
         if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -2325,7 +2725,12 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 .max((CC_MIN_LOGICAL_H * scale).round() as i32);
             LRESULT(0)
         }
-        WM_MOUSEACTIVATE if matches!(kind, SurfaceKind::FloatingPill | SurfaceKind::PipFlyout) => {
+        WM_MOUSEACTIVATE
+            if matches!(
+                kind,
+                SurfaceKind::FloatingPill | SurfaceKind::PipFlyout | SurfaceKind::PreviewFlyout
+            ) =>
+        {
             LRESULT(MA_NOACTIVATE as isize)
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -2347,10 +2752,21 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_PAINT => {
+            // The thumbnail states this surface paints are brought up to date first (outside
+            // `with_mut`), so the paint below already shows them: a change invalidates the
+            // window, which BeginPaint validates again, so it never loops.
+            match kind {
+                SurfaceKind::QuickSwitcher => sync_record_thumb(&storage),
+                SurfaceKind::PipFlyout => sync_pip_thumb(&storage),
+                _ => {}
+            }
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             storage.with_mut(|s| s.paint_surface(kind, hdc));
             let _ = EndPaint(hwnd, &ps);
+            if kind == SurfaceKind::QuickSwitcher {
+                sync_switcher_preview(&storage);
+            }
             LRESULT(0)
         }
         WM_SIZE if kind == SurfaceKind::ControlCenter => {
@@ -2447,6 +2863,11 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     });
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
+                // Sized and placed from the switcher's scale by `sync_switcher_preview`.
+                SurfaceKind::PreviewFlyout => {
+                    storage.with_mut(|s| s.preview.dib = None);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
             }
             LRESULT(0)
         }
@@ -2475,7 +2896,9 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             if wp.0 == 0
                 && matches!(
                     kind,
-                    SurfaceKind::ControlCenter | SurfaceKind::QuickSwitcher
+                    SurfaceKind::ControlCenter
+                        | SurfaceKind::QuickSwitcher
+                        | SurfaceKind::PreviewFlyout
                 ) =>
         {
             storage.with_mut(|s| {
@@ -2519,6 +2942,24 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             });
             apply_post_actions(&storage, post);
             LRESULT(0)
+        }
+        // The preview flyout is layered and mouse-transparent, so it should never get input;
+        // if it does, it must not touch the switcher's hover or focus.
+        WM_MOUSEMOVE
+        | WM_MOUSELEAVE
+        | WM_LBUTTONDOWN
+        | WM_LBUTTONUP
+        | WM_CAPTURECHANGED
+        | WM_SYSKEYDOWN
+        | WM_SYSCHAR
+        | WM_KEYDOWN
+        | WM_CHAR
+        | WM_IME_STARTCOMPOSITION
+        | WM_IME_COMPOSITION
+        | WM_IME_ENDCOMPOSITION
+            if kind == SurfaceKind::PreviewFlyout =>
+        {
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_MOUSEMOVE => {
             if kind == SurfaceKind::PipFlyout {
@@ -4066,7 +4507,7 @@ mod tests {
             .into_iter()
             .map(|id| HWND(id.0 as usize as *mut c_void))
             .collect();
-        assert!(hwnds.len() >= 4, "expected at least 4 HUD windows");
+        assert!(hwnds.len() >= 5, "expected at least 5 HUD windows");
         assert!(hwnds.contains(&cc_hwnd));
 
         // Every HUD window must enforce WDA_EXCLUDEFROMCAPTURE.
@@ -4277,5 +4718,301 @@ mod tests {
         for hwnd in hwnds {
             assert!(!unsafe { IsWindow(Some(hwnd)).as_bool() });
         }
+    }
+
+    /// A HUD whose window list is one window — a real red popup — with `decision`. The HUD
+    /// windows may be screen-sampled (not excluded from capture).
+    #[cfg(feature = "win-integration")]
+    fn preview_hud(
+        decision: core_domain::PrivacyDecision,
+    ) -> (HudWindowSet, crate::thumbnail::tests::SolidWindow) {
+        use crate::model::PickerWindowEntry;
+        use crate::thumbnail::tests::{dpi_aware_thread, solid_window, RED};
+        use core_domain::WindowInfo;
+        use windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE;
+
+        dpi_aware_thread();
+        let source = solid_window(RED, 40, 40, 300, 200, WINDOW_EX_STYLE(0));
+        let mut model = UiModel::new_for_test();
+        model.config.privacy.hide_hud_from_capture = false;
+        model.config.privacy.switcher_show_blocked = true;
+        model.windows = vec![PickerWindowEntry {
+            info: WindowInfo {
+                id: WindowId(source.hwnd.0 as usize as u64),
+                title: "Red test window".to_string(),
+                process_name: "redtest.exe".to_string(),
+                class_name: "TestClass".to_string(),
+                width: 300,
+                height: 200,
+                is_minimized: false,
+            },
+            decision,
+            is_active_primary: false,
+            is_active_secondary: false,
+        }];
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        (hud, source)
+    }
+
+    /// Samples a screen point until `ok` holds or a second passes, without pumping messages:
+    /// a pump would let a real mouse move or another test's window (taking the foreground,
+    /// which closes the switcher) change what the test set up.
+    #[cfg(feature = "win-integration")]
+    fn wait_for_pixel_unpumped(x: i32, y: i32, ok: impl Fn((u8, u8, u8)) -> bool) -> (u8, u8, u8) {
+        use std::time::{Duration, Instant};
+        let until = Instant::now() + Duration::from_secs(1);
+        loop {
+            let px = crate::thumbnail::tests::screen_pixel(x, y);
+            if ok(px) || Instant::now() >= until {
+                return px;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(feature = "win-integration")]
+    fn preview_state_of(hud: &HudWindowSet) -> (HWND, bool, bool, Option<(String, PreviewState)>) {
+        let s = unsafe { &*hud.storage.inner.get() };
+        (
+            s.preview.hwnd,
+            unsafe { IsWindowVisible(s.preview.hwnd).as_bool() },
+            s.preview_thumb.is_registered(),
+            s.preview_content.clone(),
+        )
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn hovering_a_switcher_row_shows_the_preview_flyout_beside_the_switcher() {
+        use crate::layout::{compute_preview_flyout_layout, place_preview_flyout, PREVIEW_GAP};
+        use crate::thumbnail::tests::screen_lock;
+        use windows::Win32::Graphics::Gdi::UpdateWindow;
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+        let _screen = screen_lock();
+        let (mut hud, source) = preview_hud(core_domain::PrivacyDecision::Allowed);
+        hud.open_switcher_in_mode(SwitcherMode::Present);
+        let (preview_hwnd, visible, registered, _) = preview_state_of(&hud);
+        assert!(!visible, "no row hovered or focused yet: no flyout");
+        assert!(!registered);
+
+        hud.model_mut().hover = Some(Target::SwitcherSelectSafe(0));
+        hud.invalidate_all();
+        sync_switcher_preview(&hud.storage);
+
+        let (_, visible, registered, content) = preview_state_of(&hud);
+        assert!(visible, "hovering a safe row shows the flyout");
+        assert!(registered, "the flyout carries the window's thumbnail");
+        assert_eq!(
+            content,
+            Some(("Red test window".to_string(), PreviewState::Live))
+        );
+
+        // Beside the switcher, centred on the hovered row, inside the work area.
+        let (sw_hwnd, scale, row) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            let row = compute_switcher_layout(&s.model, s.switcher.scale)
+                .2
+                .into_iter()
+                .find(|r| r.target == Target::SwitcherSelectSafe(0))
+                .expect("row 0")
+                .rect;
+            (s.switcher.hwnd, s.switcher.scale, row)
+        };
+        let rect_of = |h: HWND| {
+            let mut rc = RECT::default();
+            unsafe { GetWindowRect(h, &mut rc).expect("GetWindowRect") };
+            rc
+        };
+        let sw = rect_of(sw_hwnd);
+        let pv = rect_of(preview_hwnd);
+        let (fw, fh, image, _) = compute_preview_flyout_layout(scale);
+        let (fw, fh) = (fw as i32, fh as i32);
+        assert_eq!((pv.right - pv.left, pv.bottom - pv.top), (fw, fh));
+        let (work, _) = monitor_work_and_scale_for_hwnd(sw_hwnd);
+        let gap = (PREVIEW_GAP * scale).round() as i32;
+        let row_mid = sw.top + (row.y + row.height / 2.0).round() as i32;
+        let expected = place_preview_flyout(
+            (sw.left, sw.top, sw.right, sw.bottom),
+            row_mid,
+            (fw, fh),
+            work,
+            gap,
+        );
+        assert_eq!((pv.left, pv.top), expected);
+        if sw.right + gap + fw <= work.2 {
+            assert_eq!(
+                pv.left,
+                sw.right + gap,
+                "right of the switcher when it fits"
+            );
+        }
+
+        // It never takes focus or the mouse.
+        let ex = unsafe { GetWindowLongW(preview_hwnd, GWL_EXSTYLE) } as u32;
+        assert_ne!(ex & WS_EX_NOACTIVATE.0, 0);
+        assert_ne!(ex & WS_EX_TRANSPARENT.0, 0);
+        assert_ne!(unsafe { GetForegroundWindow() }, preview_hwnd);
+
+        // Windows composes the red window onto the (acrylic) flyout's image box.
+        let (cx, cy) = (
+            pv.left + (image.x + image.width / 2.0).round() as i32,
+            pv.top + (image.y + image.height / 2.0).round() as i32,
+        );
+        let src = rect_of(source.hwnd);
+        assert!(
+            !(src.left..src.right).contains(&cx) || !(src.top..src.bottom).contains(&cy),
+            "the sample point must not be on the red source itself"
+        );
+        unsafe {
+            let _ = UpdateWindow(preview_hwnd);
+        }
+        let (r, g, b) = wait_for_pixel_unpumped(cx, cy, |(r, g, b)| r > 200 && g < 60 && b < 60);
+        assert!(
+            r > 200 && g < 60 && b < 60,
+            "thumbnail not composed on the acrylic flyout: {r},{g},{b}"
+        );
+
+        hud.model_mut().hover = None;
+        hud.invalidate_all();
+        let (_, visible, registered, content) = preview_state_of(&hud);
+        assert!(!visible, "no hovered row: flyout hidden");
+        assert!(!registered);
+        assert_eq!(content, None);
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn locked_rows_never_show_the_preview_flyout() {
+        let (mut hud, _source) = preview_hud(core_domain::PrivacyDecision::Blocked {
+            rule_id: core_domain::RuleId::Process(0),
+            label: "redtest.exe".to_string(),
+        });
+        hud.open_switcher_in_mode(SwitcherMode::Present);
+        {
+            let s = unsafe { &*hud.storage.inner.get() };
+            assert!(compute_switcher_layout(&s.model, s.switcher.scale)
+                .2
+                .iter()
+                .any(|r| r.target == Target::SwitcherUnlockBlocked(0)));
+        }
+
+        hud.model_mut().hover = Some(Target::SwitcherUnlockBlocked(0));
+        hud.invalidate_all();
+        sync_switcher_preview(&hud.storage);
+        let (_, visible, registered, content) = preview_state_of(&hud);
+        assert!(!visible, "a locked row is never previewed");
+        assert!(!registered);
+        assert_eq!(content, None);
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn closing_the_switcher_hides_the_preview_flyout() {
+        let (mut hud, _source) = preview_hud(core_domain::PrivacyDecision::Allowed);
+        hud.open_switcher_in_mode(SwitcherMode::Present);
+        hud.model_mut().keyboard_focus = Some(Target::SwitcherSelectSafe(0));
+        hud.invalidate_all();
+        let (_, visible, registered, _) = preview_state_of(&hud);
+        assert!(visible, "the keyboard-focused row is previewed");
+        assert!(registered);
+
+        hud.close_switcher();
+        let (_, visible, registered, content) = preview_state_of(&hud);
+        assert!(!visible, "the flyout hides with the switcher");
+        assert!(!registered);
+        assert_eq!(content, None);
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn record_tab_thumbnail_unregisters_while_the_stop_confirm_card_is_open() {
+        use crate::model::{RecordConfirm, RecordUiStatus};
+        use windows::Win32::Graphics::Gdi::UpdateWindow;
+
+        let (mut hud, source) = preview_hud(core_domain::PrivacyDecision::Allowed);
+        let source_id = WindowId(source.hwnd.0 as usize as u64);
+        hud.model_mut().record_status = RecordUiStatus::Recording {
+            hwnd: source_id,
+            title: "Red test window".to_string(),
+            elapsed_ms: 1_000,
+        };
+        hud.open_switcher_in_mode(SwitcherMode::Record);
+        let sw_hwnd = unsafe { (*hud.storage.inner.get()).switcher.hwnd };
+        let thumb = |hud: &HudWindowSet| {
+            let s = unsafe { &*hud.storage.inner.get() };
+            (s.switcher_thumb.is_registered(), s.switcher_thumb_state)
+        };
+        let repaint = |hud: &HudWindowSet| {
+            hud.invalidate_all();
+            unsafe {
+                let _ = UpdateWindow(sw_hwnd);
+            }
+        };
+
+        repaint(&hud);
+        assert_eq!(thumb(&hud), (true, Some(PreviewState::Live)));
+
+        hud.model_mut().record_confirm = Some(RecordConfirm::Stop);
+        repaint(&hud);
+        assert_eq!(thumb(&hud), (false, None), "the card must not be covered");
+
+        hud.model_mut().record_confirm = None;
+        repaint(&hud);
+        assert_eq!(thumb(&hud), (true, Some(PreviewState::Live)));
+
+        // Auto-paused for privacy: no live image, only the paused state.
+        hud.model_mut().record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: source_id,
+            title: "Red test window".to_string(),
+            elapsed_ms: 2_000,
+            rule_label: "redtest.exe".to_string(),
+        };
+        repaint(&hud);
+        assert_eq!(thumb(&hud), (false, Some(PreviewState::PrivacyPaused)));
+
+        hud.close_switcher();
+        assert_eq!(thumb(&hud), (false, None));
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn pip_flyout_shows_the_recorded_window_only_while_hovered() {
+        use crate::model::RecordUiStatus;
+        use windows::Win32::Graphics::Gdi::UpdateWindow;
+
+        let (mut hud, source) = preview_hud(core_domain::PrivacyDecision::Allowed);
+        hud.model_mut().record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(source.hwnd.0 as usize as u64),
+            title: "Red test window".to_string(),
+            elapsed_ms: 1_000,
+        };
+        hud.show_pill();
+        let pip_hwnd = unsafe { (*hud.storage.inner.get()).pip.hwnd };
+        let thumb = |hud: &HudWindowSet| {
+            let s = unsafe { &*hud.storage.inner.get() };
+            (s.pip_thumb.is_registered(), s.pip_thumb_state)
+        };
+
+        hud.model_mut().pip_hovered = true;
+        hud.invalidate_all();
+        unsafe {
+            let _ = UpdateWindow(pip_hwnd);
+        }
+        assert!(unsafe { IsWindowVisible(pip_hwnd).as_bool() });
+        assert_eq!(thumb(&hud), (true, Some(PreviewState::Live)));
+
+        // New output frames repaint the flyout; the registration stays the same.
+        hud.set_pip_frame(Some(vec![0u8; 240 * 135 * 4]));
+        unsafe {
+            let _ = UpdateWindow(pip_hwnd);
+        }
+        assert_eq!(thumb(&hud), (true, Some(PreviewState::Live)));
+
+        hud.model_mut().pip_hovered = false;
+        hud.invalidate_all();
+        assert!(!unsafe { IsWindowVisible(pip_hwnd).as_bool() });
+        assert_eq!(thumb(&hud), (false, None));
     }
 }

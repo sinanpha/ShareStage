@@ -4,10 +4,6 @@
 //! the app never copies pixels. A slot re-registers only when its source (or
 //! destination) window changes, and otherwise just moves the image.
 
-// The HUD surfaces start using the slot in the later window-preview tasks; until then
-// only the integration tests do.
-#![cfg_attr(not(all(test, feature = "win-integration")), allow(dead_code))]
-
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
@@ -57,16 +53,17 @@ impl ThumbSlot {
         }
     }
 
+    #[cfg(all(test, feature = "win-integration"))]
     pub(crate) fn is_registered(&self) -> bool {
         self.current.is_some()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "win-integration"))]
     fn handle_for_test(&self) -> isize {
         self.current.as_ref().map_or(0, |r| r.handle)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "win-integration"))]
     fn shown_at_for_test(&self) -> Option<RECT> {
         self.current.as_ref().and_then(|r| r.shown_at)
     }
@@ -159,8 +156,9 @@ fn is_cloaked(hwnd: HWND) -> bool {
     cloaked != 0
 }
 
+/// Real-window helpers, also used by the HUD window tests.
 #[cfg(all(test, feature = "win-integration"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::menu::{app_hinstance, to_wide_nul};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -190,13 +188,13 @@ mod tests {
     const DEST_Y: i32 = 420;
 
     /// These tests put topmost windows at the same place and sample the screen there.
-    fn screen_lock() -> MutexGuard<'static, ()> {
+    pub(crate) fn screen_lock() -> MutexGuard<'static, ()> {
         static SCREEN: Mutex<()> = Mutex::new(());
         SCREEN.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    const RED: COLORREF = COLORREF(0x0000_00FF);
-    const GRAY: COLORREF = COLORREF(0x0080_8080);
+    pub(crate) const RED: COLORREF = COLORREF(0x0000_00FF);
+    pub(crate) const GRAY: COLORREF = COLORREF(0x0080_8080);
     const IMAGE_BOX: RECT = RECT {
         left: 10,
         top: 10,
@@ -205,14 +203,14 @@ mod tests {
     };
 
     /// A solid-colour popup with its own class and brush, all released on drop.
-    struct SolidWindow {
-        hwnd: HWND,
+    pub(crate) struct SolidWindow {
+        pub(crate) hwnd: HWND,
         class: Vec<u16>,
         brush: HBRUSH,
     }
 
     impl SolidWindow {
-        fn destroy(&mut self) {
+        pub(crate) fn destroy(&mut self) {
             if !self.hwnd.is_invalid() {
                 unsafe {
                     let _ = DestroyWindow(self.hwnd);
@@ -234,13 +232,13 @@ mod tests {
     }
 
     /// Physical pixels everywhere: windows, sampling and DWM rects agree on this thread.
-    fn dpi_aware_thread() {
+    pub(crate) fn dpi_aware_thread() {
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
     }
 
-    fn pump(duration: Duration) {
+    pub(crate) fn pump(duration: Duration) {
         let until = Instant::now() + duration;
         while Instant::now() < until {
             let mut msg = MSG::default();
@@ -263,7 +261,7 @@ mod tests {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
-    fn solid_window(
+    pub(crate) fn solid_window(
         color: COLORREF,
         x: i32,
         y: i32,
@@ -311,7 +309,7 @@ mod tests {
         }
     }
 
-    fn screen_pixel(x: i32, y: i32) -> (u8, u8, u8) {
+    pub(crate) fn screen_pixel(x: i32, y: i32) -> (u8, u8, u8) {
         unsafe {
             let screen = GetDC(None);
             let mem = CreateCompatibleDC(Some(screen));
@@ -328,7 +326,7 @@ mod tests {
     }
 
     /// The screen point at the centre of `hwnd`'s client area.
-    fn client_centre_on_screen(hwnd: HWND, w: i32, h: i32) -> (i32, i32) {
+    pub(crate) fn client_centre_on_screen(hwnd: HWND, w: i32, h: i32) -> (i32, i32) {
         let mut pt = POINT { x: w / 2, y: h / 2 };
         unsafe {
             let _ = ClientToScreen(hwnd, &mut pt);
@@ -337,7 +335,11 @@ mod tests {
     }
 
     /// Samples the point until `ok` holds or a second passes; returns the last sample.
-    fn wait_for_pixel(x: i32, y: i32, ok: impl Fn((u8, u8, u8)) -> bool) -> (u8, u8, u8) {
+    pub(crate) fn wait_for_pixel(
+        x: i32,
+        y: i32,
+        ok: impl Fn((u8, u8, u8)) -> bool,
+    ) -> (u8, u8, u8) {
         let until = Instant::now() + Duration::from_secs(1);
         loop {
             let px = screen_pixel(x, y);

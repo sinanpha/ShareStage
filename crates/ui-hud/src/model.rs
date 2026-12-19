@@ -673,8 +673,6 @@ impl UiModel {
 
     /// Whether a live image of `entry` may be shown in the switcher: it is allowed by every
     /// rule (a temporary unlock does not count) and its app is not hidden.
-    // Task 5 (the flyout) is the first non-test caller.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_previewable(&self, entry: &PickerWindowEntry) -> bool {
         entry.decision == PrivacyDecision::Allowed
             && self.unlock_rule(entry).is_none()
@@ -683,7 +681,6 @@ impl UiModel {
 
     /// The window the switcher flyout previews: the hovered safe row, else the safe row
     /// with keyboard focus. A hovered row that cannot be previewed yields `None` (no fallback).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn switcher_preview_entry(&self) -> Option<&PickerWindowEntry> {
         if self.record_confirm.is_some() || self.dialog != DialogState::None {
             return None;
@@ -705,7 +702,6 @@ impl UiModel {
     }
 
     /// What the recording preview shows, if a recording is running or auto-paused.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn recording_preview(&self) -> Option<RecordingPreview> {
         match &self.record_status {
             RecordUiStatus::Recording { hwnd, title, .. } => Some(RecordingPreview::Live {
@@ -723,7 +719,6 @@ impl UiModel {
 
     /// Whether the Record tab shows its recording thumbnail. DWM draws the thumbnail above
     /// our own painting, so it must go while a confirm card or dialog is open.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record_tab_preview_visible(&self) -> bool {
         self.switcher_mode == SwitcherMode::Record
             && self.recording_preview().is_some()

@@ -46,8 +46,6 @@ pub enum RecordingPreview {
 }
 
 /// The text a preview box shows instead of a live image; `None` while it is live.
-// Task 5 (the flyout and Record tab surfaces) is the first non-test caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn placeholder_text(state: PreviewState) -> Option<&'static str> {
     placeholder_text_in(state, strings::language())
 }

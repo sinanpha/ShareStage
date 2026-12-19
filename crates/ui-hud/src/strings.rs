@@ -556,8 +556,6 @@ pub fn switcher_recording_status(title: &str, elapsed: &str) -> String {
 }
 
 /// Formats the bar's recording label (`"Đang quay: {title}"`).
-// Task 5 (the bar painter) is the first non-test caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn pill_recording_label(title: &str) -> String {
     PILL_RECORDING_TEMPLATE.replace("{title}", title)
 }

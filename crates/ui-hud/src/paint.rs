@@ -262,6 +262,22 @@ fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
 /// The `Record` half of the switcher's mode tabs: its name, or the recording's state in its place
 /// (elapsed time while recording or auto-paused, "saving" while finalizing), so the state stays
 /// visible from the `Present` tab too.
+/// Whether the user pause's blink is in its off phase (the elapsed text is skipped).
+fn timer_blinked_off(model: &UiModel) -> bool {
+    model.record_user_paused
+        && !model.record_blink_on
+        && matches!(model.record_status, RecordUiStatus::Recording { .. })
+}
+
+/// The record chip's timer ink: transparent in the blink's off phase so the layout holds.
+fn timer_ink(model: &UiModel, cx: &PaintCtx<'_>) -> Rgba {
+    if timer_blinked_off(model) {
+        [0, 0, 0, 0]
+    } else {
+        cx.pal.text
+    }
+}
+
 fn record_tab_label(status: &RecordUiStatus) -> String {
     match status {
         RecordUiStatus::Recording { elapsed_ms, .. }
@@ -293,6 +309,15 @@ fn switcher_record_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
         );
     }
     match &model.record_status {
+        RecordUiStatus::Recording {
+            title, elapsed_ms, ..
+        } if model.record_user_paused => (
+            strings::switcher_record_user_paused_status(
+                title,
+                &strings::format_elapsed_hms(*elapsed_ms),
+            ),
+            cx.pal.text2,
+        ),
         RecordUiStatus::Recording {
             title, elapsed_ms, ..
         } => (
@@ -2666,7 +2691,10 @@ pub fn paint_floating_pill(
 fn pill_status_label(model: &UiModel, compact: bool, pal: &Palette) -> (String, Rgba) {
     if let Some(preview) = model.recording_preview() {
         let (RecordingPreview::Live { title, .. } | RecordingPreview::PrivacyPaused { title }) =
-            preview;
+            preview.clone();
+        if model.record_user_paused && matches!(preview, RecordingPreview::Live { .. }) {
+            return (strings::pill_record_paused_label(&title), pal.text);
+        }
         return (strings::pill_recording_label(&title), pal.text);
     }
     match &model.stage_state {
@@ -2714,14 +2742,14 @@ fn pill_status_label(model: &UiModel, compact: bool, pal: &Palette) -> (String, 
 /// otherwise the stage state's colour.
 fn pill_status_dot_color(model: &UiModel, cx: &PaintCtx<'_>) -> Rgba {
     match &model.record_status {
-        RecordUiStatus::Recording { .. } => {
+        RecordUiStatus::Recording { .. } if !model.record_user_paused => {
             if cx.is_dark {
                 RECORD_RED_DARK_DOT
             } else {
                 RECORD_RED
             }
         }
-        RecordUiStatus::AutoPausedPrivacy { .. } => {
+        RecordUiStatus::Recording { .. } | RecordUiStatus::AutoPausedPrivacy { .. } => {
             if cx.is_dark {
                 STATUS_FROZEN
             } else {
@@ -2898,7 +2926,7 @@ fn paint_pill_controls(
                         color: red_fg,
                     },
                     &elapsed,
-                    cx.pal.text,
+                    timer_ink(model, cx),
                 );
             }
             RecordUiStatus::AutoPausedPrivacy { elapsed_ms, .. } => {
@@ -2943,6 +2971,23 @@ fn paint_pill_controls(
             }
             RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => {}
         }
+    }
+
+    if let Some(r) = find_rect(rects, Target::PillRecordPause) {
+        draw_lit_toggle(
+            pm,
+            cx,
+            r,
+            Target::PillRecordPause,
+            model.record_user_paused,
+            matches!(model.record_status, RecordUiStatus::Finalizing),
+            if model.record_user_paused {
+                GLYPH_PLAY
+            } else {
+                GLYPH_PAUSE
+            },
+            "",
+        );
     }
 
     if let Some(r) = find_rect(rects, Target::PillRecordMic) {
@@ -3504,6 +3549,12 @@ fn draw_mode_tabs(
         } else {
             record_tab_label(&model.record_status)
         };
+        // While the user pause blinks the timer off, the mark stays and the digits go.
+        let ink = if target == Target::SwitcherTabRecord && timer_blinked_off(model) {
+            [0, 0, 0, 0]
+        } else {
+            ink
+        };
         match mark {
             Some(mark) => draw_leading_mark_text_centered(pm, cx, half, bfs, mark, &label, ink),
             None => {
@@ -3637,6 +3688,23 @@ fn paint_quick_switcher_inner(
             }
 
             let saving = matches!(model.record_status, RecordUiStatus::Finalizing);
+            if let Some(pause_r) = find_rect(rects, Target::SwitcherHeaderPauseRecord) {
+                let paused = model.record_user_paused;
+                draw_lit_toggle(
+                    pm,
+                    &cx,
+                    pause_r,
+                    Target::SwitcherHeaderPauseRecord,
+                    paused,
+                    saving,
+                    if paused { GLYPH_PLAY } else { GLYPH_PAUSE },
+                    if paused {
+                        strings::RECORD_RESUME.get()
+                    } else {
+                        strings::RECORD_PAUSE.get()
+                    },
+                );
+            }
             if let Some(mic_r) = find_rect(rects, Target::SwitcherToggleMic) {
                 let mic_on = model.config.recording.capture_mic;
                 let label = if mic_on {
@@ -5388,5 +5456,150 @@ mod tests {
             })
         });
         assert!(text_found, "hint text should start right of the thumbnail");
+    }
+
+    fn paused_deck() -> UiModel {
+        let mut m = UiModel::new_for_test();
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(7),
+            title: "Deck".to_string(),
+            elapsed_ms: 83_000,
+        };
+        m.record_user_paused = true;
+        m
+    }
+
+    #[test]
+    fn bar_label_and_dot_show_the_user_pause() {
+        use crate::strings::Lang;
+        for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
+            let mut m = paused_deck();
+            let cx = PaintCtx::new(&theme, &m, 1.0);
+            // One read, compared against some language's copy (the language is global).
+            let (label, _) = pill_status_label(&m, false, &theme.palette);
+            assert!(
+                Lang::ALL.iter().any(|&l| label
+                    == strings::PILL_RECORD_PAUSED_TEMPLATE
+                        .in_lang(l)
+                        .replace("{title}", "Deck")),
+                "paused label: {label}"
+            );
+            let amber = if theme.is_dark {
+                STATUS_FROZEN
+            } else {
+                CAUTION_AMBER_LIGHT
+            };
+            assert_eq!(pill_status_dot_color(&m, &cx), amber);
+            // Without the pause the dot is record red.
+            m.record_user_paused = false;
+            let cx = PaintCtx::new(&theme, &m, 1.0);
+            assert_ne!(pill_status_dot_color(&m, &cx), amber);
+            // Privacy wins: the label and dot are the privacy ones, pause or not.
+            let privacy = |paused: bool| {
+                let mut p = UiModel::new_for_test();
+                p.record_status = RecordUiStatus::AutoPausedPrivacy {
+                    hwnd: WindowId(7),
+                    title: "Deck".to_string(),
+                    elapsed_ms: 1,
+                    rule_label: "r".to_string(),
+                };
+                p.record_user_paused = paused;
+                p
+            };
+            let (a, b) = (privacy(false), privacy(true));
+            assert_eq!(
+                pill_status_label(&a, false, &theme.palette),
+                pill_status_label(&b, false, &theme.palette)
+            );
+            assert_eq!(
+                pill_status_dot_color(&a, &PaintCtx::new(&theme, &a, 1.0)),
+                pill_status_dot_color(&b, &PaintCtx::new(&theme, &b, 1.0))
+            );
+        }
+    }
+
+    fn paint_bar(m: &UiModel, theme: &Theme) -> (Pixmap, Vec<LayoutRect>) {
+        let (pw, ph, rects) = compute_pill_layout(m, 1.0);
+        let mut pm = Pixmap::new(pw as u32, ph as u32).unwrap();
+        paint_floating_pill(&mut pm.as_mut(), m, &rects, theme, false, 1.0);
+        (pm, rects)
+    }
+
+    fn region(pm: &Pixmap, r: RectF) -> Vec<u8> {
+        let mut out = Vec::new();
+        for y in (r.y as u32)..((r.y + r.height) as u32) {
+            for x in (r.x as u32)..((r.x + r.width) as u32) {
+                let p = pm.pixel(x, y).unwrap();
+                out.extend([p.red(), p.green(), p.blue(), p.alpha()]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn paused_timer_blinks_off_on_the_off_phase() {
+        for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
+            let mut m = paused_deck();
+            m.record_blink_on = true;
+            let (on, rects) = paint_bar(&m, &theme);
+            let chip = find_rect(&rects, Target::PillRecordChip).unwrap();
+            m.record_blink_on = false;
+            let (off, _) = paint_bar(&m, &theme);
+            assert_ne!(region(&on, chip), region(&off, chip), "text blinks off");
+            // Not paused: the blink phase changes nothing.
+            m.record_user_paused = false;
+            m.record_blink_on = true;
+            let (a, _) = paint_bar(&m, &theme);
+            m.record_blink_on = false;
+            let (b, _) = paint_bar(&m, &theme);
+            assert_eq!(region(&a, chip), region(&b, chip));
+        }
+    }
+
+    #[test]
+    fn pause_button_glyph_switches_to_play_while_paused() {
+        for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
+            let mut m = paused_deck();
+            m.record_user_paused = false;
+            let (running, rects) = paint_bar(&m, &theme);
+            let r = find_rect(&rects, Target::PillRecordPause).unwrap();
+            m.record_user_paused = true;
+            let (paused, _) = paint_bar(&m, &theme);
+            assert_ne!(region(&running, r), region(&paused, r));
+            // The Record tab header button changes the same way, and its status line too.
+            m.switcher_mode = SwitcherMode::Record;
+            let (sw, sh, srects) = compute_switcher_layout(&m, 1.0);
+            let sr = find_rect(&srects, Target::SwitcherHeaderPauseRecord).unwrap();
+            let paint = |m: &UiModel| {
+                let mut pm = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut pm.as_mut(), m, &srects, &theme, false, 1.0, None);
+                pm
+            };
+            let p_paused = paint(&m);
+            m.record_user_paused = false;
+            let p_running = paint(&m);
+            assert_ne!(region(&p_paused, sr), region(&p_running, sr));
+        }
+    }
+
+    #[test]
+    fn record_hint_reads_the_user_pause_in_text2() {
+        use crate::strings::Lang;
+        let theme = Theme::dark(DARK_ACCENT);
+        let mut m = paused_deck();
+        let cx = PaintCtx::new(&theme, &m, 1.0);
+        let (hint, color) = switcher_record_hint(&m, &cx);
+        assert_eq!(color, theme.palette.text2);
+        assert!(
+            Lang::ALL.iter().any(|&l| hint
+                == strings::SWITCHER_RECORD_USER_PAUSED_TEMPLATE
+                    .in_lang(l)
+                    .replace("{elapsed}", &strings::format_elapsed_hms(83_000))
+                    .replace("{title}", "Deck")),
+            "hint: {hint}"
+        );
+        m.record_user_paused = false;
+        let cx = PaintCtx::new(&theme, &m, 1.0);
+        assert_eq!(switcher_record_hint(&m, &cx).1, theme.palette.text);
     }
 }

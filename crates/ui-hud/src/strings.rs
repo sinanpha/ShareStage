@@ -366,6 +366,15 @@ define_strings! {
     SWITCHER_BADGE_RECORD_PAUSED = "Tạm dừng" | "Paused" | "已暂停" | "一時停止" | "일시 중지";
     SWITCHER_RECORD_FOOTER_HINT = "Enter: Quay ngay   |   Esc: Đóng" | "Enter: Record   |   Esc: Close" | "Enter：录制   |   Esc：关闭" | "Enter: 録画   |   Esc: 閉じる" | "Enter: 녹화   |   Esc: 닫기";
     SWITCHER_RECORD_SHORTCUT_TEMPLATE = "Phím quay: {chord}" | "Record key: {chord}" | "录制快捷键：{chord}" | "録画キー: {chord}" | "녹화 단축키: {chord}";
+    RECORD_CONFIRM_STOP_TITLE = "Dừng quay và lưu video?" | "Stop recording and save the video?" | "停止录制并保存视频？" | "録画を停止して動画を保存しますか?" | "녹화를 중지하고 동영상을 저장할까요?";
+    RECORD_CONFIRM_STOP_YES = "Dừng và lưu" | "Stop and save" | "停止并保存" | "停止して保存" | "중지하고 저장";
+    RECORD_CONFIRM_REPLACE_TITLE = "Lưu bản đang quay và quay cửa sổ này?" | "Save the current recording and record this window?" | "保存当前录制并录制此窗口？" | "現在の録画を保存して、このウィンドウを録画しますか?" | "현재 녹화를 저장하고 이 창을 녹화할까요?";
+    RECORD_CONFIRM_REPLACE_YES = "Lưu và quay mới" | "Save and start new" | "保存并重新录制" | "保存して新規録画" | "저장하고 새로 녹화";
+    RECORD_CONFIRM_CANCEL = "Tiếp tục quay" | "Keep recording" | "继续录制" | "録画を続ける" | "계속 녹화";
+    SWITCHER_RECORD_JOIN = "Nối" | "Join" | "接续" | "続けて録画" | "이어서";
+    SWITCHER_CHAIN_TOGGLE = "Quay nối" | "Chain" | "接续录制" | "連続録画" | "이어 녹화";
+    TIP_CHAIN_TOGGLE = "Bật: bấm Nối ở cửa sổ khác để quay tiếp vào cùng file" | "On: press Join on another window to keep recording into the same file" | "开启：在其他窗口点“接续”可继续录到同一文件" | "オン: 別のウィンドウで「続けて録画」を押すと同じファイルに録画を続けます" | "켜짐: 다른 창에서 이어서를 누르면 같은 파일에 계속 녹화합니다";
+    SWITCHER_SAVED_LINE = "Đã lưu · {name}" | "Saved · {name}" | "已保存 · {name}" | "保存しました · {name}" | "저장됨 · {name}";
 
     // ContentDialog: Temporary Privacy Unlock & Close Teams Stage Confirm
     DIALOG_UNLOCK_TITLE_TEMPLATE = "Cho phép chiếu {app} trong phiên này" | "Allow presenting {app} this session" | "允许本次会话演示 {app}" | "このセッション中 {app} の表示を許可" | "이번 세션에서 {app} 발표 허용";
@@ -415,6 +424,7 @@ define_strings! {
     NOTICE_RECORD_AUDIO_UNAVAILABLE = "Không thu được âm thanh ứng dụng trên phiên bản Windows này — đang quay chỉ có hình" | "App audio capture is unavailable on this Windows version — recording video only" | "此 Windows 版本不支持录制应用声音 — 当前仅录制画面" | "この Windows バージョンではアプリ音声を収録できません — 映像のみ録画します" | "이 Windows 버전에서는 앱 오디오를 녹음할 수 없어 영상만 녹화합니다";
     NOTICE_RECORD_MIC_UNAVAILABLE = "Không thể thu âm từ micro — tiếp tục quay không có tiếng micro" | "Microphone unavailable — continuing without microphone audio" | "无法采集麦克风声音 — 将在不包含麦克风音频的情况下继续录制" | "マイクを収録できません — マイク音声なしで録画を続けます" | "마이크를 녹음할 수 없어 마이크 오디오 없이 녹화를 계속합니다";
     NOTICE_RECORD_FAILED = "Không thể quay cửa sổ này. Hãy thử lại hoặc kiểm tra quyền ghi file" | "Could not record this window. Try again or check folder write permissions" | "无法录制此窗口。请重试或检查文件夹写入权限" | "このウィンドウを録画できませんでした。やり直すかフォルダーの書き込み権限を確認してください" | "이 창을 녹화할 수 없습니다. 다시 시도하거나 폴더 쓰기 권한을 확인하세요";
+    NOTICE_RECORD_SWITCH_FAILED = "Không chuyển được sang cửa sổ này" | "Could not switch to this window" | "无法切换到此窗口" | "このウィンドウに切り替えられません" | "이 창으로 전환할 수 없습니다";
 }
 
 /// Returns every UI string in both languages, for automated copy checks.

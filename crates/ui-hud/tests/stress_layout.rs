@@ -9,9 +9,9 @@ use core_domain::{
 use tiny_skia::Pixmap;
 use ui_hud::{
     compute_control_center_layout, compute_pill_layout, compute_switcher_layout,
-    layout::control_center_logical_width, paint_control_center, paint_floating_pill,
-    paint_quick_switcher, strings, ControlCenterTab, LayoutRect, PickerWindowEntry, RecordUiStatus,
-    SwitcherMode, Theme, UiModel,
+    layout::control_center_logical_width, model::RecordConfirm, paint_control_center,
+    paint_floating_pill, paint_quick_switcher, strings, ControlCenterTab, LayoutRect,
+    PickerWindowEntry, RecordUiStatus, SwitcherMode, Theme, UiModel,
 };
 
 const SCALES: [f32; 4] = [1.0, 1.25, 1.75, 3.0];
@@ -187,6 +187,13 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                     m.switcher_mode = SwitcherMode::Record;
                     m.record_status = status.clone();
                     m.config.recording.capture_mic = n % 2 == 0;
+                    // Chain on shows "Join" on the other rows; after a save the status line
+                    // ends with "Open folder" (until the next recording).
+                    m.config.recording.chain_mode = n != 10;
+                    m.last_saved_path = Some(PathBuf::from(format!(
+                        r"C:\Videos\ShareStage\{}.mp4",
+                        odd_titles()[4]
+                    )));
 
                     let (sw, sh, srects) = compute_switcher_layout(&m, scale);
                     assert!(
@@ -212,6 +219,52 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                         let mut pm = Pixmap::new(sw.ceil() as u32, sh.ceil() as u32)
                             .expect("sw record pixmap");
                         paint_quick_switcher(&mut pm.as_mut(), &m, &srects, &theme, true, scale);
+                    }
+
+                    // The modal confirm card: its buttons inside the switcher, on top of
+                    // everything (which then takes no focus).
+                    if m.record_status.active_hwnd().is_some() {
+                        m.record_confirm = Some(RecordConfirm::Replace {
+                            hwnd: WindowId(1002),
+                            process_name: "chrome.exe".to_string(),
+                            title: odd_titles()[4].clone(),
+                        });
+                        let (cw, ch, crects) = compute_switcher_layout(&m, scale);
+                        let focusable: Vec<_> = crects
+                            .iter()
+                            .filter(|r| r.focusable)
+                            .map(|r| r.target)
+                            .collect();
+                        assert_eq!(
+                            focusable,
+                            [
+                                ui_hud::Target::RecordConfirmYes,
+                                ui_hud::Target::RecordConfirmNo
+                            ],
+                            "card ({lang:?} n={n} x{scale})"
+                        );
+                        let card: Vec<LayoutRect> =
+                            crects.iter().filter(|r| r.focusable).copied().collect();
+                        check_rects_into(
+                            &format!("sw-card {lang:?} {status_name} n={n} x{scale}"),
+                            &card,
+                            cw,
+                            ch,
+                            &mut local_overlaps,
+                        );
+                        if n == 0 || n == 80 {
+                            let mut pm = Pixmap::new(cw.ceil() as u32, ch.ceil() as u32)
+                                .expect("sw card pixmap");
+                            paint_quick_switcher(
+                                &mut pm.as_mut(),
+                                &m,
+                                &crects,
+                                &theme,
+                                true,
+                                scale,
+                            );
+                        }
+                        m.record_confirm = None;
                     }
 
                     // Also test Present mode header with active recording badge.

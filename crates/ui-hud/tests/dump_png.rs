@@ -6,9 +6,9 @@ use core_domain::{
 use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 use ui_hud::{
     compute_control_center_layout, compute_pill_layout, compute_pip_layout,
-    compute_switcher_layout, paint_control_center, paint_floating_pill, paint_pip_flyout,
-    paint_quick_switcher, ControlCenterTab, DialogState, PipFrameRef, RecordUiStatus, SwitcherMode,
-    Theme, UiModel,
+    compute_switcher_layout, model::RecordConfirm, paint_control_center, paint_floating_pill,
+    paint_pip_flyout, paint_quick_switcher, ControlCenterTab, DialogState, PipFrameRef,
+    RecordUiStatus, SwitcherMode, Theme, UiModel,
 };
 
 const DARK_ACCENT: [u8; 4] = [0x4C, 0xC2, 0xFF, 0xFF];
@@ -252,7 +252,10 @@ fn dump_png() {
                 );
             }
             // While recording, with the bar's mic button on and off.
-            for (mic_on, name) in [(true, "pill_recording"), (false, "pill_recording_mic_off")] {
+            for (mic_on, name) in [
+                (true, "pill_recording_mic_on_lit"),
+                (false, "pill_recording_mic_off"),
+            ] {
                 let mut m = populated_model();
                 m.config.recording.capture_mic = mic_on;
                 m.record_status = RecordUiStatus::Recording {
@@ -300,7 +303,7 @@ fn dump_png() {
                     &out,
                 );
 
-                // Also dump Control Center header with Saved chip.
+                // Also dump the Control Center header for Saved (no chip: it looks like Idle).
                 let cc_rec_w =
                     (ui_hud::layout::control_center_logical_width(&m) * scale).round() as u32;
                 let cc_rects =
@@ -446,6 +449,69 @@ fn dump_png() {
                 save_png_rgba(
                     &out_dir.join(format!(
                         "switcher_record_active-{theme_name}-{scale_name}.png"
+                    )),
+                    &out,
+                );
+            }
+            // Record tab, round 3: chain on while recording ("Dừng" on the recorded row,
+            // "Nối" on the others, mic and chain lit), the stop and replace confirm cards, and
+            // the saved line with a long file name.
+            let recording_model = || {
+                let mut m = populated_model();
+                m.switcher_mode = SwitcherMode::Record;
+                m.config.recording.capture_mic = true;
+                m.config.recording.chain_mode = true;
+                m.record_status = RecordUiStatus::Recording {
+                    hwnd: WindowId(101),
+                    title: sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel"),
+                    elapsed_ms: 83_000,
+                };
+                m
+            };
+            let replace_title = sample("Google Slides: Kế hoạch Q1", "Google Slides: Q1 Roadmap");
+            for (name, confirm) in [
+                ("switcher_record_chain_on_recording", None),
+                ("switcher_record_confirm_stop", Some(RecordConfirm::Stop)),
+                (
+                    "switcher_record_confirm_replace",
+                    Some(RecordConfirm::Replace {
+                        hwnd: WindowId(102),
+                        process_name: "chrome.exe".to_string(),
+                        title: replace_title.clone(),
+                    }),
+                ),
+            ] {
+                let mut m = recording_model();
+                if confirm.is_some() {
+                    m.config.recording.chain_mode = false;
+                    m.keyboard_focus = Some(ui_hud::Target::RecordConfirmYes);
+                }
+                m.record_confirm = confirm;
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("{name}-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+            {
+                let mut m = populated_model();
+                m.switcher_mode = SwitcherMode::Record;
+                m.record_status = RecordUiStatus::Saved {
+                    path: std::path::PathBuf::from(r"C:\Users\Demo\Videos\ShareStage\x.mp4"),
+                };
+                m.last_saved_path = Some(std::path::PathBuf::from(
+                    r"C:\Users\Demo\Videos\ShareStage\Bao_cao_Q4_tong_hop_doanh_thu_toan_cong_ty_2026-12-19_14-05-33.mp4",
+                ));
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!(
+                        "switcher_record_saved_line-{theme_name}-{scale_name}.png"
                     )),
                     &out,
                 );

@@ -12,8 +12,9 @@ use crate::gfx::{
 };
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
-    LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X, PILL_GRIP_W, PILL_GRIP_X,
-    SETTINGS_RECORD_BTN_W, SWITCHER_HINT_ROW_H, SWITCHER_OUTPUT_ROW_H, TITLEBAR_HEIGHT,
+    record_confirm_card_rect, LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X,
+    PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W, SWITCHER_HINT_ROW_H, SWITCHER_OUTPUT_ROW_H,
+    TITLEBAR_HEIGHT,
 };
 use crate::model::{
     ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
@@ -50,6 +51,10 @@ const RADIUS_CONTROL: f32 = 4.0;
 const RADIUS_CARD: f32 = 6.0;
 const RADIUS_OVERLAY: f32 = 8.0;
 
+/// The Record tab's confirm card: inner padding (shared with its layout) and title size.
+const CONFIRM_CARD_PAD: f32 = crate::layout::RECORD_CONFIRM_PAD;
+const CONFIRM_TITLE_FS: f32 = 15.0;
+
 const CLOSE_RED: Rgba = [196, 43, 28, 255];
 const CLOSE_RED_PRESSED: Rgba = [196, 43, 28, 230];
 const WHITE: Rgba = [255, 255, 255, 255];
@@ -74,7 +79,7 @@ const GLYPH_PAUSE: char = '\u{E769}';
 const GLYPH_PLAY: char = '\u{E768}';
 const GLYPH_HIDE: char = '\u{ED1A}';
 const GLYPH_MIC: char = '\u{E720}';
-const GLYPH_MIC_OFF: char = '\u{EC54}';
+const GLYPH_LINK: char = '\u{E71B}';
 const GLYPH_CHECK: char = '\u{E73E}';
 const GLYPH_FOLDER: char = '\u{E8B7}';
 
@@ -273,6 +278,15 @@ fn record_tab_label(status: &RecordUiStatus) -> String {
 /// while active, the privacy pause status while auto-paused, saving while finalizing, and what an
 /// independent recording does otherwise.
 fn switcher_record_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
+    if chain_tip_shown(model) {
+        return (strings::TIP_CHAIN_TOGGLE.get().to_string(), cx.pal.text2);
+    }
+    if let Some(name) = saved_file_name(model) {
+        return (
+            strings::SWITCHER_SAVED_LINE.get().replace("{name}", &name),
+            cx.pal.text,
+        );
+    }
     match &model.record_status {
         RecordUiStatus::Recording {
             title, elapsed_ms, ..
@@ -297,6 +311,224 @@ fn switcher_record_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
             strings::SWITCHER_RECORD_DESC.get().to_string(),
             cx.pal.text3,
         ),
+    }
+}
+
+/// The chain toggle explains itself under the pointer or focus while it is off (once on, the
+/// status comes back so the result of the click shows).
+fn chain_tip_shown(model: &UiModel) -> bool {
+    model.hover.or(model.keyboard_focus) == Some(Target::SwitcherToggleChain)
+        && !model.config.recording.chain_mode
+}
+
+/// The file name of the last saved recording while the Record tab's status line shows it (from
+/// the save until the next recording starts).
+fn saved_file_name(model: &UiModel) -> Option<String> {
+    if model.record_status.is_active() {
+        return None;
+    }
+    let path = model.last_saved_path.as_ref()?;
+    Some(
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+    )
+}
+
+/// The mark leading the Record tab's status line: a green check after a save, the recording
+/// dot / privacy shield while active, nothing for a hint.
+fn record_hint_mark(model: &UiModel, cx: &PaintCtx<'_>) -> Option<LeadingMark> {
+    if chain_tip_shown(model) {
+        return None;
+    }
+    if saved_file_name(model).is_some() {
+        return Some(LeadingMark::Glyph {
+            ch: GLYPH_CHECK,
+            fs: cx.fs(12.0),
+            color: if cx.is_dark {
+                STATUS_LIVE
+            } else {
+                SUCCESS_GREEN_LIGHT
+            },
+        });
+    }
+    record_status_mark(&model.record_status, cx, 4.0 * cx.scale)
+}
+
+/// What a Record-tab row's button does: stop the recording on its own row; with chain mode on
+/// while recording (or privacy-paused), join the recording on other rows; record otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordRowButton {
+    Record,
+    Join,
+    Stop,
+}
+
+fn record_row_button(model: &UiModel, is_rec_row: bool) -> RecordRowButton {
+    if is_rec_row {
+        RecordRowButton::Stop
+    } else if model.config.recording.chain_mode && model.record_status.active_hwnd().is_some() {
+        RecordRowButton::Join
+    } else {
+        RecordRowButton::Record
+    }
+}
+
+/// The confirm card's question, its sub-line (the recorded window for Stop, the window to record
+/// for Replace) and its "yes" label, while the card is open.
+fn confirm_card_text(model: &UiModel) -> Option<(&'static str, String, &'static str)> {
+    use crate::model::RecordConfirm;
+    match model.record_confirm.as_ref()? {
+        RecordConfirm::Stop => {
+            let title = match &model.record_status {
+                RecordUiStatus::Recording { title, .. }
+                | RecordUiStatus::AutoPausedPrivacy { title, .. } => title.clone(),
+                _ => String::new(),
+            };
+            Some((
+                strings::RECORD_CONFIRM_STOP_TITLE.get(),
+                title,
+                strings::RECORD_CONFIRM_STOP_YES.get(),
+            ))
+        }
+        RecordConfirm::Replace { title, .. } => Some((
+            strings::RECORD_CONFIRM_REPLACE_TITLE.get(),
+            title.clone(),
+            strings::RECORD_CONFIRM_REPLACE_YES.get(),
+        )),
+    }
+}
+
+/// A two-state toggle button (mic, chain): lit (accent fill, on-accent ink) when on, a plain
+/// button with a dimmed glyph when off, the disabled look while the file is saving.
+#[allow(clippy::too_many_arguments)]
+fn draw_lit_toggle(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    r: RectF,
+    target: Target,
+    on: bool,
+    disabled: bool,
+    glyph: char,
+    label: &str,
+) {
+    let (kind, fg, icon) = if disabled {
+        (
+            ButtonKind::Disabled,
+            cx.pal.text_on_accent_disabled,
+            cx.pal.text_on_accent_disabled,
+        )
+    } else if on {
+        (
+            ButtonKind::Primary,
+            cx.pal.text_on_accent,
+            cx.pal.text_on_accent,
+        )
+    } else {
+        (ButtonKind::Secondary, cx.pal.text, cx.pal.text2)
+    };
+    draw_button(pm, cx, r, "", kind, target);
+    let mark = LeadingMark::Glyph {
+        ch: glyph,
+        fs: cx.fs(13.0),
+        color: icon,
+    };
+    if label.is_empty() {
+        draw_glyph_centered(
+            pm,
+            cx.fs(13.0),
+            glyph,
+            r.x + r.width * 0.5,
+            r.y + r.height * 0.5,
+            icon,
+        );
+    } else {
+        draw_leading_mark_text_centered(pm, cx, r, cx.fs(FS_BODY), mark, label, fg);
+    }
+}
+
+/// The modal confirm card in the middle of the Record tab: question, the window it is about,
+/// then the red "yes" and the plain "keep recording" buttons.
+fn paint_record_confirm_card(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    model: &UiModel,
+    rects: &[LayoutRect],
+) {
+    let Some((title, sub, yes_label)) = confirm_card_text(model) else {
+        return;
+    };
+    let card_l = record_confirm_card_rect(pm.height() as f32 / cx.scale);
+    let card = cx.snap(card_l.x, card_l.y, card_l.width, card_l.height);
+    let foot = cx.snap(
+        card_l.x,
+        card_l.y + card_l.height - crate::layout::RECORD_CONFIRM_FOOTER_H,
+        card_l.width,
+        crate::layout::RECORD_CONFIRM_FOOTER_H,
+    );
+    let rad = RADIUS_OVERLAY * cx.scale;
+    fill_rounded_rect(pm, card, rad, cx.pal.dialog);
+    fill_rounded_rect(pm, foot, rad, cx.pal.dialog_footer);
+    fill_rect(
+        pm,
+        RectF {
+            x: foot.x,
+            y: foot.y,
+            width: foot.width,
+            height: rad.ceil().min(foot.height),
+        },
+        cx.pal.dialog_footer,
+    );
+    stroke_rounded_rect_inset(pm, card, rad, cx.pal.dialog_stroke);
+
+    let pad = cx.px(CONFIRM_CARD_PAD);
+    let text_x = card.x + pad;
+    let text_w = (card.width - pad * 2.0).max(20.0);
+    let tfs = cx.fs(CONFIRM_TITLE_FS);
+    let title_fit = fit_text(FontFace::SemiBold, tfs, title, text_w);
+    text_mid(
+        pm,
+        FontFace::SemiBold,
+        tfs,
+        text_x,
+        card.y + pad + cx.px(10.0),
+        &title_fit,
+        cx.pal.text,
+    );
+    if !sub.is_empty() {
+        let bfs = cx.fs(FS_BODY);
+        let sub_fit = fit_text(FontFace::Regular, bfs, &sub, text_w);
+        text_mid(
+            pm,
+            FontFace::Regular,
+            bfs,
+            text_x,
+            card.y + pad + cx.px(34.0),
+            &sub_fit,
+            cx.pal.text2,
+        );
+    }
+
+    if let Some(r) = find_rect(rects, Target::RecordConfirmYes) {
+        draw_solid_colored_button_frame(pm, cx, r, RECORD_RED, Target::RecordConfirmYes);
+        let bfs = cx.fs(FS_BODY);
+        let fitted = fit_text(
+            FontFace::Regular,
+            bfs,
+            yes_label,
+            (r.width - cx.px(12.0)).max(8.0),
+        );
+        draw_text_centered(pm, FontFace::Regular, bfs, &fitted, r, WHITE);
+    }
+    if let Some(r) = find_rect(rects, Target::RecordConfirmNo) {
+        draw_button(
+            pm,
+            cx,
+            r,
+            strings::RECORD_CONFIRM_CANCEL.get(),
+            ButtonKind::Secondary,
+            Target::RecordConfirmNo,
+        );
     }
 }
 
@@ -2682,24 +2914,16 @@ fn paint_pill_controls(
     }
 
     if let Some(r) = find_rect(rects, Target::PillRecordMic) {
-        // On: the plain mic in the text color; off: the struck-through mic, dimmed.
-        let mic_on = model.config.recording.capture_mic;
-        let finalizing = matches!(model.record_status, RecordUiStatus::Finalizing);
-        let (kind, ink) = if finalizing {
-            (ButtonKind::Disabled, cx.pal.text_on_accent_disabled)
-        } else if mic_on {
-            (ButtonKind::Secondary, cx.pal.text)
-        } else {
-            (ButtonKind::Secondary, cx.pal.text2)
-        };
-        draw_button(pm, cx, r, "", kind, Target::PillRecordMic);
-        draw_glyph_centered(
+        // A lit toggle: accent fill when on, a plain button with a dimmed mic when off.
+        draw_lit_toggle(
             pm,
-            cx.fs(13.0),
-            if mic_on { GLYPH_MIC } else { GLYPH_MIC_OFF },
-            r.x + r.width * 0.5,
-            r.y + r.height * 0.5,
-            ink,
+            cx,
+            r,
+            Target::PillRecordMic,
+            model.config.recording.capture_mic,
+            matches!(model.record_status, RecordUiStatus::Finalizing),
+            GLYPH_MIC,
+            "",
         );
     }
 
@@ -2727,49 +2951,6 @@ fn paint_pill_controls(
             1.5 * cx.scale,
             sq_col,
         );
-    }
-
-    if let Some(r) = find_rect(rects, Target::PillRecordSavedOpen) {
-        let (green_fg, tint_bg, tint_border) = if cx.is_dark {
-            (STATUS_LIVE, [76, 194, 120, 36], [76, 194, 120, 120])
-        } else {
-            (SUCCESS_GREEN_LIGHT, [15, 123, 15, 22], [15, 123, 15, 110])
-        };
-        draw_tinted_pill(pm, cx, r, tint_bg, tint_border, Target::PillRecordSavedOpen);
-        if compact {
-            let mid_y = r.y + r.height * 0.5;
-            let cx_mid = r.x + r.width * 0.5;
-            draw_glyph_centered(
-                pm,
-                cx.fs(12.0),
-                GLYPH_CHECK,
-                cx_mid - cx.px(9.0),
-                mid_y,
-                green_fg,
-            );
-            draw_glyph_centered(
-                pm,
-                cx.fs(13.0),
-                GLYPH_FOLDER,
-                cx_mid + cx.px(8.0),
-                mid_y,
-                cx.pal.text,
-            );
-        } else {
-            draw_leading_mark_text_centered(
-                pm,
-                cx,
-                r,
-                cx.fs(FS_BODY),
-                LeadingMark::Glyph {
-                    ch: GLYPH_CHECK,
-                    fs: cx.fs(13.0),
-                    color: green_fg,
-                },
-                strings::PILL_RECORD_SAVED_OPEN.get(),
-                cx.pal.text,
-            );
-        }
     }
 
     if let Some(pin_r) = find_rect(rects, Target::PillPin) {
@@ -3007,6 +3188,35 @@ pub fn paint_quick_switcher(
         );
         let cx = PaintCtx::new(theme, model, scale);
         paint_content_dialog(pm, &cx, model, rects, w / scale, h / scale);
+        draw_focus_ring(pm, &cx, rects);
+        return;
+    }
+
+    if model.record_confirm.is_some() {
+        // Modal card: the tab behind it without hover/press feedback, dimmed, then the card.
+        let mut under = model.clone();
+        under.hover = None;
+        under.pressed = None;
+        under.keyboard_focus = None;
+        paint_quick_switcher_inner(pm, &under, rects, theme, has_acrylic, scale);
+        fill_rect(
+            pm,
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                width: w,
+                height: h,
+            },
+            theme.palette.smoke,
+        );
+        let mut cx = PaintCtx::new(theme, model, scale);
+        if !matches!(
+            cx.keyboard_focus,
+            Some(Target::RecordConfirmYes | Target::RecordConfirmNo)
+        ) {
+            cx.keyboard_focus = None;
+        }
+        paint_record_confirm_card(pm, &cx, model, rects);
         draw_focus_ring(pm, &cx, rects);
         return;
     }
@@ -3303,41 +3513,58 @@ fn paint_quick_switcher_inner(
                 );
             }
 
+            let saving = matches!(model.record_status, RecordUiStatus::Finalizing);
             if let Some(mic_r) = find_rect(rects, Target::SwitcherToggleMic) {
                 let mic_on = model.config.recording.capture_mic;
-                let mic_disabled = matches!(model.record_status, RecordUiStatus::Finalizing);
-                let mic_label = if mic_on {
+                let label = if mic_on {
                     strings::SWITCHER_MIC_ON.get()
                 } else {
                     strings::SWITCHER_MIC_OFF.get()
                 };
-                let (btn_kind, fg) = if mic_disabled {
-                    (ButtonKind::Disabled, cx.pal.text_on_accent_disabled)
-                } else if mic_on {
-                    (ButtonKind::Primary, cx.pal.text_on_accent)
-                } else {
-                    (ButtonKind::Secondary, cx.pal.text)
-                };
-                draw_button(pm, &cx, mic_r, "", btn_kind, Target::SwitcherToggleMic);
-                let icon_col = if mic_disabled {
-                    cx.pal.text_on_accent_disabled
-                } else if mic_on {
-                    cx.pal.text_on_accent
-                } else {
-                    cx.pal.text2
-                };
-                draw_leading_mark_text_centered(
+                draw_lit_toggle(
                     pm,
                     &cx,
                     mic_r,
-                    bfs,
+                    Target::SwitcherToggleMic,
+                    mic_on,
+                    saving,
+                    GLYPH_MIC,
+                    label,
+                );
+            }
+            if let Some(chain_r) = find_rect(rects, Target::SwitcherToggleChain) {
+                draw_lit_toggle(
+                    pm,
+                    &cx,
+                    chain_r,
+                    Target::SwitcherToggleChain,
+                    model.config.recording.chain_mode,
+                    saving,
+                    GLYPH_LINK,
+                    strings::SWITCHER_CHAIN_TOGGLE.get(),
+                );
+            }
+            if let Some(open_r) = find_rect(rects, Target::SwitcherOpenSavedFolder) {
+                draw_button(
+                    pm,
+                    &cx,
+                    open_r,
+                    "",
+                    ButtonKind::Secondary,
+                    Target::SwitcherOpenSavedFolder,
+                );
+                draw_leading_mark_text_centered(
+                    pm,
+                    &cx,
+                    open_r,
+                    cfs,
                     LeadingMark::Glyph {
-                        ch: GLYPH_MIC,
-                        fs: cx.fs(13.0),
-                        color: icon_col,
+                        ch: GLYPH_FOLDER,
+                        fs: cx.fs(12.0),
+                        color: cx.pal.text2,
                     },
-                    mic_label,
-                    fg,
+                    strings::PILL_RECORD_SAVED_OPEN.get(),
+                    cx.pal.text,
                 );
             }
         }
@@ -3352,15 +3579,16 @@ fn paint_quick_switcher_inner(
         }
         SwitcherMode::Record => {
             let (hint, color) = switcher_record_hint(model, &cx);
-            let mark = record_status_mark(&model.record_status, &cx, 4.0 * scale);
-            (hint, color, mark)
+            (hint, color, record_hint_mark(model, &cx))
         }
     };
     let hint_fs = cx.fs(11.5);
     let hint_baseline = (row_top + (SWITCHER_OUTPUT_ROW_H + 14.0) * scale).round();
     let hint_mid = hint_baseline - hint_fs * 0.35;
     let mut hint_x = search_r.x;
-    let hint_right = pm_w - pad * scale;
+    // After a save the line ends with `[Open folder]`; the file name is cut to fit before it.
+    let hint_right = find_rect(rects, Target::SwitcherOpenSavedFolder)
+        .map_or(pm_w - pad * scale, |r| r.x - cx.px(10.0));
     match hint_mark {
         Some(LeadingMark::Dot { radius, color }) => {
             fill_circle(pm, hint_x + radius, hint_mid, radius, color);
@@ -3553,52 +3781,59 @@ fn paint_quick_switcher_inner(
             }
 
             if let Some(rec_r) = find_rect(rects, Target::SwitcherRecordSafe(i)) {
-                if is_rec_row {
-                    draw_solid_colored_button_frame(
-                        pm,
-                        &cx,
-                        rec_r,
-                        RECORD_RED,
-                        Target::SwitcherRecordSafe(i),
-                    );
-                    draw_leading_mark_text_centered(
-                        pm,
-                        &cx,
-                        rec_r,
-                        bfs,
-                        LeadingMark::StopSquare {
-                            side: cx.px(9.0),
-                            color: WHITE,
-                        },
-                        strings::BTN_STOP.get(),
-                        WHITE,
-                    );
-                } else {
-                    draw_button(
-                        pm,
-                        &cx,
-                        rec_r,
-                        "",
-                        ButtonKind::Secondary,
-                        Target::SwitcherRecordSafe(i),
-                    );
-                    let dot_red = if cx.is_dark {
-                        RECORD_RED_DARK_DOT
-                    } else {
-                        RECORD_RED
-                    };
-                    draw_leading_mark_text_centered(
-                        pm,
-                        &cx,
-                        rec_r,
-                        bfs,
-                        LeadingMark::Dot {
-                            radius: 3.5 * scale,
-                            color: dot_red,
-                        },
-                        strings::BTN_RECORD.get(),
-                        cx.pal.text,
-                    );
+                let target = Target::SwitcherRecordSafe(i);
+                match record_row_button(model, is_rec_row) {
+                    RecordRowButton::Stop => {
+                        draw_solid_colored_button_frame(pm, &cx, rec_r, RECORD_RED, target);
+                        draw_leading_mark_text_centered(
+                            pm,
+                            &cx,
+                            rec_r,
+                            bfs,
+                            LeadingMark::StopSquare {
+                                side: cx.px(9.0),
+                                color: WHITE,
+                            },
+                            strings::BTN_STOP.get(),
+                            WHITE,
+                        );
+                    }
+                    RecordRowButton::Join => {
+                        draw_button(pm, &cx, rec_r, "", ButtonKind::Secondary, target);
+                        draw_leading_mark_text_centered(
+                            pm,
+                            &cx,
+                            rec_r,
+                            bfs,
+                            LeadingMark::Glyph {
+                                ch: GLYPH_LINK,
+                                fs: cx.fs(13.0),
+                                color: cx.accent,
+                            },
+                            strings::SWITCHER_RECORD_JOIN.get(),
+                            cx.pal.text,
+                        );
+                    }
+                    RecordRowButton::Record => {
+                        draw_button(pm, &cx, rec_r, "", ButtonKind::Secondary, target);
+                        let dot_red = if cx.is_dark {
+                            RECORD_RED_DARK_DOT
+                        } else {
+                            RECORD_RED
+                        };
+                        draw_leading_mark_text_centered(
+                            pm,
+                            &cx,
+                            rec_r,
+                            bfs,
+                            LeadingMark::Dot {
+                                radius: 3.5 * scale,
+                                color: dot_red,
+                            },
+                            strings::BTN_RECORD.get(),
+                            cx.pal.text,
+                        );
+                    }
                 }
             }
         }
@@ -4452,5 +4687,289 @@ mod tests {
                 paint_control_center(&mut cpm.as_mut(), &m, &crects, &theme, None, false, 1.0);
             }
         }
+    }
+
+    fn recording(hwnd: u64) -> RecordUiStatus {
+        RecordUiStatus::Recording {
+            hwnd: WindowId(hwnd),
+            title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+            elapsed_ms: 83_000,
+        }
+    }
+
+    fn near(p: tiny_skia::PremultipliedColorU8, want: Rgba) -> bool {
+        let d = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 12;
+        d(p.red(), want[0]) && d(p.green(), want[1]) && d(p.blue(), want[2])
+    }
+
+    #[test]
+    fn record_tab_labels_fit_their_buttons_in_every_language() {
+        use crate::model::RecordConfirm;
+        use crate::strings::Lang;
+        let theme = Theme::dark(DARK_ACCENT);
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let mut m = UiModel::new_for_test();
+            m.switcher_mode = SwitcherMode::Record;
+            m.record_status = recording(101);
+            m.config.recording.chain_mode = true;
+            let (_, _, rects) = compute_switcher_layout(&m, scale);
+            let row_btn = find_rect(&rects, Target::SwitcherRecordSafe(1)).unwrap();
+            let chain = find_rect(&rects, Target::SwitcherToggleChain).unwrap();
+            let mic = find_rect(&rects, Target::SwitcherToggleMic).unwrap();
+            let stop = find_rect(&rects, Target::SwitcherHeaderStopRecord).unwrap();
+            m.record_confirm = Some(RecordConfirm::Stop);
+            let (_, h, rects) = compute_switcher_layout(&m, scale);
+            let yes = find_rect(&rects, Target::RecordConfirmYes).unwrap();
+            let no = find_rect(&rects, Target::RecordConfirmNo).unwrap();
+            let card = crate::layout::record_confirm_card_rect(h / scale);
+            let mut saved = UiModel::new_for_test();
+            saved.switcher_mode = SwitcherMode::Record;
+            saved.last_saved_path = Some("C:\\v\\demo.mp4".into());
+            let (_, _, rects) = compute_switcher_layout(&saved, scale);
+            let open = find_rect(&rects, Target::SwitcherOpenSavedFolder).unwrap();
+
+            let cx = PaintCtx::without_interaction(&theme, scale);
+            let bfs = cx.fs(FS_BODY);
+            // A label led by a mark of `mark` px and a 5 px gap, 6 px margins each side.
+            let room = |r: RectF, mark: f32| r.width - cx.px(12.0) - mark - cx.px(6.0);
+            let title_room = (card.width - CONFIRM_CARD_PAD * 2.0) * scale;
+            for lang in Lang::ALL {
+                let fits = |face: FontFace, fs: f32, text: &str, w: f32| {
+                    let tw = text_width(face, fs, text);
+                    assert!(tw <= w, "{lang:?} x{scale}: {text:?} {tw:.0} > {w:.0}");
+                };
+                let r = FontFace::Regular;
+                fits(
+                    r,
+                    bfs,
+                    strings::SWITCHER_RECORD_JOIN.in_lang(lang),
+                    room(row_btn, cx.fs(13.0)),
+                );
+                fits(
+                    r,
+                    bfs,
+                    strings::BTN_RECORD.in_lang(lang),
+                    room(row_btn, 7.0 * scale),
+                );
+                fits(
+                    r,
+                    bfs,
+                    strings::BTN_STOP.in_lang(lang),
+                    room(row_btn, cx.px(9.0)),
+                );
+                fits(
+                    r,
+                    bfs,
+                    strings::BTN_STOP.in_lang(lang),
+                    room(stop, cx.px(9.0)),
+                );
+                fits(
+                    r,
+                    bfs,
+                    strings::SWITCHER_CHAIN_TOGGLE.in_lang(lang),
+                    room(chain, cx.fs(13.0)),
+                );
+                fits(
+                    r,
+                    bfs,
+                    strings::SWITCHER_MIC_ON.in_lang(lang),
+                    room(mic, cx.fs(13.0)),
+                );
+                fits(
+                    r,
+                    bfs,
+                    strings::SWITCHER_MIC_OFF.in_lang(lang),
+                    room(mic, cx.fs(13.0)),
+                );
+                let tfs = cx.fs(CONFIRM_TITLE_FS);
+                for t in [
+                    strings::RECORD_CONFIRM_STOP_TITLE,
+                    strings::RECORD_CONFIRM_REPLACE_TITLE,
+                ] {
+                    fits(FontFace::SemiBold, tfs, t.in_lang(lang), title_room);
+                }
+                for t in [
+                    strings::RECORD_CONFIRM_STOP_YES,
+                    strings::RECORD_CONFIRM_REPLACE_YES,
+                ] {
+                    fits(r, bfs, t.in_lang(lang), yes.width - cx.px(12.0));
+                }
+                fits(
+                    r,
+                    bfs,
+                    strings::RECORD_CONFIRM_CANCEL.in_lang(lang),
+                    no.width - cx.px(12.0),
+                );
+                fits(
+                    r,
+                    cx.fs(FS_CAPTION),
+                    strings::PILL_RECORD_SAVED_OPEN.in_lang(lang),
+                    room(open, cx.fs(12.0)),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rows_say_join_only_with_chain_on_while_recording() {
+        let mut m = UiModel::new_for_test();
+        m.switcher_mode = SwitcherMode::Record;
+        assert_eq!(record_row_button(&m, false), RecordRowButton::Record);
+        m.config.recording.chain_mode = true;
+        assert_eq!(record_row_button(&m, false), RecordRowButton::Record);
+        m.record_status = recording(101);
+        assert_eq!(record_row_button(&m, true), RecordRowButton::Stop);
+        assert_eq!(record_row_button(&m, false), RecordRowButton::Join);
+        m.record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(101),
+            title: "Zalo".into(),
+            elapsed_ms: 1,
+            rule_label: "zalo.exe".into(),
+        };
+        assert_eq!(record_row_button(&m, false), RecordRowButton::Join);
+        m.config.recording.chain_mode = false;
+        assert_eq!(record_row_button(&m, false), RecordRowButton::Record);
+        m.config.recording.chain_mode = true;
+        m.record_status = RecordUiStatus::Finalizing;
+        assert_eq!(record_row_button(&m, false), RecordRowButton::Record);
+    }
+
+    #[test]
+    fn mic_and_chain_toggles_are_lit_only_when_on() {
+        for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
+            for on in [true, false] {
+                let mut m = UiModel::new_for_test();
+                m.record_status = recording(101);
+                m.config.recording.capture_mic = on;
+                m.config.recording.chain_mode = on;
+                // The bar's mic button.
+                let (pw, ph, prects) = compute_pill_layout(&m, 1.0);
+                let mut ppm = Pixmap::new(pw as u32, ph as u32).unwrap();
+                paint_floating_pill(&mut ppm.as_mut(), &m, &prects, &theme, false, 1.0);
+                let r = find_rect(&prects, Target::PillRecordMic).unwrap();
+                let edge = |pm: &Pixmap, r: RectF| {
+                    pm.pixel((r.x + 4.0) as u32, (r.y + r.height * 0.5) as u32)
+                        .unwrap()
+                };
+                assert_eq!(near(edge(&ppm, r), theme.accent), on, "bar mic on={on}");
+                // The Record tab's mic and chain toggles.
+                m.switcher_mode = SwitcherMode::Record;
+                let (sw, sh, srects) = compute_switcher_layout(&m, 1.0);
+                let mut spm = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut spm.as_mut(), &m, &srects, &theme, false, 1.0);
+                for t in [Target::SwitcherToggleMic, Target::SwitcherToggleChain] {
+                    let r = find_rect(&srects, t).unwrap();
+                    assert_eq!(near(edge(&spm, r), theme.accent), on, "{t:?} on={on}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn confirm_card_dims_the_switcher_and_sits_in_the_middle() {
+        use crate::model::RecordConfirm;
+        for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
+            let mut m = UiModel::new_for_test();
+            m.switcher_mode = SwitcherMode::Record;
+            m.record_status = recording(101);
+            let paint = |m: &UiModel| {
+                let (sw, sh, rects) = compute_switcher_layout(m, 1.0);
+                let mut pm = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut pm.as_mut(), m, &rects, &theme, false, 1.0);
+                (pm, rects, sh)
+            };
+            let (plain, _, _) = paint(&m);
+            m.record_confirm = Some(RecordConfirm::Stop);
+            let (pm, rects, sh) = paint(&m);
+            let luma = |pm: &Pixmap, x: u32, y: u32| {
+                let p = pm.pixel(x, y).unwrap();
+                p.red() as i32 + p.green() as i32 + p.blue() as i32
+            };
+            // Behind the card (a corner of the switcher): dimmed.
+            assert!(luma(&pm, 6, 6) < luma(&plain, 6, 6));
+            assert!(luma(&pm, 6, sh as u32 - 6) < luma(&plain, 6, sh as u32 - 6));
+            // The card itself: the dialog surface, in the middle.
+            let card = crate::layout::record_confirm_card_rect(sh);
+            let p = pm
+                .pixel((card.x + 8.0) as u32, (card.y + card.height * 0.5) as u32)
+                .unwrap();
+            assert!(near(p, theme.palette.dialog), "card surface");
+            // [Stop and save] is the red one.
+            let yes = find_rect(&rects, Target::RecordConfirmYes).unwrap();
+            let p = pm
+                .pixel((yes.x + 4.0) as u32, (yes.y + yes.height * 0.5) as u32)
+                .unwrap();
+            assert!(near(p, RECORD_RED), "danger button");
+        }
+    }
+
+    #[test]
+    fn confirm_card_names_the_window_it_asks_about() {
+        use crate::model::RecordConfirm;
+        let mut m = UiModel::new_for_test();
+        m.switcher_mode = SwitcherMode::Record;
+        m.record_status = recording(101);
+        assert_eq!(confirm_card_text(&m), None);
+        m.record_confirm = Some(RecordConfirm::Stop);
+        assert_eq!(
+            confirm_card_text(&m),
+            Some((
+                strings::RECORD_CONFIRM_STOP_TITLE.get(),
+                "Bao_cao_Q4.xlsx - Excel".to_string(),
+                strings::RECORD_CONFIRM_STOP_YES.get(),
+            ))
+        );
+        m.record_confirm = Some(RecordConfirm::Replace {
+            hwnd: WindowId(102),
+            process_name: "chrome.exe".into(),
+            title: "Google Slides".into(),
+        });
+        assert_eq!(
+            confirm_card_text(&m),
+            Some((
+                strings::RECORD_CONFIRM_REPLACE_TITLE.get(),
+                "Google Slides".to_string(),
+                strings::RECORD_CONFIRM_REPLACE_YES.get(),
+            ))
+        );
+    }
+
+    #[test]
+    fn record_hint_shows_the_saved_file_until_the_next_recording() {
+        let theme = Theme::dark(DARK_ACCENT);
+        let mut m = UiModel::new_for_test();
+        m.switcher_mode = SwitcherMode::Record;
+        m.last_saved_path = Some(r"C:\Users\Demo\Videos\ShareStage\excel_2026-12-19.mp4".into());
+        let cx = PaintCtx::new(&theme, &m, 1.0);
+        let saved = strings::SWITCHER_SAVED_LINE
+            .get()
+            .replace("{name}", "excel_2026-12-19.mp4");
+        for status in [
+            RecordUiStatus::Idle,
+            RecordUiStatus::Saved {
+                path: "C:\\x.mp4".into(),
+            },
+        ] {
+            m.record_status = status;
+            assert_eq!(switcher_record_hint(&m, &cx).0, saved);
+            assert!(matches!(
+                record_hint_mark(&m, &cx),
+                Some(LeadingMark::Glyph {
+                    ch: GLYPH_CHECK,
+                    ..
+                })
+            ));
+        }
+        m.record_status = recording(101);
+        assert_ne!(switcher_record_hint(&m, &cx).0, saved);
+        // The chain toggle under the pointer explains itself.
+        m.record_status = RecordUiStatus::Idle;
+        m.hover = Some(Target::SwitcherToggleChain);
+        let cx = PaintCtx::new(&theme, &m, 1.0);
+        assert_eq!(
+            switcher_record_hint(&m, &cx).0,
+            strings::TIP_CHAIN_TOGGLE.get()
+        );
+        assert!(record_hint_mark(&m, &cx).is_none());
     }
 }

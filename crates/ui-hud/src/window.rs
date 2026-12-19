@@ -3004,9 +3004,8 @@ mod tests {
             path: PathBuf::from(r"C:\Videos\ShareStage\demo.mp4"),
         };
         hud.invalidate_all();
-        let w_saved = win_w(pill_hwnd);
-        assert!(w_saved > w_idle, "{w_saved} > {w_idle}");
-        assert!(w_saved < w_recording, "{w_saved} < {w_recording}");
+        // "Saved" lives in the Record tab: the bar is as wide as Idle.
+        assert_eq!(win_w(pill_hwnd), w_idle);
 
         hud.model_mut().record_status = RecordUiStatus::Idle;
         hud.invalidate_all();
@@ -3104,14 +3103,29 @@ mod tests {
             "stale PillRecordStop tooltip must hide when switching to Saved"
         );
 
-        // Also verify hovering PillRecordSavedOpen -> Idle hides tooltip, and calling
-        // sync_pip_flyout directly with a stale missing target hides pip_hwnd rather than x=0.
-        let saved_rect = {
+        // Saved has no chip on the bar (it lays out like Idle).
+        {
+            let s = unsafe { &*hud.storage.inner.get() };
+            assert!(!s
+                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
+                .iter()
+                .any(|r| r.target == Target::PillRecordSavedOpen));
+        }
+
+        // Also verify hovering the mic -> Idle hides tooltip, and calling sync_pip_flyout
+        // directly with a stale missing target hides pip_hwnd rather than x=0.
+        hud.model_mut().record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 26_000,
+        };
+        hud.invalidate_all();
+        let mic_rect = {
             let s = unsafe { &*hud.storage.inner.get() };
             s.layout_rects_for_hwnd(SurfaceKind::FloatingPill)
                 .into_iter()
-                .find(|r| r.target == Target::PillRecordSavedOpen)
-                .expect("PillRecordSavedOpen")
+                .find(|r| r.target == Target::PillRecordMic)
+                .expect("PillRecordMic")
                 .rect
         };
         unsafe {
@@ -3120,8 +3134,8 @@ mod tests {
                 WM_MOUSEMOVE,
                 None,
                 Some(lp(
-                    saved_rect.x + saved_rect.width * 0.5,
-                    saved_rect.y + saved_rect.height * 0.5,
+                    mic_rect.x + mic_rect.width * 0.5,
+                    mic_rect.y + mic_rect.height * 0.5,
                 )),
             );
         }

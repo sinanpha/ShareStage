@@ -100,8 +100,21 @@ pub const SWITCHER_HINT_ROW_H: f32 = 20.0;
 pub const SWITCHER_MIC_W: f32 = 112.0;
 /// Width of the `[Stop]` header button in the Record tab of the Quick Switcher.
 pub const SWITCHER_STOP_HEADER_W: f32 = 68.0;
-/// Width of the per-row `[● Record]` / `[Stop]` action button in the Record tab.
-pub const SWITCHER_RECORD_ROW_BTN_W: f32 = 78.0;
+/// Width of the per-row `[● Record]` / `[⛓ Join]` / `[■ Stop]` action button in the Record tab
+/// (room for the longest "Join" label, Japanese).
+pub const SWITCHER_RECORD_ROW_BTN_W: f32 = 104.0;
+/// Width of the `[⛓ Chain]` toggle beside the mic toggle in the Record tab header.
+pub const SWITCHER_CHAIN_W: f32 = 104.0;
+/// The `[Open folder]` button at the right end of the Record tab's status line after a save.
+pub const SWITCHER_SAVED_OPEN_W: f32 = 136.0;
+pub const SWITCHER_SAVED_OPEN_H: f32 = 22.0;
+/// The modal confirm card inside the Record tab (stop / replace the recording): logical size,
+/// inner padding, and the footer band holding its two buttons.
+pub const RECORD_CONFIRM_W: f32 = 460.0;
+pub const RECORD_CONFIRM_H: f32 = 156.0;
+pub const RECORD_CONFIRM_PAD: f32 = 24.0;
+pub const RECORD_CONFIRM_FOOTER_H: f32 = 64.0;
+const SWITCHER_LOGICAL_W: f32 = 760.0;
 /// Width of each button (`[Change]` and `[Open]`) on the Recording folder Settings card.
 pub const SETTINGS_RECORD_BTN_W: f32 = 84.0;
 
@@ -794,7 +807,6 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
         rec_chip_w: f32,
         rec_mic_w: f32,
         rec_stop_w: f32,
-        rec_saved_w: f32,
         gap: f32,
         divider_gap: f32,
         icon_y: f32,
@@ -813,7 +825,6 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
             rec_chip_w: 74.0,
             rec_mic_w: 28.0,
             rec_stop_w: 28.0,
-            rec_saved_w: 56.0,
             gap: 3.0,
             divider_gap: 6.0,
             icon_y: 5.0,
@@ -832,7 +843,6 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
             rec_chip_w: 88.0,
             rec_mic_w: 32.0,
             rec_stop_w: 32.0,
-            rec_saved_w: 136.0,
             gap: 4.0,
             divider_gap: 7.0,
             icon_y: 6.0,
@@ -882,7 +892,8 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
     }
 
     match &model.record_status {
-        RecordUiStatus::Idle => {}
+        // "Saved" lives in the Record tab of the switcher: the bar looks like Idle.
+        RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => {}
         RecordUiStatus::Recording { .. }
         | RecordUiStatus::AutoPausedPrivacy { .. }
         | RecordUiStatus::Finalizing => {
@@ -905,14 +916,6 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
                 focusable: !saving,
             });
             x += r.rec_stop_w + r.gap;
-        }
-        RecordUiStatus::Saved { .. } => {
-            rects.push(LayoutRect {
-                target: Target::PillRecordSavedOpen,
-                rect: snap_rect(x, r.btn_y, r.rec_saved_w, r.btn_h, scale),
-                focusable: true,
-            });
-            x += r.rec_saved_w + r.gap;
         }
     }
 
@@ -952,7 +955,7 @@ pub fn pill_opacity_slider_rect(content_x: f32, content_w: f32, y: f32) -> RectF
 /// Computes `(width_px, height_px, rects)` for the Spotlight Quick Switcher at DPI `scale`.
 pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
     let scale = normalize_scale(scale);
-    let logical_w = 760.0;
+    let logical_w = SWITCHER_LOGICAL_W;
     let pad = 16.0;
 
     let safe = model.filtered_safe_windows();
@@ -998,7 +1001,10 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             });
         }
         SwitcherMode::Record => {
-            let mic_x = logical_w - pad - SWITCHER_MIC_W;
+            // `[■ Stop] [Mic] [⛓ Chain]`, right-aligned.
+            let saving = matches!(model.record_status, RecordUiStatus::Finalizing);
+            let chain_x = logical_w - pad - SWITCHER_CHAIN_W;
+            let mic_x = chain_x - 6.0 - SWITCHER_MIC_W;
             if matches!(
                 model.record_status,
                 RecordUiStatus::Recording { .. } | RecordUiStatus::AutoPausedPrivacy { .. }
@@ -1013,8 +1019,29 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             header_controls.push(LayoutRect {
                 target: Target::SwitcherToggleMic,
                 rect: snap_rect(mic_x, y + 4.0, SWITCHER_MIC_W, 32.0, scale),
-                focusable: !matches!(model.record_status, RecordUiStatus::Finalizing),
+                focusable: !saving,
             });
+            header_controls.push(LayoutRect {
+                target: Target::SwitcherToggleChain,
+                rect: snap_rect(chain_x, y + 4.0, SWITCHER_CHAIN_W, 32.0, scale),
+                focusable: !saving,
+            });
+            // After a save, the status line under the tabs ends with `[Open folder]`, until the
+            // next recording starts.
+            if model.last_saved_path.is_some() && !model.record_status.is_active() {
+                let hint_mid = y + SWITCHER_OUTPUT_ROW_H + 10.0;
+                header_controls.push(LayoutRect {
+                    target: Target::SwitcherOpenSavedFolder,
+                    rect: snap_rect(
+                        logical_w - pad - SWITCHER_SAVED_OPEN_W,
+                        hint_mid - SWITCHER_SAVED_OPEN_H * 0.5,
+                        SWITCHER_SAVED_OPEN_W,
+                        SWITCHER_SAVED_OPEN_H,
+                        scale,
+                    ),
+                    focusable: true,
+                });
+            }
         }
     }
     y += SWITCHER_OUTPUT_ROW_H + SWITCHER_HINT_ROW_H + 10.0;
@@ -1130,11 +1157,45 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         );
     }
 
+    // The confirm card is modal: everything behind it stays where it is (painted dimmed) but
+    // only the card's two buttons take focus; they come last so they are hit first.
+    if model.record_confirm.is_some() {
+        for r in &mut rects {
+            r.focusable = false;
+        }
+        let card = record_confirm_card_rect(logical_h);
+        let gap = 8.0;
+        let btn_w = (card.width - RECORD_CONFIRM_PAD * 2.0 - gap) * 0.5;
+        let btn_y = card.y + card.height - RECORD_CONFIRM_FOOTER_H
+            + (RECORD_CONFIRM_FOOTER_H - BUTTON_HEIGHT) * 0.5;
+        let yes_x = card.x + RECORD_CONFIRM_PAD;
+        for (target, x) in [
+            (Target::RecordConfirmYes, yes_x),
+            (Target::RecordConfirmNo, yes_x + btn_w + gap),
+        ] {
+            rects.push(LayoutRect {
+                target,
+                rect: snap_rect(x, btn_y, btn_w, BUTTON_HEIGHT, scale),
+                focusable: true,
+            });
+        }
+    }
+
     (
         (logical_w * scale).round(),
         (logical_h * scale).round(),
         rects,
     )
+}
+
+/// The Record tab's confirm card (logical units), centred in a switcher `logical_h` tall.
+pub fn record_confirm_card_rect(logical_h: f32) -> RectF {
+    RectF {
+        x: ((SWITCHER_LOGICAL_W - RECORD_CONFIRM_W) * 0.5).max(0.0),
+        y: ((logical_h - RECORD_CONFIRM_H) * 0.5).max(0.0),
+        width: RECORD_CONFIRM_W,
+        height: RECORD_CONFIRM_H,
+    }
 }
 
 /// Computes `(width_px, height_px, preview_rect_px)` for the Live PiP Flyout at DPI `scale`.
@@ -1723,22 +1784,205 @@ mod tests {
                             }
                         }
                         RecordUiStatus::Saved { .. } => {
-                            let saved_idx = bar_order
-                                .iter()
-                                .position(|t| *t == Target::PillRecordSavedOpen)
-                                .expect("PillRecordSavedOpen");
-                            let pin_idx = bar_order
-                                .iter()
-                                .position(|t| *t == Target::PillPin)
-                                .expect("PillPin");
-                            assert_eq!(pin_idx, saved_idx + 1);
-                            assert!(!bar_order.contains(&Target::PillRecordChip));
-                            assert!(!bar_order.contains(&Target::PillRecordMic));
-                            assert!(!bar_order.contains(&Target::PillRecordStop));
+                            // "Saved" lives in the Record tab now: the bar looks like Idle.
+                            assert!(!bar_order.contains(&Target::PillRecordSavedOpen));
+                            let mut idle = m.clone();
+                            idle.record_status = RecordUiStatus::Idle;
+                            let (idle_w, idle_h, idle_rects) = compute_pill_layout(&idle, scale);
+                            assert_eq!((bar_w, bar_h), (idle_w, idle_h), "x{scale}");
+                            assert_eq!(bar_rects, idle_rects, "x{scale}");
+                            assert_eq!(
+                                control_center_logical_width(&m),
+                                control_center_logical_width(&idle)
+                            );
                         }
                     }
                 }
             }
+        }
+    }
+
+    fn recording_status() -> RecordUiStatus {
+        RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+            elapsed_ms: 83_000,
+        }
+    }
+
+    fn inside(r: RectF, w: f32, h: f32) -> bool {
+        r.x >= 0.0 && r.y >= 0.0 && r.x + r.width <= w + 0.01 && r.y + r.height <= h + 0.01
+    }
+
+    #[test]
+    fn confirm_card_is_centred_modal_and_only_its_buttons_are_focusable() {
+        use crate::model::RecordConfirm;
+        for confirm in [
+            RecordConfirm::Stop,
+            RecordConfirm::Replace {
+                hwnd: WindowId(102),
+                process_name: "chrome.exe".to_string(),
+                title: "Google Slides".to_string(),
+            },
+        ] {
+            for scale in [1.0f32, 1.25, 1.5, 2.0] {
+                let mut m = UiModel::new_for_test();
+                m.switcher_mode = SwitcherMode::Record;
+                m.record_status = recording_status();
+                m.config.privacy.switcher_show_blocked = true;
+                let (_, plain_h, plain) = compute_switcher_layout(&m, scale);
+                m.record_confirm = Some(confirm.clone());
+                let (w, h, rects) = compute_switcher_layout(&m, scale);
+                assert_eq!(h, plain_h, "the card does not resize the switcher");
+                let yes = rect_of(&rects, Target::RecordConfirmYes);
+                let no = rect_of(&rects, Target::RecordConfirmNo);
+                assert!(inside(yes, w, h) && inside(no, w, h), "x{scale}");
+                assert!(yes.x + yes.width <= no.x, "yes left of no, x{scale}");
+                assert!((yes.y - no.y).abs() < 0.5 && (yes.height - no.height).abs() < 0.5);
+                // The pair is centred in the switcher.
+                let mid = (yes.x + no.x + no.width) * 0.5;
+                assert!(
+                    (mid - w * 0.5).abs() <= 1.5,
+                    "centred: {mid} vs {w} x{scale}"
+                );
+                let card = record_confirm_card_rect(h / scale);
+                let card_px = snap_rect(card.x, card.y, card.width, card.height, scale);
+                assert!(inside(card_px, w, h));
+                assert!((card_px.x + card_px.width * 0.5 - w * 0.5).abs() <= 1.5);
+                assert!((card_px.y + card_px.height * 0.5 - h * 0.5).abs() <= 1.5);
+                for b in [yes, no] {
+                    assert!(b.x >= card_px.x && b.x + b.width <= card_px.x + card_px.width);
+                    assert!(b.y >= card_px.y && b.y + b.height <= card_px.y + card_px.height);
+                }
+                // Modal: the two buttons are the only focusable rects, and they sit on top.
+                for r in &rects {
+                    let card_button =
+                        matches!(r.target, Target::RecordConfirmYes | Target::RecordConfirmNo);
+                    assert_eq!(r.focusable, card_button, "{:?} x{scale}", r.target);
+                }
+                let cx = yes.x + yes.width * 0.5;
+                let cy = yes.y + yes.height * 0.5;
+                assert_eq!(hit_test(&rects, cx, cy), Some(Target::RecordConfirmYes));
+                // Everything behind keeps its place (painted dimmed under the card).
+                assert_eq!(rects.len(), plain.len() + 2);
+            }
+        }
+        // No card: no card buttons.
+        let mut m = UiModel::new_for_test();
+        m.switcher_mode = SwitcherMode::Record;
+        m.record_status = recording_status();
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        assert!(!rects
+            .iter()
+            .any(|r| matches!(r.target, Target::RecordConfirmYes | Target::RecordConfirmNo)));
+    }
+
+    #[test]
+    fn record_header_has_the_chain_toggle_beside_the_mic() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            for status in [
+                RecordUiStatus::Idle,
+                recording_status(),
+                RecordUiStatus::AutoPausedPrivacy {
+                    hwnd: WindowId(101),
+                    title: "Zalo".to_string(),
+                    elapsed_ms: 3_665_000,
+                    rule_label: "zalo.exe".to_string(),
+                },
+                RecordUiStatus::Finalizing,
+                RecordUiStatus::Saved {
+                    path: std::path::PathBuf::from(r"C:\v\demo.mp4"),
+                },
+            ] {
+                let mut m = UiModel::new_for_test();
+                m.switcher_mode = SwitcherMode::Record;
+                m.record_status = status.clone();
+                let (w, h, rects) = compute_switcher_layout(&m, scale);
+                assert_no_overlaps(&rects, w, h, &format!("chain {status:?} x{scale}"));
+                let mic = rect_of(&rects, Target::SwitcherToggleMic);
+                let chain = rects
+                    .iter()
+                    .find(|r| r.target == Target::SwitcherToggleChain)
+                    .unwrap_or_else(|| panic!("no chain toggle {status:?} x{scale}"));
+                assert!(inside(chain.rect, w, h));
+                assert!((chain.rect.y - mic.y).abs() < 0.5);
+                assert!((chain.rect.height - mic.height).abs() < 0.5);
+                // [■ Stop] [Mic] [Chain], right-aligned; the chain toggle right next to the mic.
+                assert!(mic.x + mic.width <= chain.rect.x);
+                assert!(chain.rect.x - (mic.x + mic.width) <= 8.0 * scale);
+                let tab = rect_of(&rects, Target::SwitcherTabRecord);
+                assert!(tab.x + tab.width < mic.x);
+                if let Some(stop) = rects
+                    .iter()
+                    .find(|r| r.target == Target::SwitcherHeaderStopRecord)
+                {
+                    assert!(tab.x + tab.width < stop.rect.x);
+                    assert!(stop.rect.x + stop.rect.width <= mic.x);
+                }
+                let finalizing = matches!(status, RecordUiStatus::Finalizing);
+                assert_eq!(chain.focusable, !finalizing, "{status:?}");
+            }
+        }
+        // Present tab: no chain toggle.
+        let m = UiModel::new_for_test();
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        assert!(!rects
+            .iter()
+            .any(|r| r.target == Target::SwitcherToggleChain));
+    }
+
+    #[test]
+    fn saved_line_has_an_open_folder_button_until_the_next_recording() {
+        use std::path::PathBuf;
+        let path = PathBuf::from(r"C:\Users\Demo\Videos\ShareStage\excel_2026-12-19.mp4");
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            for status in [
+                RecordUiStatus::Idle,
+                RecordUiStatus::Saved { path: path.clone() },
+            ] {
+                let mut m = UiModel::new_for_test();
+                m.switcher_mode = SwitcherMode::Record;
+                m.record_status = status;
+                m.last_saved_path = Some(path.clone());
+                let (w, h, rects) = compute_switcher_layout(&m, scale);
+                assert_no_overlaps(&rects, w, h, &format!("saved x{scale}"));
+                let open = rects
+                    .iter()
+                    .find(|r| r.target == Target::SwitcherOpenSavedFolder)
+                    .unwrap_or_else(|| panic!("no Open folder x{scale}"));
+                assert!(open.focusable);
+                assert!(inside(open.rect, w, h));
+                // In the status line: below the header row, above the search box ...
+                let mic = rect_of(&rects, Target::SwitcherToggleMic);
+                let search = rect_of(&rects, Target::SwitcherSearchInput);
+                assert!(open.rect.y >= mic.y + mic.height);
+                assert!(open.rect.y + open.rect.height <= search.y);
+                // ... at its right end, leaving the left part for "✓ Saved · <file>".
+                assert!((open.rect.x + open.rect.width - (search.x + search.width)).abs() <= 1.0);
+                assert!(open.rect.x - search.x >= 360.0 * scale, "room for the text");
+            }
+            // Not before a save, and not while the next recording runs.
+            let mut m = UiModel::new_for_test();
+            m.switcher_mode = SwitcherMode::Record;
+            let (_, _, rects) = compute_switcher_layout(&m, scale);
+            assert!(!rects
+                .iter()
+                .any(|r| r.target == Target::SwitcherOpenSavedFolder));
+            m.last_saved_path = Some(path.clone());
+            for status in [recording_status(), RecordUiStatus::Finalizing] {
+                m.record_status = status;
+                let (_, _, rects) = compute_switcher_layout(&m, scale);
+                assert!(!rects
+                    .iter()
+                    .any(|r| r.target == Target::SwitcherOpenSavedFolder));
+            }
+            // Only in the Record tab.
+            m.record_status = RecordUiStatus::Idle;
+            m.switcher_mode = SwitcherMode::Present;
+            let (_, _, rects) = compute_switcher_layout(&m, scale);
+            assert!(!rects
+                .iter()
+                .any(|r| r.target == Target::SwitcherOpenSavedFolder));
         }
     }
 

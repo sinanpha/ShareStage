@@ -3927,7 +3927,7 @@ impl SwitchBook {
             let _ = machine.handle(
                 RecordEvent::GrantTemporaryUnlock {
                     hwnd: g.hwnd,
-                    rule_id: g.rule_id.clone(),
+                    rule_id: g.rule_id,
                 },
                 engine,
                 auto_shield,

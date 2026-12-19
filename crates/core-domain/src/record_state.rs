@@ -46,6 +46,8 @@ pub enum RecordEvent {
         hwnd: WindowId,
         new_title: String,
     },
+    /// User pause (`true`) or resume (`false`); independent of the privacy pause.
+    SetUserPaused(bool),
     SafeTitleResumed,
     GrantTemporaryUnlock {
         hwnd: WindowId,
@@ -86,6 +88,7 @@ pub enum RecordEffect {
 pub struct RecordMachine {
     state: RecordState,
     grants: Vec<TemporaryGrant>,
+    user_paused: bool,
 }
 
 impl Default for RecordMachine {
@@ -100,12 +103,23 @@ impl RecordMachine {
         Self {
             state: RecordState::Idle,
             grants: Vec::new(),
+            user_paused: false,
         }
     }
 
     /// Returns the current recording state.
     pub fn state(&self) -> &RecordState {
         &self.state
+    }
+
+    /// Whether the user has paused the running recording.
+    pub fn is_user_paused(&self) -> bool {
+        self.user_paused
+    }
+
+    /// The recorder gate may be open only while `Recording` and not user-paused.
+    pub fn gate_should_accept(&self) -> bool {
+        matches!(self.state, RecordState::Recording { .. }) && !self.user_paused
     }
 
     /// Returns all currently active per-`(hwnd, rule_id)` temporary grants.
@@ -149,6 +163,7 @@ impl RecordMachine {
             RecordEvent::TitleChanged { hwnd, new_title } => {
                 self.handle_title_changed(hwnd, new_title, engine, auto_shield_on_title_change)
             }
+            RecordEvent::SetUserPaused(paused) => self.handle_set_user_paused(paused),
             RecordEvent::SafeTitleResumed => self.handle_safe_title_resumed(engine),
             RecordEvent::GrantTemporaryUnlock { hwnd, rule_id } => {
                 self.insert_grant(TemporaryGrant { hwnd, rule_id });
@@ -185,6 +200,7 @@ impl RecordMachine {
             }];
         }
 
+        self.user_paused = false;
         self.state = RecordState::Recording {
             target: RecordTarget {
                 hwnd,
@@ -232,7 +248,7 @@ impl RecordMachine {
                     output_path,
                 };
                 let mut effects = vec![RecordEffect::SwitchRecorderTarget { hwnd }];
-                if was_paused {
+                if was_paused && !self.user_paused {
                     effects.push(RecordEffect::SetRecorderGate { accepting: true });
                 }
                 effects
@@ -253,10 +269,28 @@ impl RecordMachine {
         }
     }
 
+    fn handle_set_user_paused(&mut self, paused: bool) -> Vec<RecordEffect> {
+        match self.state {
+            RecordState::Recording { .. } => {
+                if self.user_paused == paused {
+                    return Vec::new();
+                }
+                self.user_paused = paused;
+                vec![RecordEffect::SetRecorderGate { accepting: !paused }]
+            }
+            RecordState::AutoPausedPrivacy { .. } => {
+                self.user_paused = paused;
+                Vec::new()
+            }
+            RecordState::Idle | RecordState::Finalizing { .. } => Vec::new(),
+        }
+    }
+
     fn handle_stop(&mut self) -> Vec<RecordEffect> {
         match std::mem::replace(&mut self.state, RecordState::Idle) {
             RecordState::Recording { output_path, .. }
             | RecordState::AutoPausedPrivacy { output_path, .. } => {
+                self.user_paused = false;
                 self.state = RecordState::Finalizing { output_path };
                 vec![RecordEffect::StopRecorder]
             }
@@ -286,6 +320,7 @@ impl RecordMachine {
                 output_path,
                 ..
             } if target.hwnd == hwnd => {
+                self.user_paused = false;
                 self.state = RecordState::Finalizing { output_path };
                 vec![RecordEffect::StopRecorder]
             }
@@ -393,7 +428,11 @@ impl RecordMachine {
                     target,
                     output_path,
                 };
-                vec![RecordEffect::SetRecorderGate { accepting: true }]
+                if self.user_paused {
+                    Vec::new()
+                } else {
+                    vec![RecordEffect::SetRecorderGate { accepting: true }]
+                }
             }
             PrivacyDecision::Blocked { rule_id, label } => {
                 self.state = RecordState::AutoPausedPrivacy {
@@ -1134,5 +1173,159 @@ mod tests {
         assert!(!machine.grants().contains(&old));
         assert!(machine.grants().contains(&new));
         assert!(matches!(machine.state(), RecordState::Recording { .. }));
+    }
+
+    fn gate(accepting: bool) -> RecordEffect {
+        RecordEffect::SetRecorderGate { accepting }
+    }
+
+    fn title_event(hwnd: WindowId, title: &str) -> RecordEvent {
+        RecordEvent::TitleChanged {
+            hwnd,
+            new_title: title.to_string(),
+        }
+    }
+
+    #[test]
+    fn pause_and_resume_toggle_the_gate_while_recording() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        machine.handle(safe_start_event(WindowId(1), "out.mp4"), &engine, true);
+        assert!(!machine.is_user_paused());
+        assert!(machine.gate_should_accept());
+
+        let e = machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
+        assert_eq!(e, vec![gate(false)]);
+        assert!(machine.is_user_paused());
+        assert!(!machine.gate_should_accept());
+
+        let e = machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
+        assert!(e.is_empty());
+
+        let e = machine.handle(RecordEvent::SetUserPaused(false), &engine, true);
+        assert_eq!(e, vec![gate(true)]);
+        assert!(!machine.is_user_paused());
+        assert!(machine.gate_should_accept());
+    }
+
+    #[test]
+    fn user_pause_survives_a_privacy_pause_and_its_end() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        let h = WindowId(1);
+        machine.handle(safe_start_event(h, "out.mp4"), &engine, true);
+        machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
+
+        machine.handle(title_event(h, "Gmail"), &engine, true);
+        assert!(matches!(
+            machine.state(),
+            RecordState::AutoPausedPrivacy { .. }
+        ));
+
+        machine.handle(title_event(h, "main.rs"), &engine, true);
+        let e = machine.handle(RecordEvent::SafeTitleResumed, &engine, true);
+        assert!(matches!(machine.state(), RecordState::Recording { .. }));
+        assert!(!e.contains(&gate(true)));
+        assert!(machine.is_user_paused());
+        assert!(!machine.gate_should_accept());
+    }
+
+    #[test]
+    fn resume_while_privacy_paused_records_only_after_the_title_is_safe() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        let h = WindowId(1);
+        machine.handle(safe_start_event(h, "out.mp4"), &engine, true);
+        machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
+        machine.handle(title_event(h, "Gmail"), &engine, true);
+
+        let e = machine.handle(RecordEvent::SetUserPaused(false), &engine, true);
+        assert!(e.is_empty());
+        assert!(!machine.gate_should_accept());
+
+        machine.handle(title_event(h, "main.rs"), &engine, true);
+        let e = machine.handle(RecordEvent::SafeTitleResumed, &engine, true);
+        assert_eq!(e, vec![gate(true)]);
+        assert!(machine.gate_should_accept());
+    }
+
+    #[test]
+    fn chain_switch_keeps_the_user_pause() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        machine.handle(safe_start_event(WindowId(1), "out.mp4"), &engine, true);
+        machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
+
+        let e = machine.handle(
+            switch_event(WindowId(2), "code.exe", "lib.rs"),
+            &engine,
+            true,
+        );
+        assert_eq!(
+            e,
+            vec![RecordEffect::SwitchRecorderTarget { hwnd: WindowId(2) }]
+        );
+        assert!(machine.is_user_paused());
+        assert!(!machine.gate_should_accept());
+
+        // privacy-paused + user-paused, then switch to an allowed window
+        machine.handle(title_event(WindowId(2), "Gmail"), &engine, true);
+        assert!(matches!(
+            machine.state(),
+            RecordState::AutoPausedPrivacy { .. }
+        ));
+        let e = machine.handle(
+            switch_event(WindowId(3), "code.exe", "lib.rs"),
+            &engine,
+            true,
+        );
+        assert!(matches!(machine.state(), RecordState::Recording { .. }));
+        assert!(!e.contains(&gate(true)));
+        assert!(e.contains(&RecordEffect::SwitchRecorderTarget { hwnd: WindowId(3) }));
+        assert!(!machine.gate_should_accept());
+
+        let e = machine.handle(
+            switch_event(WindowId(4), "chrome.exe", "Gmail"),
+            &engine,
+            true,
+        );
+        assert_eq!(
+            e,
+            vec![
+                gate(false),
+                RecordEffect::SwitchRecorderTarget { hwnd: WindowId(4) }
+            ]
+        );
+        assert!(machine.is_user_paused());
+    }
+
+    #[test]
+    fn a_new_recording_starts_unpaused() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        machine.handle(safe_start_event(WindowId(1), "a.mp4"), &engine, true);
+        machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
+        machine.handle(RecordEvent::Stop, &engine, true);
+        machine.handle(RecordEvent::Finalized, &engine, true);
+        machine.handle(safe_start_event(WindowId(2), "b.mp4"), &engine, true);
+        assert!(!machine.is_user_paused());
+        assert!(machine.gate_should_accept());
+
+        machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
+        machine.handle(RecordEvent::WindowClosed(WindowId(2)), &engine, true);
+        assert!(matches!(machine.state(), RecordState::Finalizing { .. }));
+        machine.handle(RecordEvent::Finalized, &engine, true);
+        machine.handle(safe_start_event(WindowId(3), "c.mp4"), &engine, true);
+        assert!(!machine.is_user_paused());
+
+        machine.handle(RecordEvent::Stop, &engine, true);
+        // Finalizing: no-op
+        let e = machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
+        assert!(e.is_empty());
+        assert!(!machine.is_user_paused());
+        machine.handle(RecordEvent::Finalized, &engine, true);
+        let e = machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
+        assert!(e.is_empty());
+        assert!(!machine.is_user_paused());
     }
 }

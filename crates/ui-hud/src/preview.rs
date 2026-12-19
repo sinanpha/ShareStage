@@ -2,7 +2,7 @@
 
 use core_domain::WindowId;
 
-use crate::strings;
+use crate::strings::{self, Lang};
 
 /// What a preview box shows for its window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,11 +49,16 @@ pub enum RecordingPreview {
 // Task 5 (the flyout and Record tab surfaces) is the first non-test caller.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn placeholder_text(state: PreviewState) -> Option<&'static str> {
+    placeholder_text_in(state, strings::language())
+}
+
+/// [`placeholder_text`] in a given language.
+pub fn placeholder_text_in(state: PreviewState, lang: Lang) -> Option<&'static str> {
     match state {
         PreviewState::Live => None,
-        PreviewState::Minimized => Some(strings::PREVIEW_MINIMIZED.get()),
-        PreviewState::Unavailable => Some(strings::PREVIEW_UNAVAILABLE.get()),
-        PreviewState::PrivacyPaused => Some(strings::PREVIEW_PRIVACY_PAUSED.get()),
+        PreviewState::Minimized => Some(strings::PREVIEW_MINIMIZED.in_lang(lang)),
+        PreviewState::Unavailable => Some(strings::PREVIEW_UNAVAILABLE.in_lang(lang)),
+        PreviewState::PrivacyPaused => Some(strings::PREVIEW_PRIVACY_PAUSED.in_lang(lang)),
     }
 }
 
@@ -81,19 +86,19 @@ mod tests {
 
     #[test]
     fn placeholder_text_is_none_only_for_a_live_preview() {
-        // Compare against `get()` (not a fixed language): the language is process-wide.
+        let vi = |s| placeholder_text_in(s, Lang::Vi);
+        assert_eq!(vi(PreviewState::Live), None);
+        assert_eq!(vi(PreviewState::Minimized), Some("Cửa sổ đang thu nhỏ"));
+        assert_eq!(vi(PreviewState::Unavailable), Some("Không xem trước được"));
+        assert_eq!(
+            vi(PreviewState::PrivacyPaused),
+            Some("Đã tạm dừng vì riêng tư")
+        );
+        // The current language is process-wide: one call, which must be one of the five.
         assert_eq!(placeholder_text(PreviewState::Live), None);
-        assert_eq!(
-            placeholder_text(PreviewState::Minimized),
-            Some(strings::PREVIEW_MINIMIZED.get())
-        );
-        assert_eq!(
-            placeholder_text(PreviewState::Unavailable),
-            Some(strings::PREVIEW_UNAVAILABLE.get())
-        );
-        assert_eq!(
-            placeholder_text(PreviewState::PrivacyPaused),
-            Some(strings::PREVIEW_PRIVACY_PAUSED.get())
-        );
+        let shown = placeholder_text(PreviewState::Minimized).unwrap();
+        assert!(Lang::ALL
+            .iter()
+            .any(|l| shown == strings::PREVIEW_MINIMIZED.in_lang(*l)));
     }
 }

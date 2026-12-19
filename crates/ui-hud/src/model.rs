@@ -64,6 +64,19 @@ pub enum RecordUiStatus {
     },
 }
 
+/// Question shown in the modal confirm card inside the Record tab of the switcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordConfirm {
+    /// Stop the running recording and save it.
+    Stop,
+    /// Chain off: save the running recording and record this window instead.
+    Replace {
+        hwnd: WindowId,
+        process_name: String,
+        title: String,
+    },
+}
+
 impl RecordUiStatus {
     /// Returns `true` while recording is active, auto-paused for privacy, or finalizing.
     pub fn is_active(&self) -> bool {
@@ -143,6 +156,11 @@ pub struct UiModel {
     pub stage_state: StageState,
     pub switcher_mode: SwitcherMode,
     pub record_status: RecordUiStatus,
+    /// Modal confirm card open inside the Record tab, if any.
+    pub record_confirm: Option<RecordConfirm>,
+    /// File of the last saved recording, shown in the Record tab until the next one starts
+    /// (set and cleared by the app).
+    pub last_saved_path: Option<PathBuf>,
     pub hdmi_enabled: bool,
     pub hdmi_topmost: bool,
     pub teams_enabled: bool,
@@ -232,6 +250,12 @@ pub enum UiCommand {
         title: String,
     },
     StopRecording,
+    /// Chain mode: move the running recording to this window, into the same file.
+    SwitchRecordTarget {
+        hwnd: WindowId,
+        process_name: String,
+        title: String,
+    },
     GrantRecordUnlock {
         hwnd: WindowId,
         rule_id: RuleId,
@@ -285,6 +309,14 @@ pub enum Target {
     /// Switcher mode tab: Record.
     SwitcherTabRecord,
     SwitcherToggleMic,
+    /// Record tab: chain mode on or off (a running recording moves to the clicked window).
+    SwitcherToggleChain,
+    /// Record tab: "Open folder" next to the saved-file line.
+    SwitcherOpenSavedFolder,
+    /// Confirm card: stop (or replace) and save.
+    RecordConfirmYes,
+    /// Confirm card: keep recording.
+    RecordConfirmNo,
     SwitcherHeaderStopRecord,
     PillPin,
     PillSettings,
@@ -360,6 +392,8 @@ impl UiModel {
             stage_state: StageState::Standby,
             switcher_mode: SwitcherMode::Present,
             record_status: RecordUiStatus::Idle,
+            record_confirm: None,
+            last_saved_path: None,
             hdmi_enabled: false,
             hdmi_topmost: true,
             teams_enabled: false,
@@ -652,6 +686,67 @@ impl UiModel {
         })]
     }
 
+    /// Turns chain mode on or off and saves the config right away; blocked only while the
+    /// file is being saved.
+    fn toggle_chain_mode(&mut self) -> Vec<UiCommand> {
+        if matches!(self.record_status, RecordUiStatus::Finalizing) {
+            return Vec::new();
+        }
+        vec![self.persist_config(|cfg| {
+            cfg.recording.chain_mode = !cfg.recording.chain_mode;
+        })]
+    }
+
+    /// Closes the confirm card when the recording it asks about is no longer running (it
+    /// ended by itself or is being saved). Returns `true` if the card was cleared (repaint).
+    pub fn drop_stale_record_confirm(&mut self) -> bool {
+        if self.record_confirm.is_some() && self.record_status.active_hwnd().is_none() {
+            self.record_confirm = None;
+            return true;
+        }
+        false
+    }
+
+    /// Opens the stop confirm card (a stop-intent from any control). Nothing to stop when no
+    /// recording is running (also while it is being saved).
+    fn request_stop_confirm(&mut self) -> Vec<UiCommand> {
+        if self.record_status.active_hwnd().is_some() {
+            self.record_confirm = Some(RecordConfirm::Stop);
+        }
+        Vec::new()
+    }
+
+    /// Answers the confirm card: "yes" stops or replaces, "no" keeps recording.
+    fn answer_record_confirm(&mut self, yes: bool) -> Vec<UiCommand> {
+        let Some(confirm) = self.record_confirm.take() else {
+            return Vec::new();
+        };
+        if !yes || self.record_status.active_hwnd().is_none() {
+            return Vec::new();
+        }
+        match confirm {
+            RecordConfirm::Stop => vec![UiCommand::StopRecording],
+            RecordConfirm::Replace {
+                hwnd,
+                process_name,
+                title,
+            } => {
+                let mut cmds = self
+                    .windows
+                    .iter()
+                    .find(|e| e.info.id == hwnd)
+                    .map(|e| self.record_grant_cmds_for(e))
+                    .unwrap_or_default();
+                cmds.push(UiCommand::StartRecording {
+                    hwnd,
+                    process_name,
+                    title,
+                });
+                cmds
+            }
+        }
+    }
+
     /// Applies `mutate` to the config at once (the switcher reflects it immediately) and asks
     /// the runtime to save it, so the choice is remembered next time.
     fn persist_config(&mut self, mutate: impl FnOnce(&mut AppConfig)) -> UiCommand {
@@ -750,22 +845,43 @@ impl UiModel {
             .unwrap_or_default()
     }
 
+    /// The row's Record / Join / Stop button. The switcher stays open; stopping or replacing the
+    /// running recording asks first.
     fn activate_record_safe(&mut self, idx: usize) -> Vec<UiCommand> {
         let Some(entry) = self.filtered_safe_windows().get(idx).copied().cloned() else {
             return Vec::new();
         };
-        if self.record_status.active_hwnd() == Some(entry.info.id) {
-            let mut cmds = vec![UiCommand::StopRecording];
-            self.close_switcher(&mut cmds);
-            return cmds;
+        let recording = self.record_status.active_hwnd();
+        if recording == Some(entry.info.id) {
+            return self.request_stop_confirm();
+        }
+        let hwnd = entry.info.id;
+        let (process_name, title) = (entry.info.process_name.clone(), entry.info.title.clone());
+        if recording.is_some() {
+            if self.config.recording.chain_mode {
+                // The record machine drops the old window's grant on a switch: the new
+                // window's grant has to arrive first.
+                let mut cmds = self.record_grant_cmds_for(&entry);
+                cmds.push(UiCommand::SwitchRecordTarget {
+                    hwnd,
+                    process_name,
+                    title,
+                });
+                return cmds;
+            }
+            self.record_confirm = Some(RecordConfirm::Replace {
+                hwnd,
+                process_name,
+                title,
+            });
+            return Vec::new();
         }
         let mut cmds = self.record_grant_cmds_for(&entry);
         cmds.push(UiCommand::StartRecording {
-            hwnd: entry.info.id,
-            process_name: entry.info.process_name,
-            title: entry.info.title,
+            hwnd,
+            process_name,
+            title,
         });
-        self.close_switcher(&mut cmds);
         cmds
     }
 
@@ -920,6 +1036,25 @@ impl UiModel {
                 let pressed = self.pressed.take();
                 let released_on = crate::layout::hit_test(rects, x, y);
                 self.hover = released_on;
+                if self.record_confirm.is_some() {
+                    return match pressed {
+                        Some(t @ (Target::RecordConfirmYes | Target::RecordConfirmNo))
+                            if released_on == Some(t) =>
+                        {
+                            self.activate_target(t)
+                        }
+                        // A click anywhere else in the switcher answers "keep recording".
+                        _ if !matches!(
+                            released_on,
+                            Some(Target::RecordConfirmYes | Target::RecordConfirmNo)
+                        ) =>
+                        {
+                            self.record_confirm = None;
+                            Vec::new()
+                        }
+                        _ => Vec::new(),
+                    };
+                }
                 let Some(target) = pressed else {
                     return Vec::new();
                 };
@@ -999,6 +1134,14 @@ impl UiModel {
         is_repeat: bool,
         rects: &[LayoutRect],
     ) -> Vec<UiCommand> {
+        // The confirm card owns Enter (yes) and Esc (no, card only); the switcher stays open.
+        if self.record_confirm.is_some() && (vk == VK_RETURN || vk == VK_ESCAPE) {
+            if is_repeat {
+                return Vec::new();
+            }
+            return self.answer_record_confirm(vk == VK_RETURN);
+        }
+
         if self.is_busy() {
             return Vec::new();
         }
@@ -1214,6 +1357,7 @@ impl UiModel {
     }
 
     fn close_switcher(&mut self, cmds: &mut Vec<UiCommand>) {
+        self.record_confirm = None;
         self.switcher_search.focused = false;
         self.switcher_search.clear_ime_composition();
         self.keyboard_focus = None;
@@ -1441,7 +1585,23 @@ impl UiModel {
     }
 
     pub(crate) fn activate_target(&mut self, target: Target) -> Vec<UiCommand> {
+        // The confirm card is modal: only its two buttons react.
+        if self.record_confirm.is_some()
+            && !matches!(target, Target::RecordConfirmYes | Target::RecordConfirmNo)
+        {
+            return Vec::new();
+        }
         match target {
+            Target::RecordConfirmYes => self.answer_record_confirm(true),
+            Target::RecordConfirmNo => self.answer_record_confirm(false),
+            Target::SwitcherToggleChain => self.toggle_chain_mode(),
+            Target::SwitcherOpenSavedFolder => {
+                if self.last_saved_path.is_some() {
+                    vec![UiCommand::OpenSavedRecordingFolder]
+                } else {
+                    Vec::new()
+                }
+            }
             Target::Minimize => vec![UiCommand::MinimizeWindow],
             Target::Maximize => {
                 self.maximized = !self.maximized;
@@ -1490,11 +1650,13 @@ impl UiModel {
                 vec![UiCommand::OpenRecordSwitcher]
             }
             Target::PillRecordStop => {
-                if matches!(self.record_status, RecordUiStatus::Finalizing) {
-                    Vec::new()
-                } else {
-                    vec![UiCommand::StopRecording]
+                if self.record_status.active_hwnd().is_none() {
+                    return Vec::new();
                 }
+                // Ask inside the Record tab of the switcher (opened if it is closed).
+                self.switcher_mode = SwitcherMode::Record;
+                self.request_stop_confirm();
+                vec![UiCommand::OpenRecordSwitcher]
             }
             Target::PillRecordSavedOpen => vec![UiCommand::OpenSavedRecordingFolder],
             Target::PillSettings => vec![UiCommand::ToggleExpanded],
@@ -1522,11 +1684,7 @@ impl UiModel {
                 Vec::new()
             }
             Target::SwitcherToggleMic | Target::PillRecordMic => self.toggle_record_mic(),
-            Target::SwitcherHeaderStopRecord => {
-                let mut cmds = vec![UiCommand::StopRecording];
-                self.close_switcher(&mut cmds);
-                cmds
-            }
+            Target::SwitcherHeaderStopRecord => self.request_stop_confirm(),
             Target::PresentTuckTeams => vec![UiCommand::TuckTeams],
             Target::PillResumeShield | Target::PresentResumeShield => {
                 vec![UiCommand::Stage(StageEvent::RequestResume {
@@ -1824,6 +1982,10 @@ fn clickable_while_busy(target: Target) -> bool {
             | Target::SwitcherRecordSafe(_)
             | Target::SwitcherHeaderStopRecord
             | Target::SwitcherToggleMic
+            | Target::SwitcherToggleChain
+            | Target::SwitcherOpenSavedFolder
+            | Target::RecordConfirmYes
+            | Target::RecordConfirmNo
     )
 }
 
@@ -3254,42 +3416,51 @@ mod tests {
         // A click on the row itself does nothing in the Record tab, even on the row being recorded.
         assert!(m.activate_target(Target::SwitcherSelectSafe(0)).is_empty());
         assert!(m.activate_target(Target::SwitcherSelectSafe(1)).is_empty());
-        // Only the row's button or the header Stop stops recording and closes the switcher.
+        // Only the row's button or the header Stop asks to stop; the switcher stays open.
+        assert!(m.activate_target(Target::SwitcherRecordSafe(0)).is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
         assert_eq!(
-            m.activate_target(Target::SwitcherRecordSafe(0)),
-            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
+            m.activate_target(Target::RecordConfirmYes),
+            vec![UiCommand::StopRecording]
         );
-        assert_eq!(
-            m.activate_target(Target::SwitcherHeaderStopRecord),
-            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
-        );
+        assert!(m
+            .activate_target(Target::SwitcherHeaderStopRecord)
+            .is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        m.activate_target(Target::RecordConfirmNo);
 
-        // Selecting another window while Idle (or switching A -> B) starts recording B.
+        // Another window while recording with chain off asks first (no chain here).
+        assert!(m.activate_target(Target::SwitcherRecordSafe(1)).is_empty());
+        assert!(matches!(
+            m.record_confirm,
+            Some(RecordConfirm::Replace {
+                hwnd: WindowId(102),
+                ..
+            })
+        ));
+        m.activate_target(Target::RecordConfirmNo);
+
+        // Selecting a window while Idle starts recording it and leaves the switcher open.
+        m.record_status = RecordUiStatus::Idle;
         let cmds_b = m.activate_target(Target::SwitcherRecordSafe(1));
         assert_eq!(
             cmds_b,
-            vec![
-                UiCommand::StartRecording {
-                    hwnd: WindowId(102),
-                    process_name: "chrome.exe".to_string(),
-                    title: "Google Slides: Kế hoạch Q1".to_string(),
-                },
-                UiCommand::CloseSwitcher,
-            ]
+            vec![UiCommand::StartRecording {
+                hwnd: WindowId(102),
+                process_name: "chrome.exe".to_string(),
+                title: "Google Slides: Kế hoạch Q1".to_string(),
+            }]
         );
 
         m.record_status = RecordUiStatus::Idle;
         let cmds_a = m.activate_target(Target::SwitcherRecordSafe(0));
         assert_eq!(
             cmds_a,
-            vec![
-                UiCommand::StartRecording {
-                    hwnd: WindowId(101),
-                    process_name: "excel.exe".to_string(),
-                    title: "Bao_cao_Q4.xlsx - Excel".to_string(),
-                },
-                UiCommand::CloseSwitcher,
-            ]
+            vec![UiCommand::StartRecording {
+                hwnd: WindowId(101),
+                process_name: "excel.exe".to_string(),
+                title: "Bao_cao_Q4.xlsx - Excel".to_string(),
+            }]
         );
         assert_eq!(m.stage_state, StageState::Standby);
 
@@ -3338,26 +3509,20 @@ mod tests {
         let enter = m.handle(key(VK_RETURN), &rects);
         assert!(matches!(
             enter.as_slice(),
-            [
-                UiCommand::StartRecording {
-                    hwnd: WindowId(101),
-                    ..
-                },
-                UiCommand::CloseSwitcher
-            ]
+            [UiCommand::StartRecording {
+                hwnd: WindowId(101),
+                ..
+            }]
         ));
         m.busy_keys.clear();
         m.switcher_search.focused = false;
         let digit = m.handle(key(0x32), &rects);
         assert!(matches!(
             digit.as_slice(),
-            [
-                UiCommand::StartRecording {
-                    hwnd: WindowId(102),
-                    ..
-                },
-                UiCommand::CloseSwitcher
-            ]
+            [UiCommand::StartRecording {
+                hwnd: WindowId(102),
+                ..
+            }]
         ));
 
         let mut p = UiModel::new_for_test();
@@ -3398,7 +3563,6 @@ mod tests {
                     process_name: "zalo.exe".to_string(),
                     title: "Nhóm Dự án - Zalo".to_string(),
                 },
-                UiCommand::CloseSwitcher,
             ]
         );
         assert!(!cmds.iter().any(|c| matches!(c, UiCommand::Stage(_))));
@@ -3513,10 +3677,20 @@ mod tests {
             vec![UiCommand::OpenSwitcher]
         );
         assert_eq!(m.switcher_mode, SwitcherMode::Present);
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 1_000,
+        };
+        // Stopping from the bar asks first, in the Record tab of the switcher.
         assert_eq!(
             m.activate_target(Target::PillRecordStop),
-            vec![UiCommand::StopRecording]
+            vec![UiCommand::OpenRecordSwitcher]
         );
+        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        m.record_confirm = None;
+        m.record_status = RecordUiStatus::Idle;
         assert_eq!(
             m.activate_target(Target::PillRecordSavedOpen),
             vec![UiCommand::OpenSavedRecordingFolder]
@@ -3602,8 +3776,14 @@ mod tests {
 
         assert_eq!(
             click(&mut m, Target::PillRecordStop),
+            vec![UiCommand::OpenRecordSwitcher]
+        );
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        assert_eq!(
+            click(&mut m, Target::RecordConfirmYes),
             vec![UiCommand::StopRecording]
         );
+        assert_eq!(m.record_confirm, None);
         let before = m.config.recording.capture_mic;
         assert_eq!(
             click(&mut m, Target::PillRecordMic),
@@ -3615,13 +3795,16 @@ mod tests {
             vec![UiCommand::SaveConfig(m.config.clone())]
         );
         assert_eq!(m.config.recording.capture_mic, before);
+        assert!(click(&mut m, Target::SwitcherRecordSafe(0)).is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        assert!(click(&mut m, Target::RecordConfirmNo).is_empty());
+        assert_eq!(m.record_confirm, None);
+        assert!(click(&mut m, Target::SwitcherHeaderStopRecord).is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        assert!(click(&mut m, Target::RecordConfirmNo).is_empty());
         assert_eq!(
-            click(&mut m, Target::SwitcherRecordSafe(0)),
-            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
-        );
-        assert_eq!(
-            click(&mut m, Target::SwitcherHeaderStopRecord),
-            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
+            click(&mut m, Target::SwitcherToggleChain),
+            vec![UiCommand::SaveConfig(m.config.clone())]
         );
 
         // Other clicks still wait for the save.
@@ -3696,6 +3879,304 @@ mod tests {
         assert_eq!(
             m.pill_tooltip().as_deref(),
             Some(strings::TIP_MIC_TURN_ON.get())
+        );
+    }
+
+    // ---- Record tab round 3: stay open, confirm card, chain mode, saved path ----
+
+    fn record_two_rows() -> UiModel {
+        let mut m = UiModel::new_for_test();
+        m.set_windows(
+            vec![
+                safe_entry(101, "Excel", "excel.exe"),
+                safe_entry(102, "Slides", "chrome.exe"),
+            ],
+            |_| true,
+        );
+        m.busy_keys.clear();
+        m.switcher_mode = SwitcherMode::Record;
+        m
+    }
+
+    fn recording(hwnd: u64) -> RecordUiStatus {
+        RecordUiStatus::Recording {
+            hwnd: WindowId(hwnd),
+            title: "Excel".to_string(),
+            elapsed_ms: 5_000,
+        }
+    }
+
+    fn key_event(vk: u16) -> UiEvent {
+        UiEvent::KeyDown {
+            vk,
+            shift: false,
+            ctrl: false,
+            is_repeat: false,
+        }
+    }
+
+    #[test]
+    fn record_tab_record_and_stop_keep_the_switcher_open() {
+        let mut m = record_two_rows();
+        let cmds = m.activate_target(Target::SwitcherRecordSafe(0));
+        assert!(matches!(
+            cmds.as_slice(),
+            [UiCommand::StartRecording { .. }]
+        ));
+        assert!(!cmds.contains(&UiCommand::CloseSwitcher));
+        m.record_status = recording(101);
+        for t in [
+            Target::SwitcherRecordSafe(0),
+            Target::SwitcherHeaderStopRecord,
+        ] {
+            assert!(!m.activate_target(t).contains(&UiCommand::CloseSwitcher));
+            assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+            let cmds = m.activate_target(Target::RecordConfirmYes);
+            assert_eq!(cmds, vec![UiCommand::StopRecording]);
+        }
+    }
+
+    #[test]
+    fn stop_asks_first_then_stops_on_yes() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        assert!(m.activate_target(Target::SwitcherRecordSafe(0)).is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        assert_eq!(
+            m.activate_target(Target::RecordConfirmYes),
+            vec![UiCommand::StopRecording]
+        );
+        assert_eq!(m.record_confirm, None);
+        assert!(m
+            .activate_target(Target::SwitcherHeaderStopRecord)
+            .is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+    }
+
+    #[test]
+    fn cancel_keeps_recording() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        assert!(m.activate_target(Target::RecordConfirmNo).is_empty());
+        assert_eq!(m.record_confirm, None);
+
+        // Esc closes only the card; a second Esc closes the switcher as before.
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        assert!(m.handle(key_event(VK_ESCAPE), &rects).is_empty());
+        assert_eq!(m.record_confirm, None);
+        assert_eq!(
+            m.handle(key_event(VK_ESCAPE), &rects),
+            vec![UiCommand::CloseSwitcher]
+        );
+    }
+
+    #[test]
+    fn click_outside_the_card_cancels_it() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        let rects = [LayoutRect {
+            target: Target::SwitcherRecordSafe(1),
+            rect: core_domain::RectF {
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 40.0,
+            },
+            focusable: true,
+        }];
+        m.handle(UiEvent::MouseDown(10.0, 10.0), &rects);
+        assert!(m.handle(UiEvent::MouseUp(10.0, 10.0), &rects).is_empty());
+        assert_eq!(m.record_confirm, None);
+    }
+
+    #[test]
+    fn enter_confirms_the_card() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        assert_eq!(
+            m.handle(key_event(VK_RETURN), &rects),
+            vec![UiCommand::StopRecording]
+        );
+        assert_eq!(m.record_confirm, None);
+    }
+
+    #[test]
+    fn card_is_modal() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        for t in [
+            Target::SwitcherRecordSafe(1),
+            Target::SwitcherTabPresent,
+            Target::SwitcherToggleMic,
+            Target::SwitcherToggleChain,
+            Target::SwitcherHeaderStopRecord,
+        ] {
+            assert!(m.activate_target(t).is_empty());
+            assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        }
+        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+    }
+
+    #[test]
+    fn bar_stop_opens_the_switcher_with_the_card() {
+        let mut m = record_two_rows();
+        m.switcher_mode = SwitcherMode::Present;
+        m.record_status = recording(101);
+        let cmds = m.activate_target(Target::PillRecordStop);
+        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+        assert!(cmds.contains(&UiCommand::OpenRecordSwitcher));
+        assert!(!cmds.contains(&UiCommand::StopRecording));
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+    }
+
+    #[test]
+    fn stale_card_is_dropped_when_recording_ends() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        assert!(!m.drop_stale_record_confirm());
+        assert!(m.record_confirm.is_some());
+        m.record_status = RecordUiStatus::Finalizing;
+        assert!(m.drop_stale_record_confirm());
+        assert_eq!(m.record_confirm, None);
+        assert!(!m.drop_stale_record_confirm());
+        assert!(m.handle(key_event(VK_RETURN), &rects).is_empty());
+    }
+
+    #[test]
+    fn closing_the_switcher_clears_the_card() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        let mut cmds = Vec::new();
+        m.close_switcher(&mut cmds);
+        assert_eq!(m.record_confirm, None);
+    }
+
+    #[test]
+    fn chain_on_join_switches_without_confirm() {
+        let mut m = record_two_rows();
+        m.config.recording.chain_mode = true;
+        m.record_status = recording(101);
+        let cmds = m.activate_target(Target::SwitcherRecordSafe(1));
+        assert_eq!(
+            cmds,
+            vec![UiCommand::SwitchRecordTarget {
+                hwnd: WindowId(102),
+                process_name: "chrome.exe".to_string(),
+                title: "Slides".to_string(),
+            }]
+        );
+        assert_eq!(m.record_confirm, None);
+    }
+
+    #[test]
+    fn join_grants_the_unlocked_window_before_switching() {
+        let mut m = UiModel::new_for_test();
+        unlock_zalo(&mut m);
+        m.busy_keys.clear();
+        m.switcher_mode = SwitcherMode::Record;
+        m.config.recording.chain_mode = true;
+        let row = zalo_row(&m);
+        let other = m
+            .filtered_safe_windows()
+            .iter()
+            .position(|e| e.info.id != WindowId(103))
+            .expect("another safe row");
+        let other_id = m.filtered_safe_windows()[other].info.id;
+        m.record_status = recording(other_id.0);
+        let cmds = m.activate_target(Target::SwitcherRecordSafe(row));
+        assert!(matches!(
+            cmds.as_slice(),
+            [
+                UiCommand::GrantRecordUnlock {
+                    hwnd: WindowId(103),
+                    ..
+                },
+                UiCommand::SwitchRecordTarget {
+                    hwnd: WindowId(103),
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn chain_off_record_on_other_row_asks_then_replaces() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        assert!(m.activate_target(Target::SwitcherRecordSafe(1)).is_empty());
+        assert!(matches!(
+            m.record_confirm,
+            Some(RecordConfirm::Replace {
+                hwnd: WindowId(102),
+                ..
+            })
+        ));
+        assert_eq!(
+            m.activate_target(Target::RecordConfirmYes),
+            vec![UiCommand::StartRecording {
+                hwnd: WindowId(102),
+                process_name: "chrome.exe".to_string(),
+                title: "Slides".to_string(),
+            }]
+        );
+        assert_eq!(m.record_confirm, None);
+    }
+
+    #[test]
+    fn enter_and_digits_follow_the_row_button_rules() {
+        let mut m = record_two_rows();
+        m.config.recording.chain_mode = true;
+        m.record_status = recording(101);
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        m.switcher_search.focused = false;
+        let join = m.handle(key_event(0x32), &rects);
+        assert!(matches!(
+            join.as_slice(),
+            [UiCommand::SwitchRecordTarget {
+                hwnd: WindowId(102),
+                ..
+            }]
+        ));
+        assert!(m.handle(key_event(0x31), &rects).is_empty());
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+    }
+
+    #[test]
+    fn chain_toggle_saves_and_is_blocked_while_finalizing() {
+        let mut m = record_two_rows();
+        assert!(!m.config.recording.chain_mode);
+        let cmds = m.activate_target(Target::SwitcherToggleChain);
+        assert!(m.config.recording.chain_mode);
+        assert_eq!(cmds, vec![UiCommand::SaveConfig(m.config.clone())]);
+        m.busy_keys.clear();
+        m.record_status = recording(101);
+        assert_eq!(m.activate_target(Target::SwitcherToggleChain).len(), 1);
+        assert!(!m.config.recording.chain_mode);
+        m.busy_keys.clear();
+        m.record_status = RecordUiStatus::Finalizing;
+        assert!(m.activate_target(Target::SwitcherToggleChain).is_empty());
+        assert!(!m.config.recording.chain_mode);
+    }
+
+    #[test]
+    fn open_saved_folder_from_the_tab() {
+        let mut m = record_two_rows();
+        assert!(m
+            .activate_target(Target::SwitcherOpenSavedFolder)
+            .is_empty());
+        m.last_saved_path = Some(PathBuf::from("demo.mp4"));
+        assert_eq!(
+            m.activate_target(Target::SwitcherOpenSavedFolder),
+            vec![UiCommand::OpenSavedRecordingFolder]
         );
     }
 }

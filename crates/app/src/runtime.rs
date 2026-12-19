@@ -733,6 +733,13 @@ impl ShareStageRuntime {
                 UiCommand::StopRecording => {
                     self.stop_recording_requested();
                 }
+                UiCommand::SwitchRecordTarget { hwnd, .. } => {
+                    // Wired in the app task; until then the request is only logged.
+                    tracing::info!(
+                        hwnd = hwnd.0,
+                        "switch record target requested (not wired yet)"
+                    );
+                }
                 UiCommand::GrantRecordUnlock { hwnd, rule_id } => {
                     let _ = self.record_machine.handle(
                         RecordEvent::GrantTemporaryUnlock { hwnd, rule_id },

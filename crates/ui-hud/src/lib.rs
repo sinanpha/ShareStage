@@ -5,10 +5,12 @@ pub mod logo;
 pub mod menu;
 pub mod model;
 pub mod paint;
+pub mod preview;
 pub mod strings;
 pub mod text;
 pub mod text_input;
 pub mod theme;
+mod thumbnail;
 pub mod tray;
 pub mod window;
 

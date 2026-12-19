@@ -698,6 +698,22 @@ impl UiModel {
         })]
     }
 
+    /// The hover target to keep: while the confirm card is open only the card reacts, so the
+    /// controls behind it get no hover (no status-line swap, no tooltip).
+    fn hover_under_confirm_card(&self, hit: Option<Target>) -> Option<Target> {
+        if self.record_confirm.is_some()
+            && !matches!(
+                hit,
+                Some(
+                    Target::RecordConfirmYes | Target::RecordConfirmNo | Target::RecordConfirmCard
+                )
+            )
+        {
+            return None;
+        }
+        hit
+    }
+
     /// Closes the confirm card when the recording it asks about is no longer running (it
     /// ended by itself or is being saved). Returns `true` if the card was cleared (repaint).
     pub fn drop_stale_record_confirm(&mut self) -> bool {
@@ -865,6 +881,10 @@ impl UiModel {
 
     /// Record / Join / Stop for `entry` (a safe row, or a blocked row just unlocked).
     fn record_row_action(&mut self, entry: &PickerWindowEntry) -> Vec<UiCommand> {
+        // The previous file is still being saved: no new recording (or join) until it is done.
+        if matches!(self.record_status, RecordUiStatus::Finalizing) {
+            return Vec::new();
+        }
         let recording = self.record_status.active_hwnd();
         if recording == Some(entry.info.id) {
             return self.request_stop_confirm();
@@ -987,7 +1007,7 @@ impl UiModel {
                     return Vec::new();
                 }
                 let hit = crate::layout::hit_test(rects, x, y);
-                self.hover = hit;
+                self.hover = self.hover_under_confirm_card(hit);
                 self.pip_hovered = matches!(hit, Some(Target::PillStatusDot));
                 Vec::new()
             }
@@ -1049,7 +1069,7 @@ impl UiModel {
                 }
                 let pressed = self.pressed.take();
                 let released_on = crate::layout::hit_test(rects, x, y);
-                self.hover = released_on;
+                self.hover = self.hover_under_confirm_card(released_on);
                 if self.record_confirm.is_some() {
                     let on_card_button = |t: Option<Target>| {
                         matches!(t, Some(Target::RecordConfirmYes | Target::RecordConfirmNo))
@@ -4237,6 +4257,53 @@ mod tests {
             m.activate_target(Target::SwitcherOpenSavedFolder),
             vec![UiCommand::OpenSavedRecordingFolder]
         );
+    }
+
+    #[test]
+    fn record_row_buttons_do_nothing_while_the_file_is_saving() {
+        let mut m = record_two_rows();
+        m.record_status = RecordUiStatus::Finalizing;
+        assert!(m.activate_target(Target::SwitcherRecordSafe(0)).is_empty());
+        assert_eq!(m.record_confirm, None);
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        assert!(m.handle(key_event(VK_RETURN), &rects).is_empty());
+        assert!(m.handle(key_event(0x31), &rects).is_empty());
+        m.config.recording.chain_mode = true;
+        assert!(m.activate_target(Target::SwitcherRecordSafe(1)).is_empty());
+    }
+
+    #[test]
+    fn controls_behind_the_confirm_card_get_no_hover() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        m.activate_target(Target::SwitcherRecordSafe(0));
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
+        let rects = [
+            LayoutRect {
+                target: Target::SwitcherToggleChain,
+                rect: core_domain::RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 40.0,
+                    height: 40.0,
+                },
+                focusable: true,
+            },
+            LayoutRect {
+                target: Target::RecordConfirmYes,
+                rect: core_domain::RectF {
+                    x: 100.0,
+                    y: 0.0,
+                    width: 40.0,
+                    height: 40.0,
+                },
+                focusable: true,
+            },
+        ];
+        m.handle(UiEvent::MouseMove(10.0, 10.0), &rects);
+        assert_eq!(m.hover, None);
+        m.handle(UiEvent::MouseMove(110.0, 10.0), &rects);
+        assert_eq!(m.hover, Some(Target::RecordConfirmYes));
     }
 
     #[test]

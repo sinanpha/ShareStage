@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetWindowLongW, GetWindowPlacement,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE,
-    WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
+    SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
 };
 
 struct OwnedHandle(HANDLE);
@@ -263,6 +263,20 @@ pub fn restore_window(id: WindowId) {
     }
 }
 
+/// Restores a minimized window without activating it, so the caller (the Quick Switcher) keeps
+/// the foreground and is not closed by a deactivation. Does nothing for a window that is not
+/// minimized.
+pub fn restore_window_no_activate(id: WindowId) {
+    let Some(hwnd) = window_id_to_hwnd(id) else {
+        return;
+    };
+    unsafe {
+        if IsWindow(Some(hwnd)).as_bool() && IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
 struct UwpChildPidSearch {
     host_pid: u32,
     core_window_pid: Option<u32>,
@@ -330,6 +344,7 @@ mod tests {
         assert_eq!(get_window_title(WindowId(0)), None);
         assert!(!is_window_minimized(WindowId(0)));
         restore_window(WindowId(0));
+        restore_window_no_activate(WindowId(0));
     }
 
     #[test]

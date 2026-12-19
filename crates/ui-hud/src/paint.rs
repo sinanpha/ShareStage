@@ -278,6 +278,10 @@ fn record_tab_label(status: &RecordUiStatus) -> String {
 /// while active, the privacy pause status while auto-paused, saving while finalizing, and what an
 /// independent recording does otherwise.
 fn switcher_record_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
+    // A one-off notice (e.g. a failed window switch) shows where the user clicked.
+    if let Some(notice) = &model.output_notice {
+        return (notice.clone(), cx.pal.text);
+    }
     if chain_tip_shown(model) {
         return (strings::TIP_CHAIN_TOGGLE.get().to_string(), cx.pal.text2);
     }
@@ -338,7 +342,7 @@ fn saved_file_name(model: &UiModel) -> Option<String> {
 /// The mark leading the Record tab's status line: a green check after a save, the recording
 /// dot / privacy shield while active, nothing for a hint.
 fn record_hint_mark(model: &UiModel, cx: &PaintCtx<'_>) -> Option<LeadingMark> {
-    if chain_tip_shown(model) {
+    if model.output_notice.is_some() || chain_tip_shown(model) {
         return None;
     }
     if saved_file_name(model).is_some() {
@@ -4977,5 +4981,26 @@ mod tests {
             strings::TIP_CHAIN_TOGGLE.get()
         );
         assert!(record_hint_mark(&m, &cx).is_none());
+    }
+
+    #[test]
+    fn record_hint_shows_a_one_off_notice_over_the_status() {
+        let theme = Theme::dark(DARK_ACCENT);
+        let mut m = UiModel::new_for_test();
+        m.switcher_mode = SwitcherMode::Record;
+        m.record_status = recording(101);
+        m.output_notice = Some(strings::NOTICE_RECORD_SWITCH_FAILED.get().to_string());
+        let cx = PaintCtx::new(&theme, &m, 1.0);
+        assert_eq!(
+            switcher_record_hint(&m, &cx).0,
+            strings::NOTICE_RECORD_SWITCH_FAILED.get()
+        );
+        assert!(record_hint_mark(&m, &cx).is_none());
+        m.output_notice = None;
+        let cx = PaintCtx::new(&theme, &m, 1.0);
+        assert_ne!(
+            switcher_record_hint(&m, &cx).0,
+            strings::NOTICE_RECORD_SWITCH_FAILED.get()
+        );
     }
 }

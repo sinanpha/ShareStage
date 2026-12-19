@@ -33,8 +33,9 @@ use ui_hud::{
 };
 use win_platform::{
     apply_exclude_from_capture, enumerate_monitors, get_window_pid, get_window_title,
-    is_window_minimized, pick_folder_dialog, pick_hdmi_monitor, restore_window, SmartCursorGuard,
-    TitleWatchdog, TrackedHwndFilter, WatchedWindow, WinEventHooks, WinHookEvent,
+    is_window_minimized, pick_folder_dialog, pick_hdmi_monitor, restore_window,
+    restore_window_no_activate, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow,
+    WinEventHooks, WinHookEvent,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -2811,7 +2812,9 @@ impl ShareStageRuntime {
                         continue;
                     };
                     if is_window_minimized(hwnd) {
-                        restore_window(hwnd);
+                        // Recording does not need the target focused; activating it would
+                        // close the Quick Switcher.
+                        restore_window_no_activate(hwnd);
                     }
                     let target_pid = get_window_pid(hwnd);
                     let gate = Arc::new(RecordGate::new_accepting());
@@ -2980,7 +2983,7 @@ impl ShareStageRuntime {
                 RecordEffect::SwitchRecorderTarget { hwnd } => {
                     if let Some(rec) = &self.active_recorder {
                         if is_window_minimized(hwnd) {
-                            restore_window(hwnd);
+                            restore_window_no_activate(hwnd);
                         }
                         rec.switch_target(hwnd, get_window_pid(hwnd));
                     }
@@ -3019,6 +3022,7 @@ impl ShareStageRuntime {
                     self.switch_book.confirm(hwnd);
                     self.apply_desired_gate();
                     let model = self.hud.model_mut();
+                    clear_record_switch_failed_notice(model);
                     model.status_banner = banner_after_target_switched(model.status_banner.take());
                     self.hud.invalidate_all();
                 }
@@ -3040,8 +3044,7 @@ impl ShareStageRuntime {
                     if let Some(active) = self.record_machine.active_hwnd() {
                         let _ = self.check_record_title_now(active);
                     }
-                    self.hud.model_mut().status_banner =
-                        Some(strings::NOTICE_RECORD_SWITCH_FAILED.get().to_string());
+                    set_record_switch_failed_notice(self.hud.model_mut());
                     self.sync_hook_filter();
                     let _ = self.sync_ui_record_state();
                     self.sync_tray_tooltip();
@@ -3233,6 +3236,7 @@ impl ShareStageRuntime {
 
     fn clear_recording_status_banner(&mut self) {
         let model = self.hud.model_mut();
+        clear_record_switch_failed_notice(model);
         if model
             .status_banner
             .as_deref()
@@ -4301,6 +4305,23 @@ fn is_recording_status_banner(msg: &str) -> bool {
         || msg == strings::NOTICE_RECORD_FAILED.get()
         || msg == strings::NOTICE_RECORD_AUDIO_UNAVAILABLE.get()
         || msg == strings::NOTICE_RECORD_MIC_UNAVAILABLE.get()
+        || msg == strings::NOTICE_RECORD_SWITCH_FAILED.get()
+}
+
+/// Shows a failed window switch where the user clicked (the Record tab's status line) and in the
+/// Control Center banner.
+fn set_record_switch_failed_notice(model: &mut UiModel) {
+    let notice = strings::NOTICE_RECORD_SWITCH_FAILED.get().to_string();
+    model.output_notice = Some(notice.clone());
+    model.status_banner = Some(notice);
+}
+
+/// Drops the failed-switch notice from the Record tab (the banner is handled by
+/// `is_recording_status_banner`).
+fn clear_record_switch_failed_notice(model: &mut UiModel) {
+    if model.output_notice.as_deref() == Some(strings::NOTICE_RECORD_SWITCH_FAILED.get()) {
+        model.output_notice = None;
+    }
 }
 
 fn format_tray_status(stage: &StageState, record: &RecordState) -> String {
@@ -5665,5 +5686,25 @@ mod tests {
         assert!(!is_recording_status_banner(
             strings::NOTICE_CONFIG_INVALID.get()
         ));
+        assert!(is_recording_status_banner(
+            strings::NOTICE_RECORD_SWITCH_FAILED.get()
+        ));
+    }
+
+    #[test]
+    fn switch_failed_notice_shows_in_record_tab_and_clears() {
+        let failed = strings::NOTICE_RECORD_SWITCH_FAILED.get();
+        let mut model = UiModel::new_for_test();
+        set_record_switch_failed_notice(&mut model);
+        assert_eq!(model.output_notice.as_deref(), Some(failed));
+        assert_eq!(model.status_banner.as_deref(), Some(failed));
+        clear_record_switch_failed_notice(&mut model);
+        assert_eq!(model.output_notice, None);
+
+        // Another notice (HDMI) is left alone.
+        let hdmi = strings::NOTICE_NO_SECOND_DISPLAY.get().to_string();
+        model.output_notice = Some(hdmi.clone());
+        clear_record_switch_failed_notice(&mut model);
+        assert_eq!(model.output_notice, Some(hdmi));
     }
 }

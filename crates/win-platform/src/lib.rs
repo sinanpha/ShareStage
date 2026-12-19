@@ -20,5 +20,5 @@ pub use theme_reg::{parse_accent_palette, read_windows_theme, WindowsThemeInfo};
 pub use watchdog::{TitleWatchdog, WatchdogTrigger, WatchedWindow};
 pub use windows_enum::{
     enumerate_shareable_windows, get_window_pid, get_window_title, is_window_alive,
-    is_window_minimized, restore_window,
+    is_window_minimized, restore_window, restore_window_no_activate,
 };

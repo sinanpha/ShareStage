@@ -892,7 +892,7 @@ impl UiModel {
             }
             UiEvent::MouseDown(x, y) => {
                 let hit = crate::layout::hit_test(rects, x, y);
-                if self.is_busy() && !matches!(hit, Some(Target::PillCollapse)) {
+                if self.is_busy() && !hit.is_some_and(clickable_while_busy) {
                     return Vec::new();
                 }
                 self.keyboard_focus = None;
@@ -926,7 +926,7 @@ impl UiModel {
                 if released_on != Some(target) {
                     return Vec::new();
                 }
-                if self.is_busy() && !matches!(target, Target::PillCollapse) {
+                if self.is_busy() && !clickable_while_busy(target) {
                     return Vec::new();
                 }
                 self.activate_target(target)
@@ -1812,6 +1812,20 @@ impl UiModel {
 pub const PILL_OPACITY_MIN: u8 = 30;
 /// Step of the arrow keys on the bar-opacity slider.
 pub const PILL_OPACITY_STEP: u8 = 5;
+
+/// Clicks that still work while a background job (e.g. a config save) is pending: collapsing
+/// the bar, and the recording controls — a quick Mic → Stop must never lose the Stop.
+fn clickable_while_busy(target: Target) -> bool {
+    matches!(
+        target,
+        Target::PillCollapse
+            | Target::PillRecordStop
+            | Target::PillRecordMic
+            | Target::SwitcherRecordSafe(_)
+            | Target::SwitcherHeaderStopRecord
+            | Target::SwitcherToggleMic
+    )
+}
 
 /// Slider value (percent, `PILL_OPACITY_MIN..=100`) at x position `x` on the opacity slider.
 fn slider_value_at(rects: &[LayoutRect], x: f32) -> Option<u8> {
@@ -3557,6 +3571,61 @@ mod tests {
         m.hover = Some(Target::PillRecordSavedOpen);
         let tip_saved = m.pill_tooltip().expect("saved folder tooltip");
         assert!(!tip_saved.is_empty() && !tip_saved.contains('!'));
+    }
+
+    #[test]
+    fn record_controls_are_not_swallowed_while_a_save_is_pending() {
+        let mut m = UiModel::new_for_test();
+        m.set_windows(vec![safe_entry(101, "Excel", "excel.exe")], |_| true);
+        m.switcher_mode = SwitcherMode::Record;
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 5_000,
+        };
+        let click = |m: &mut UiModel, target: Target| {
+            // A save (e.g. from a mic toggle a moment ago) is still in flight.
+            m.busy_keys.insert("save_config".to_string());
+            let rects = [LayoutRect {
+                target,
+                rect: core_domain::RectF {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 40.0,
+                    height: 40.0,
+                },
+                focusable: true,
+            }];
+            assert!(m.handle(UiEvent::MouseDown(10.0, 10.0), &rects).is_empty());
+            m.handle(UiEvent::MouseUp(10.0, 10.0), &rects)
+        };
+
+        assert_eq!(
+            click(&mut m, Target::PillRecordStop),
+            vec![UiCommand::StopRecording]
+        );
+        let before = m.config.recording.capture_mic;
+        assert_eq!(
+            click(&mut m, Target::PillRecordMic),
+            vec![UiCommand::SaveConfig(m.config.clone())]
+        );
+        assert_eq!(m.config.recording.capture_mic, !before);
+        assert_eq!(
+            click(&mut m, Target::SwitcherToggleMic),
+            vec![UiCommand::SaveConfig(m.config.clone())]
+        );
+        assert_eq!(m.config.recording.capture_mic, before);
+        assert_eq!(
+            click(&mut m, Target::SwitcherRecordSafe(0)),
+            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
+        );
+        assert_eq!(
+            click(&mut m, Target::SwitcherHeaderStopRecord),
+            vec![UiCommand::StopRecording, UiCommand::CloseSwitcher]
+        );
+
+        // Other clicks still wait for the save.
+        assert!(click(&mut m, Target::PillSettings).is_empty());
     }
 
     #[test]

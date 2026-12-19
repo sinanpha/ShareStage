@@ -370,6 +370,8 @@ pub enum Target {
     SwitcherUnlockBlocked(usize),
     /// "Ẩn" on a safe row: hide the row's app (remembered).
     SwitcherQuickHide(usize),
+    /// Record tab: live thumbnail of the recorded window; not a button.
+    SwitcherRecordPreview,
     DialogPrimary,
     DialogCancel,
 }
@@ -1924,6 +1926,7 @@ impl UiModel {
             Target::SettingsChangeRecordDir => vec![UiCommand::PickRecordOutputDir],
             Target::SettingsOpenRecordDir => vec![UiCommand::OpenRecordOutputDir],
 
+            Target::SwitcherRecordPreview => Vec::new(),
             Target::SwitcherSearchInput => {
                 self.switcher_search.focused = true;
                 Vec::new()

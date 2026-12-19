@@ -101,4 +101,12 @@ mod tests {
             .iter()
             .any(|l| shown == strings::PREVIEW_MINIMIZED.in_lang(*l)));
     }
+
+    #[test]
+    fn fit_rect_letterboxes_wide_and_pillarboxes_tall_sources() {
+        assert_eq!(fit_rect((0, 0, 320, 180), 1920, 1080), (0, 0, 320, 180));
+        assert_eq!(fit_rect((0, 0, 320, 180), 1000, 1000), (70, 0, 250, 180));
+        assert_eq!(fit_rect((0, 0, 320, 180), 2000, 500), (0, 50, 320, 130));
+        assert_eq!(fit_rect((10, 10, 330, 190), 0, 500), (10, 10, 330, 190));
+    }
 }

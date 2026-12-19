@@ -96,6 +96,22 @@ pub const SWITCHER_OUTPUT_W: f32 = 84.0;
 pub const SWITCHER_TAB_W: f32 = 112.0;
 /// Height of the context hint line under the Quick Switcher header row.
 pub const SWITCHER_HINT_ROW_H: f32 = 20.0;
+/// Flyout padding around the preview image and caption.
+pub const PREVIEW_PAD: f32 = 8.0;
+/// Logical width of the switcher preview flyout's image area.
+pub const PREVIEW_IMAGE_W: f32 = 320.0;
+/// Logical height of the switcher preview flyout's image area.
+pub const PREVIEW_IMAGE_H: f32 = 180.0;
+/// Logical height of the caption line under the preview image.
+pub const PREVIEW_CAPTION_H: f32 = 24.0;
+/// Logical gap between the switcher and its preview flyout.
+pub const PREVIEW_GAP: f32 = 8.0;
+/// Width of the live thumbnail in the Record tab.
+pub const SWITCHER_RECORD_PREVIEW_W: f32 = 96.0;
+/// Height of the live thumbnail in the Record tab.
+pub const SWITCHER_RECORD_PREVIEW_H: f32 = 54.0;
+/// Height of the Record tab's status row while it carries the thumbnail.
+pub const SWITCHER_RECORD_PREVIEW_ROW_H: f32 = 62.0;
 /// Width of the `[Mic: Off/On]` toggle in the Record tab of the Quick Switcher.
 pub const SWITCHER_MIC_W: f32 = 132.0;
 /// Width of the `[Stop]` header button in the Record tab of the Quick Switcher.
@@ -1047,7 +1063,27 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             }
         }
     }
-    y += SWITCHER_OUTPUT_ROW_H + SWITCHER_HINT_ROW_H + 10.0;
+    // While recording, the Record tab's status row grows to hold the live thumbnail. Keyed on
+    // the status (not on the confirm card) so the row never jumps when a card opens.
+    let record_thumb =
+        model.switcher_mode == SwitcherMode::Record && model.recording_preview().is_some();
+    let hint_row_h = if record_thumb {
+        rects.push(LayoutRect {
+            target: Target::SwitcherRecordPreview,
+            rect: snap_rect(
+                pad,
+                y + SWITCHER_OUTPUT_ROW_H + 4.0,
+                SWITCHER_RECORD_PREVIEW_W,
+                SWITCHER_RECORD_PREVIEW_H,
+                scale,
+            ),
+            focusable: false,
+        });
+        SWITCHER_RECORD_PREVIEW_ROW_H
+    } else {
+        SWITCHER_HINT_ROW_H
+    };
+    y += SWITCHER_OUTPUT_ROW_H + hint_row_h + 10.0;
 
     // Then the search box across the full width.
     rects.push(LayoutRect {
@@ -1215,6 +1251,50 @@ pub fn compute_pip_layout(scale: f32) -> (f32, f32, RectF) {
     let h = (175.0 * scale).round();
     let preview = snap_rect(8.0, 8.0, 240.0, 135.0, scale);
     (w, h, preview)
+}
+
+/// Computes `(width_px, height_px, image_rect_px, caption_rect_px)` for the switcher's preview
+/// flyout at DPI `scale`.
+pub fn compute_preview_flyout_layout(scale: f32) -> (f32, f32, RectF, RectF) {
+    let scale = normalize_scale(scale);
+    let w_l = PREVIEW_PAD * 2.0 + PREVIEW_IMAGE_W;
+    let h_l = PREVIEW_PAD * 2.0 + PREVIEW_IMAGE_H + PREVIEW_CAPTION_H;
+    let image = snap_rect(
+        PREVIEW_PAD,
+        PREVIEW_PAD,
+        PREVIEW_IMAGE_W,
+        PREVIEW_IMAGE_H,
+        scale,
+    );
+    let caption = snap_rect(
+        PREVIEW_PAD,
+        PREVIEW_PAD + PREVIEW_IMAGE_H,
+        PREVIEW_IMAGE_W,
+        PREVIEW_CAPTION_H,
+        scale,
+    );
+    ((w_l * scale).round(), (h_l * scale).round(), image, caption)
+}
+
+/// Places the preview flyout of `size` next to the switcher `anchor` (all rects are
+/// `(left, top, right, bottom)` in screen px): right of it when it fits in `work`, else left,
+/// vertically centred on `row_mid_y`, and always clamped into `work`.
+pub fn place_preview_flyout(
+    anchor: (i32, i32, i32, i32),
+    row_mid_y: i32,
+    size: (i32, i32),
+    work: (i32, i32, i32, i32),
+    gap: i32,
+) -> (i32, i32) {
+    let (w, h) = size;
+    let x = if anchor.2 + gap + w <= work.2 {
+        anchor.2 + gap
+    } else {
+        anchor.0 - gap - w
+    };
+    let x = x.min(work.2 - w).max(work.0);
+    let y = (row_mid_y - h / 2).min(work.3 - h).max(work.1);
+    (x, y)
 }
 
 /// Returns the interactive `Target` containing `(x, y)` using half-open `[x, x + w) × [y, y + h)` bounds.
@@ -2055,5 +2135,103 @@ mod tests {
                 "8th hotkey row must be reachable and unclipped: {row8:?} vs {h}"
             );
         }
+    }
+
+    #[test]
+    fn preview_flyout_is_336_by_220_with_a_320_by_180_image_at_1x() {
+        let (w, h, image, caption) = compute_preview_flyout_layout(1.0);
+        assert_eq!((w, h), (336.0, 220.0));
+        assert_eq!(
+            (image.x, image.y, image.width, image.height),
+            (8.0, 8.0, 320.0, 180.0)
+        );
+        assert_eq!(
+            (caption.x, caption.y, caption.width, caption.height),
+            (8.0, 188.0, 320.0, 24.0)
+        );
+        let (w, h, image, _) = compute_preview_flyout_layout(1.5);
+        assert_eq!((w, h), (504.0, 330.0));
+        assert_eq!((image.width, image.height), (480.0, 270.0));
+    }
+
+    #[test]
+    fn preview_flyout_sits_right_of_the_switcher_centred_on_the_row() {
+        assert_eq!(
+            place_preview_flyout((100, 100, 740, 600), 300, (336, 220), (0, 0, 1920, 1040), 8),
+            (748, 190)
+        );
+    }
+
+    #[test]
+    fn preview_flyout_goes_left_when_right_has_no_room_on_a_negative_origin_monitor() {
+        let work = (-1920, 0, 0, 1040);
+        let anchor = (-700, 100, -60, 600);
+        assert_eq!(
+            place_preview_flyout(anchor, 120, (336, 220), work, 8),
+            (-1044, 10)
+        );
+        // Row near the top: y clamps to the work area's top.
+        assert_eq!(
+            place_preview_flyout(anchor, 50, (336, 220), work, 8),
+            (-1044, 0)
+        );
+    }
+
+    #[test]
+    fn record_tab_gets_a_96_by_54_thumbnail_row_only_while_recording() {
+        use crate::model::{RecordConfirm, RecordUiStatus, SwitcherMode};
+        let find = |rects: &[LayoutRect]| {
+            rects
+                .iter()
+                .find(|r| r.target == Target::SwitcherRecordPreview)
+                .copied()
+        };
+        let recording = || RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 1_000,
+        };
+        let search_y = |rects: &[LayoutRect]| rect_of(rects, Target::SwitcherSearchInput).y;
+
+        let mut idle = UiModel::new_for_test();
+        idle.switcher_mode = SwitcherMode::Record;
+        idle.record_status = RecordUiStatus::Idle;
+        let (_, _, r_idle) = compute_switcher_layout(&idle, 1.0);
+        assert!(find(&r_idle).is_none());
+
+        let mut rec = UiModel::new_for_test();
+        rec.switcher_mode = SwitcherMode::Record;
+        rec.record_status = recording();
+        let (_, _, r_rec) = compute_switcher_layout(&rec, 1.0);
+        let thumb = find(&r_rec).expect("thumbnail rect while recording");
+        assert_eq!((thumb.rect.width, thumb.rect.height), (96.0, 54.0));
+        assert!(!thumb.focusable);
+        assert_eq!(search_y(&r_rec) - search_y(&r_idle), 42.0);
+        assert_eq!(thumb.rect.y, 12.0 + 40.0 + 4.0);
+
+        let mut paused = UiModel::new_for_test();
+        paused.switcher_mode = SwitcherMode::Record;
+        paused.record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(101),
+            title: "Zalo".to_string(),
+            elapsed_ms: 1_000,
+            rule_label: "zalo.exe".to_string(),
+        };
+        let (_, _, r_paused) = compute_switcher_layout(&paused, 1.0);
+        assert!(find(&r_paused).is_some());
+
+        let mut present = UiModel::new_for_test();
+        present.switcher_mode = SwitcherMode::Present;
+        present.record_status = recording();
+        let (_, _, r_present) = compute_switcher_layout(&present, 1.0);
+        assert!(find(&r_present).is_none());
+
+        let mut confirm = UiModel::new_for_test();
+        confirm.switcher_mode = SwitcherMode::Record;
+        confirm.record_status = recording();
+        confirm.record_confirm = Some(RecordConfirm::Stop);
+        let (_, _, r_confirm) = compute_switcher_layout(&confirm, 1.0);
+        assert!(find(&r_confirm).is_some());
+        assert_eq!(search_y(&r_confirm), search_y(&r_rec));
     }
 }

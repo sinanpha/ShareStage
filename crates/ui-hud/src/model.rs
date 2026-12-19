@@ -161,6 +161,10 @@ pub struct UiModel {
     pub stage_state: StageState,
     pub switcher_mode: SwitcherMode,
     pub record_status: RecordUiStatus,
+    /// The user paused the running recording (mirrored by the app).
+    pub record_user_paused: bool,
+    /// Blink phase of the frozen timer while user-paused; always true otherwise.
+    pub record_blink_on: bool,
     /// Modal confirm card open inside the Record tab, if any.
     pub record_confirm: Option<RecordConfirm>,
     /// File of the last saved recording, shown in the Record tab until the next one starts
@@ -255,6 +259,8 @@ pub enum UiCommand {
         title: String,
     },
     StopRecording,
+    /// Pause (true) or resume (false) the running recording.
+    SetRecordPaused(bool),
     /// Chain mode: move the running recording to this window, into the same file.
     SwitchRecordTarget {
         hwnd: WindowId,
@@ -401,6 +407,8 @@ impl UiModel {
             stage_state: StageState::Standby,
             switcher_mode: SwitcherMode::Present,
             record_status: RecordUiStatus::Idle,
+            record_user_paused: false,
+            record_blink_on: true,
             record_confirm: None,
             last_saved_path: None,
             hdmi_enabled: false,

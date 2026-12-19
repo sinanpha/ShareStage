@@ -737,6 +737,9 @@ impl ShareStageRuntime {
                 UiCommand::StopRecording => {
                     self.stop_recording_requested();
                 }
+                UiCommand::SetRecordPaused(paused) => {
+                    self.handle_record_event(RecordEvent::SetUserPaused(paused));
+                }
                 UiCommand::SwitchRecordTarget {
                     hwnd,
                     process_name,
@@ -2926,7 +2929,11 @@ impl ShareStageRuntime {
         if matches!(state, RecordState::Idle | RecordState::Finalizing { .. }) {
             return;
         }
-        let want = desired_gate(state, self.switch_book.confirmed_hwnd());
+        let want = desired_gate(
+            state,
+            self.record_machine.is_user_paused(),
+            self.switch_book.confirmed_hwnd(),
+        );
         if gate.is_accepting() != want {
             gate.set_accepting(want, query_qpc_100ns());
             if !want {
@@ -2974,6 +2981,7 @@ impl ShareStageRuntime {
                     let allowed = !accepting
                         || desired_gate(
                             self.record_machine.state(),
+                            self.record_machine.is_user_paused(),
                             self.switch_book.confirmed_hwnd(),
                         );
                     if let (Some(gate), true) = (&self.record_gate, allowed) {
@@ -3227,9 +3235,19 @@ impl ShareStageRuntime {
             elapsed_ms,
             self.last_saved_recording.as_ref(),
         );
+        let user_paused = self.record_machine.is_user_paused();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let blink_on = record_blink_on(user_paused, now_ms);
         let model = self.hud.model_mut();
         let mut changed = record_ui_needs_repaint(&model.record_status, &next);
         model.record_status = next;
+        if model.record_user_paused != user_paused || model.record_blink_on != blink_on {
+            model.record_user_paused = user_paused;
+            model.record_blink_on = blink_on;
+            changed = true;
+        }
         // A confirm card never outlives the recording it asks about.
         if model.drop_stale_record_confirm() {
             changed = true;
@@ -3904,11 +3922,20 @@ fn prepare_switch_recording(
 
 /// The recorder gate is open iff the machine is Recording and the recorder is confirmed to
 /// sit on the machine's window (a pending switch keeps it closed).
-fn desired_gate(state: &RecordState, confirmed: Option<WindowId>) -> bool {
+/// A user pause keeps it closed whatever the state.
+fn desired_gate(state: &RecordState, user_paused: bool, confirmed: Option<WindowId>) -> bool {
+    if user_paused {
+        return false;
+    }
     match state {
         RecordState::Recording { target, .. } => confirmed == Some(target.hwnd),
         _ => false,
     }
+}
+
+/// The frozen timer blinks (500 ms on, 500 ms off) only while the user has paused.
+fn record_blink_on(user_paused: bool, now_ms: u64) -> bool {
+    !user_paused || (now_ms / 500).is_multiple_of(2)
 }
 
 /// Tracks the window the recorder really records from (`confirmed`) next to the switch
@@ -4705,8 +4732,31 @@ mod tests {
         assert!(matches!(m.state(), RecordState::AutoPausedPrivacy { .. }));
     }
 
+    #[test]
+    fn desired_gate_stays_closed_while_user_paused() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let (m, book, _) = started_book(&engine, true);
+        let st = m.state();
+        let c = book.confirmed_hwnd();
+        assert!(desired_gate(st, false, c));
+        assert!(!desired_gate(st, true, c));
+        // Any non-Recording state keeps it closed regardless.
+        assert!(!desired_gate(&RecordState::Idle, false, c));
+        assert!(!desired_gate(&RecordState::Idle, true, c));
+    }
+
+    #[test]
+    fn blink_phase_alternates_every_half_second_only_while_paused() {
+        assert!(record_blink_on(true, 0));
+        assert!(!record_blink_on(true, 600));
+        assert!(record_blink_on(true, 1100));
+        for t in [0, 600, 1100] {
+            assert!(record_blink_on(false, t));
+        }
+    }
+
     fn gate(m: &RecordMachine, book: &SwitchBook) -> bool {
-        desired_gate(m.state(), book.confirmed_hwnd())
+        desired_gate(m.state(), m.is_user_paused(), book.confirmed_hwnd())
     }
 
     #[test]

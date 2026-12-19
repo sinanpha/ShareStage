@@ -372,10 +372,10 @@ impl HudShared {
                     (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
                     (false, false) => strings::PIP_OUTPUT_NONE.get(),
                 };
-                paint_pip_flyout(&mut pm, status, pip_ref, theme, has_backdrop, scale);
+                paint_pip_flyout(&mut pm, status, pip_ref, theme, has_backdrop, scale, None);
             }
             SurfaceKind::QuickSwitcher => {
-                paint_quick_switcher(&mut pm, model, &rects, theme, has_backdrop, scale);
+                paint_quick_switcher(&mut pm, model, &rects, theme, has_backdrop, scale, None);
             }
         }
 

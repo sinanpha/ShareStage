@@ -11,14 +11,15 @@ use crate::gfx::{
     stroke_rounded_rect_inset,
 };
 use crate::layout::{
-    compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
-    record_confirm_card_rect, LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X,
-    PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W, SWITCHER_HINT_ROW_H, SWITCHER_OUTPUT_ROW_H,
-    SWITCHER_SAVED_LINE_MID, TITLEBAR_HEIGHT,
+    compute_control_center_layout, compute_pip_layout, compute_preview_flyout_layout,
+    compute_switcher_layout, nav_logical_width, record_confirm_card_rect, LayoutRect, NAV_TOP,
+    PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X, PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W,
+    SWITCHER_HINT_ROW_H, SWITCHER_OUTPUT_ROW_H, SWITCHER_SAVED_LINE_MID, TITLEBAR_HEIGHT,
 };
 use crate::model::{
     ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
 };
+use crate::preview::{placeholder_text, PreviewState, RecordingPreview};
 use crate::strings;
 use crate::text::{
     draw_glyph_centered, draw_text_baseline, draw_text_centered, fit_text, text_width, wrap_text,
@@ -2660,6 +2661,77 @@ pub fn paint_floating_pill(
     draw_focus_ring(pm, &cx, rects);
 }
 
+/// The bar chip's text and colour: the recorded window while a recording is running or
+/// paused for privacy (whatever is on stage), otherwise the stage state.
+fn pill_status_label(model: &UiModel, compact: bool, pal: &Palette) -> (String, Rgba) {
+    if let Some(preview) = model.recording_preview() {
+        let (RecordingPreview::Live { title, .. } | RecordingPreview::PrivacyPaused { title }) =
+            preview;
+        return (strings::pill_recording_label(&title), pal.text);
+    }
+    match &model.stage_state {
+        StageState::Standby => (strings::PILL_PICK_WINDOW.get().to_string(), pal.text2),
+        StageState::Live(LiveLayout::Single(s)) => {
+            let lbl = if !s.title.trim().is_empty() {
+                s.title.clone()
+            } else if !s.process_name.is_empty() {
+                s.process_name.clone()
+            } else {
+                strings::PILL_LIVE_PREFIX.get().to_string()
+            };
+            (lbl, pal.text)
+        }
+        StageState::Live(LiveLayout::Split { a, b, .. }) => {
+            (format!("{} + {}", a.title, b.title), pal.text)
+        }
+        StageState::Frozen {
+            soft_minimize: true,
+            ..
+        } if compact => (
+            strings::PILL_SHORT_SOFT_MINIMIZED.get().to_string(),
+            pal.text,
+        ),
+        StageState::Frozen {
+            soft_minimize: true,
+            ..
+        } => (strings::PILL_SOFT_MINIMIZED.get().to_string(), pal.text),
+        StageState::Frozen {
+            soft_minimize: false,
+            ..
+        } => (strings::PILL_FROZEN.get().to_string(), pal.text),
+        StageState::Curtain { .. } => (strings::PILL_CURTAIN.get().to_string(), pal.text),
+        StageState::AutoShielded { .. } if compact => (
+            strings::PILL_SHORT_AUTO_SHIELDED.get().to_string(),
+            pal.text,
+        ),
+        StageState::AutoShielded { .. } => {
+            (strings::PILL_AUTO_SHIELDED.get().to_string(), pal.text)
+        }
+    }
+}
+
+/// The bar chip's dot: record red while recording, amber while auto-paused for privacy,
+/// otherwise the stage state's colour.
+fn pill_status_dot_color(model: &UiModel, cx: &PaintCtx<'_>) -> Rgba {
+    match &model.record_status {
+        RecordUiStatus::Recording { .. } => {
+            if cx.is_dark {
+                RECORD_RED_DARK_DOT
+            } else {
+                RECORD_RED
+            }
+        }
+        RecordUiStatus::AutoPausedPrivacy { .. } => {
+            if cx.is_dark {
+                STATUS_FROZEN
+            } else {
+                CAUTION_AMBER_LIGHT
+            }
+        }
+        _ => stage_dot_color(cx.pal, &model.stage_state),
+    }
+}
+
 /// Paints a control row: the compact floating bar (`compact`) or the Control Center header.
 fn paint_pill_controls(
     pm: &mut PixmapMut<'_>,
@@ -2704,53 +2776,9 @@ fn paint_pill_controls(
         let mid_y = dot_r.y + dot_r.height * 0.5;
         let r_dot = 4.0 * cx.scale;
         let dot_cx = dot_r.x + cx.px(12.0);
-        fill_circle(
-            pm,
-            dot_cx,
-            mid_y,
-            r_dot,
-            stage_dot_color(cx.pal, &model.stage_state),
-        );
+        fill_circle(pm, dot_cx, mid_y, r_dot, pill_status_dot_color(model, cx));
 
-        let (status_label, label_col) = match &model.stage_state {
-            StageState::Standby => (strings::PILL_PICK_WINDOW.get().to_string(), cx.pal.text2),
-            StageState::Live(LiveLayout::Single(s)) => {
-                let lbl = if !s.title.trim().is_empty() {
-                    s.title.clone()
-                } else if !s.process_name.is_empty() {
-                    s.process_name.clone()
-                } else {
-                    strings::PILL_LIVE_PREFIX.get().to_string()
-                };
-                (lbl, cx.pal.text)
-            }
-            StageState::Live(LiveLayout::Split { a, b, .. }) => {
-                (format!("{} + {}", a.title, b.title), cx.pal.text)
-            }
-            StageState::Frozen {
-                soft_minimize: true,
-                ..
-            } if compact => (
-                strings::PILL_SHORT_SOFT_MINIMIZED.get().to_string(),
-                cx.pal.text,
-            ),
-            StageState::Frozen {
-                soft_minimize: true,
-                ..
-            } => (strings::PILL_SOFT_MINIMIZED.get().to_string(), cx.pal.text),
-            StageState::Frozen {
-                soft_minimize: false,
-                ..
-            } => (strings::PILL_FROZEN.get().to_string(), cx.pal.text),
-            StageState::Curtain { .. } => (strings::PILL_CURTAIN.get().to_string(), cx.pal.text),
-            StageState::AutoShielded { .. } if compact => (
-                strings::PILL_SHORT_AUTO_SHIELDED.get().to_string(),
-                cx.pal.text,
-            ),
-            StageState::AutoShielded { .. } => {
-                (strings::PILL_AUTO_SHIELDED.get().to_string(), cx.pal.text)
-            }
-        };
+        let (status_label, label_col) = pill_status_label(model, compact, cx.pal);
 
         let label_x = dot_cx + r_dot + cx.px(7.0);
         let max_w = (dot_r.x + dot_r.width - cx.px(22.0) - label_x).max(16.0);
@@ -3078,27 +3106,44 @@ pub fn paint_pip_flyout(
     theme: &Theme,
     has_acrylic: bool,
     scale: f32,
+    overlay: Option<PreviewState>,
 ) {
     let scale = normalize_scale(scale);
     let cx = PaintCtx::without_interaction(theme, scale);
     fill_popup_backdrop(pm, &cx, has_acrylic);
 
     let (_, _, preview_r) = compute_pip_layout(scale);
-    draw_pip_preview_box(
-        pm,
-        &cx,
-        preview_r,
-        pip,
-        strings::PIP_UNAVAILABLE.get(),
-        cx.pal.card,
-    );
+    match overlay {
+        // Windows composes the live window over this black box; no frame is blitted.
+        Some(PreviewState::Live) => {
+            let rad = RADIUS_CARD * scale;
+            fill_rounded_rect(pm, preview_r, rad, [0, 0, 0, 255]);
+            stroke_rounded_rect_inset(pm, preview_r, rad, cx.pal.card_stroke);
+        }
+        Some(state) => draw_pip_preview_box(
+            pm,
+            &cx,
+            preview_r,
+            None,
+            placeholder_text(state).unwrap_or_default(),
+            cx.pal.card,
+        ),
+        None => draw_pip_preview_box(
+            pm,
+            &cx,
+            preview_r,
+            pip,
+            strings::PIP_UNAVAILABLE.get(),
+            cx.pal.card,
+        ),
+    }
 
     let bar_top = preview_r.y + preview_r.height;
     let bar_h = (pm.height() as f32 - bar_top).max(16.0);
     let bar_mid = bar_top + bar_h * 0.5;
     let dot_r = 3.5 * scale;
     let dot_cx = preview_r.x + cx.px(6.0);
-    let dot_col = if pip.is_some() {
+    let dot_col = if pip.is_some() || overlay == Some(PreviewState::Live) {
         STATUS_LIVE
     } else {
         cx.pal.text3
@@ -3117,6 +3162,44 @@ pub fn paint_pip_flyout(
         &fitted,
         cx.pal.text,
     );
+}
+
+// ---------------------------------------------------------------- Preview flyout
+
+/// Paints the Quick Switcher's preview flyout: the image box (black while `Live`, where Windows
+/// composes the window; otherwise a card with the placeholder text) and the window title below.
+pub fn paint_preview_flyout(
+    pm: &mut PixmapMut<'_>,
+    title: &str,
+    state: PreviewState,
+    theme: &Theme,
+    has_acrylic: bool,
+    scale: f32,
+) {
+    let scale = normalize_scale(scale);
+    let cx = PaintCtx::without_interaction(theme, scale);
+    fill_popup_backdrop(pm, &cx, has_acrylic);
+
+    let (_, _, image, caption) = compute_preview_flyout_layout(scale);
+    let rad = RADIUS_CARD * scale;
+    let cfs = cx.fs(FS_CAPTION);
+    match placeholder_text(state) {
+        None => fill_rounded_rect(pm, image, rad, [0, 0, 0, 255]),
+        Some(text) => {
+            fill_rounded_rect(pm, image, rad, cx.pal.card);
+            let fitted = fit_text(
+                FontFace::Regular,
+                cfs,
+                text,
+                (image.width - cx.px(16.0)).max(20.0),
+            );
+            draw_text_centered(pm, FontFace::Regular, cfs, &fitted, image, cx.pal.text2);
+        }
+    }
+    stroke_rounded_rect_inset(pm, image, rad, cx.pal.card_stroke);
+
+    let fitted = fit_text(FontFace::Regular, cfs, title, caption.width.max(20.0));
+    draw_text_centered(pm, FontFace::Regular, cfs, &fitted, caption, cx.pal.text2);
 }
 
 // ---------------------------------------------------------------- Bar hover hint
@@ -3166,6 +3249,7 @@ pub fn paint_quick_switcher(
     theme: &Theme,
     has_acrylic: bool,
     scale: f32,
+    record_thumb_state: Option<PreviewState>,
 ) {
     let scale = normalize_scale(scale);
     let w = pm.width() as f32;
@@ -3178,7 +3262,15 @@ pub fn paint_quick_switcher(
         under.pressed = None;
         under.keyboard_focus = None;
         let (_, _, under_rects) = compute_switcher_layout(&under, scale);
-        paint_quick_switcher_inner(pm, &under, &under_rects, theme, has_acrylic, scale);
+        paint_quick_switcher_inner(
+            pm,
+            &under,
+            &under_rects,
+            theme,
+            has_acrylic,
+            scale,
+            record_thumb_state,
+        );
 
         fill_rect(
             pm,
@@ -3202,7 +3294,15 @@ pub fn paint_quick_switcher(
         under.hover = None;
         under.pressed = None;
         under.keyboard_focus = None;
-        paint_quick_switcher_inner(pm, &under, rects, theme, has_acrylic, scale);
+        paint_quick_switcher_inner(
+            pm,
+            &under,
+            rects,
+            theme,
+            has_acrylic,
+            scale,
+            record_thumb_state,
+        );
         fill_rect(
             pm,
             RectF {
@@ -3225,7 +3325,15 @@ pub fn paint_quick_switcher(
         return;
     }
 
-    paint_quick_switcher_inner(pm, model, rects, theme, has_acrylic, scale);
+    paint_quick_switcher_inner(
+        pm,
+        model,
+        rects,
+        theme,
+        has_acrylic,
+        scale,
+        record_thumb_state,
+    );
     let cx = PaintCtx::new(theme, model, scale);
     draw_focus_ring(pm, &cx, rects);
 }
@@ -3408,6 +3516,7 @@ fn paint_quick_switcher_inner(
     theme: &Theme,
     has_acrylic: bool,
     scale: f32,
+    record_thumb_state: Option<PreviewState>,
 ) {
     let cx = PaintCtx::new(theme, model, scale);
     fill_popup_backdrop(pm, &cx, has_acrylic);
@@ -3593,9 +3702,32 @@ fn paint_quick_switcher_inner(
     } else {
         0.0
     };
-    let hint_baseline = (row_top + (SWITCHER_OUTPUT_ROW_H + 14.0 + hint_drop) * scale).round();
-    let hint_mid = hint_baseline - hint_fs * 0.35;
+    let mut hint_baseline = (row_top + (SWITCHER_OUTPUT_ROW_H + 14.0 + hint_drop) * scale).round();
     let mut hint_x = search_r.x;
+    // While recording the line sits right of the thumbnail box, centred on it. DWM composes the
+    // live window over the black box; any other state shows a glyph on it instead.
+    if let Some(thumb_r) = find_rect(rects, Target::SwitcherRecordPreview) {
+        fill_rounded_rect(pm, thumb_r, RADIUS_CARD * scale, [0, 0, 0, 255]);
+        stroke_rounded_rect_inset(pm, thumb_r, RADIUS_CARD * scale, cx.pal.card_stroke);
+        if record_thumb_state != Some(PreviewState::Live) {
+            let glyph = if record_thumb_state == Some(PreviewState::PrivacyPaused) {
+                GLYPH_PRIVACY
+            } else {
+                GLYPH_PRESENT
+            };
+            draw_glyph_centered(
+                pm,
+                cx.fs(20.0),
+                glyph,
+                thumb_r.x + thumb_r.width * 0.5,
+                thumb_r.y + thumb_r.height * 0.5,
+                [255, 255, 255, 190],
+            );
+        }
+        hint_x = thumb_r.x + thumb_r.width + cx.px(10.0);
+        hint_baseline = (thumb_r.y + thumb_r.height * 0.5 + hint_fs * 0.35).round();
+    }
+    let hint_mid = hint_baseline - hint_fs * 0.35;
     // After a save the line ends with `[Open folder]`; the file name is cut to fit before it.
     let hint_right = find_rect(rects, Target::SwitcherOpenSavedFolder)
         .map_or(pm_w - pad * scale, |r| r.x - cx.px(10.0));
@@ -4035,6 +4167,7 @@ mod tests {
         compute_switcher_layout,
     };
     use crate::model::{ControlCenterTab, DialogState, Target};
+    use crate::preview::PreviewState;
     use core_domain::{LiveLayout, RuleId, SlotFeed, SlotId, SlotState, StageState, WindowId};
     use tiny_skia::Pixmap;
 
@@ -4476,6 +4609,7 @@ mod tests {
                 &theme,
                 false,
                 1.0,
+                None,
             );
             assert!(pip_pm.pixels().iter().all(|p| p.alpha() == 255));
 
@@ -4485,7 +4619,15 @@ mod tests {
             m_sw.switcher_search.set_ime_composition("baos".to_string());
             let (sw_w, sw_h, sw_rects) = compute_switcher_layout(&m_sw, 1.0);
             let mut sw_pm = Pixmap::new(sw_w as u32, sw_h as u32).unwrap();
-            paint_quick_switcher(&mut sw_pm.as_mut(), &m_sw, &sw_rects, &theme, false, 1.0);
+            paint_quick_switcher(
+                &mut sw_pm.as_mut(),
+                &m_sw,
+                &sw_rects,
+                &theme,
+                false,
+                1.0,
+                None,
+            );
 
             m_sw.dialog = DialogState::UnlockConfirm {
                 hwnd: WindowId(103),
@@ -4497,7 +4639,15 @@ mod tests {
             };
             let (sw_dw, sw_dh, sw_drects) = compute_switcher_layout(&m_sw, 1.0);
             let mut sw_dpm = Pixmap::new(sw_dw as u32, sw_dh as u32).unwrap();
-            paint_quick_switcher(&mut sw_dpm.as_mut(), &m_sw, &sw_drects, &theme, false, 1.0);
+            paint_quick_switcher(
+                &mut sw_dpm.as_mut(),
+                &m_sw,
+                &sw_drects,
+                &theme,
+                false,
+                1.0,
+                None,
+            );
 
             // Close hover must be #C42B1C with white glyph in BOTH Dark and Light.
             let mut m_close = m.clone();
@@ -4641,7 +4791,15 @@ mod tests {
         };
         let (pip_w, pip_h, prev_r) = compute_pip_layout(1.0);
         let mut pip_pm = Pixmap::new(pip_w as u32, pip_h as u32).unwrap();
-        paint_pip_flyout(&mut pip_pm.as_mut(), "Live", Some(pip), &dark, false, 1.0);
+        paint_pip_flyout(
+            &mut pip_pm.as_mut(),
+            "Live",
+            Some(pip),
+            &dark,
+            false,
+            1.0,
+            None,
+        );
         let corner_px = pip_pm.pixel(prev_r.x as u32, prev_r.y as u32).unwrap();
         assert!(corner_px.blue() < 120);
     }
@@ -4680,7 +4838,7 @@ mod tests {
                     m.switcher_mode = mode;
                     let (sw, sh, srects) = compute_switcher_layout(&m, 1.0);
                     let mut spm = Pixmap::new(sw as u32, sh as u32).unwrap();
-                    paint_quick_switcher(&mut spm.as_mut(), &m, &srects, &theme, false, 1.0);
+                    paint_quick_switcher(&mut spm.as_mut(), &m, &srects, &theme, false, 1.0, None);
                 }
 
                 let (pw, ph, prects) = compute_pill_layout(&m, 1.0);
@@ -4866,7 +5024,7 @@ mod tests {
                 m.switcher_mode = SwitcherMode::Record;
                 let (sw, sh, srects) = compute_switcher_layout(&m, 1.0);
                 let mut spm = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut spm.as_mut(), &m, &srects, &theme, false, 1.0);
+                paint_quick_switcher(&mut spm.as_mut(), &m, &srects, &theme, false, 1.0, None);
                 for t in [Target::SwitcherToggleMic, Target::SwitcherToggleChain] {
                     let r = find_rect(&srects, t).unwrap();
                     assert_eq!(near(edge(&spm, r), theme.accent), on, "{t:?} on={on}");
@@ -4885,7 +5043,7 @@ mod tests {
             let paint = |m: &UiModel| {
                 let (sw, sh, rects) = compute_switcher_layout(m, 1.0);
                 let mut pm = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut pm.as_mut(), m, &rects, &theme, false, 1.0);
+                paint_quick_switcher(&mut pm.as_mut(), m, &rects, &theme, false, 1.0, None);
                 (pm, rects, sh)
             };
             let (plain, _, _) = paint(&m);
@@ -5002,5 +5160,184 @@ mod tests {
             switcher_record_hint(&m, &cx).0,
             strings::NOTICE_RECORD_SWITCH_FAILED.get()
         );
+    }
+
+    #[test]
+    fn bar_label_names_the_recorded_window_even_while_presenting() {
+        let theme = Theme::dark(DARK_ACCENT);
+        let slide = |title: &str| SlotState {
+            hwnd: WindowId(7),
+            process_name: "p.exe".to_string(),
+            title: title.to_string(),
+            feed: SlotFeed::Live,
+        };
+        let rec = |title: &str| RecordUiStatus::Recording {
+            hwnd: WindowId(1),
+            title: title.to_string(),
+            elapsed_ms: 1000,
+        };
+        let mut m = UiModel::new_for_test();
+        // Standby while recording.
+        m.record_status = rec("Deck");
+        let (label, col) = pill_status_label(&m, false, &theme.palette);
+        assert!(label.contains("Deck"), "{label}");
+        assert_eq!(col, theme.palette.text);
+        // Presenting another window while recording: still the recorded window.
+        m.stage_state = StageState::Live(LiveLayout::Single(slide("Slides")));
+        let (label, _) = pill_status_label(&m, true, &theme.palette);
+        assert!(
+            label.contains("Deck") && !label.contains("Slides"),
+            "{label}"
+        );
+        // Auto-paused for privacy: still named.
+        m.record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(1),
+            title: "Deck".to_string(),
+            elapsed_ms: 1000,
+            rule_label: "x".to_string(),
+        };
+        let (label, _) = pill_status_label(&m, false, &theme.palette);
+        assert!(label.contains("Deck"), "{label}");
+        // Not recording: unchanged stage label.
+        m.record_status = RecordUiStatus::Idle;
+        m.stage_state = StageState::Standby;
+        let (label, col) = pill_status_label(&m, false, &theme.palette);
+        assert!(!label.contains("Deck"));
+        assert!(!label.is_empty());
+        assert_eq!(col, theme.palette.text2);
+        m.stage_state = StageState::Live(LiveLayout::Single(slide("Slides")));
+        assert_eq!(pill_status_label(&m, false, &theme.palette).0, "Slides");
+    }
+
+    #[test]
+    fn bar_dot_is_red_while_recording() {
+        let light = Theme::light(LIGHT_ACCENT);
+        let dark = Theme::dark(DARK_ACCENT);
+        let mut m = UiModel::new_for_test();
+        let cx = PaintCtx::new(&light, &m, 1.0);
+        assert_eq!(
+            pill_status_dot_color(&m, &cx),
+            stage_dot_color(&light.palette, &m.stage_state)
+        );
+        m.record_status = recording(1);
+        let cx = PaintCtx::new(&light, &m, 1.0);
+        assert_eq!(pill_status_dot_color(&m, &cx), RECORD_RED);
+        let cx = PaintCtx::new(&dark, &m, 1.0);
+        assert_eq!(pill_status_dot_color(&m, &cx), RECORD_RED_DARK_DOT);
+        m.record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(1),
+            title: "Deck".to_string(),
+            elapsed_ms: 1,
+            rule_label: "x".to_string(),
+        };
+        let cx = PaintCtx::new(&light, &m, 1.0);
+        assert_eq!(pill_status_dot_color(&m, &cx), CAUTION_AMBER_LIGHT);
+        let cx = PaintCtx::new(&dark, &m, 1.0);
+        assert_eq!(pill_status_dot_color(&m, &cx), STATUS_FROZEN);
+    }
+
+    #[test]
+    fn preview_flyout_paints_black_image_box_when_live_and_text_when_minimized() {
+        let theme = Theme::dark(DARK_ACCENT);
+        let (w, h, image, _) = crate::layout::compute_preview_flyout_layout(1.0);
+        let (cxp, cyp) = (
+            (image.x + image.width * 0.5) as u32,
+            (image.y + image.height * 0.5) as u32,
+        );
+        let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+        paint_preview_flyout(
+            &mut pm.as_mut(),
+            "Deck",
+            PreviewState::Live,
+            &theme,
+            false,
+            1.0,
+        );
+        let p = pm.pixel(cxp, cyp).unwrap();
+        assert_eq!((p.red(), p.green(), p.blue()), (0, 0, 0));
+        paint_preview_flyout(
+            &mut pm.as_mut(),
+            "Deck",
+            PreviewState::Minimized,
+            &theme,
+            false,
+            1.0,
+        );
+        let p = pm.pixel(cxp, cyp).unwrap();
+        assert_ne!((p.red(), p.green(), p.blue()), (0, 0, 0));
+    }
+
+    #[test]
+    fn pip_flyout_overlay_live_is_black_and_placeholder_is_not() {
+        let theme = Theme::dark(DARK_ACCENT);
+        let (pw, ph, prev) = compute_pip_layout(1.0);
+        let (x, y) = ((prev.x + 12.0) as u32, (prev.y + 12.0) as u32);
+        let mut pm = Pixmap::new(pw as u32, ph as u32).unwrap();
+        let rgba = make_mock_pip();
+        let pip = PipFrameRef {
+            rgba: &rgba,
+            width: 240,
+            height: 135,
+        };
+        paint_pip_flyout(
+            &mut pm.as_mut(),
+            "s",
+            Some(pip),
+            &theme,
+            false,
+            1.0,
+            Some(PreviewState::Live),
+        );
+        let p = pm.pixel(x, y).unwrap();
+        assert_eq!((p.red(), p.green(), p.blue()), (0, 0, 0));
+        paint_pip_flyout(
+            &mut pm.as_mut(),
+            "s",
+            None,
+            &theme,
+            false,
+            1.0,
+            Some(PreviewState::PrivacyPaused),
+        );
+        let p = pm.pixel(x, y).unwrap();
+        assert_ne!((p.red(), p.green(), p.blue()), (0, 0, 0));
+    }
+
+    #[test]
+    fn record_tab_line_text_moves_right_of_the_thumbnail() {
+        let theme = Theme::dark(DARK_ACCENT);
+        let mut m = UiModel::new_for_test();
+        m.switcher_mode = SwitcherMode::Record;
+        m.record_status = recording(101);
+        let (w, h, rects) = compute_switcher_layout(&m, 1.0);
+        let r = find_rect(&rects, Target::SwitcherRecordPreview).unwrap();
+        assert_eq!((r.width, r.height), (96.0, 54.0));
+        let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+        paint_quick_switcher(
+            &mut pm.as_mut(),
+            &m,
+            &rects,
+            &theme,
+            false,
+            1.0,
+            Some(PreviewState::Live),
+        );
+        let p = pm
+            .pixel((r.x + r.width * 0.5) as u32, (r.y + r.height * 0.5) as u32)
+            .unwrap();
+        assert_eq!((p.red(), p.green(), p.blue()), (0, 0, 0));
+        // The hint text is drawn right of the box: nothing but the black box lies left of
+        // r.right + 10 inside the box rows' text colour region -> text pixels exist right of it.
+        let right = (r.x + r.width + 10.0) as u32;
+        let mid = (r.y + r.height * 0.5) as u32;
+        let backdrop = pm.pixel(w as u32 - 2, mid).unwrap();
+        let text_found = (right..w as u32 - 40).any(|x| {
+            (mid - 8..mid + 8).any(|y| {
+                let p = pm.pixel(x, y).unwrap();
+                (p.red(), p.green(), p.blue())
+                    != (backdrop.red(), backdrop.green(), backdrop.blue())
+            })
+        });
+        assert!(text_found, "hint text should start right of the thumbnail");
     }
 }

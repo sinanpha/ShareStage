@@ -336,6 +336,7 @@ fn dump_png() {
                     &theme,
                     true,
                     scale,
+                    None,
                 );
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
@@ -352,7 +353,7 @@ fn dump_png() {
                 m.switcher_search.set_ime_composition("baos".to_string());
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("switcher-{theme_name}-{scale_name}.png")),
@@ -364,7 +365,7 @@ fn dump_png() {
                 m.toggle_pin(WindowId(101));
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("switcher_pinned-{theme_name}-{scale_name}.png")),
@@ -383,7 +384,7 @@ fn dump_png() {
                 m.config.privacy.switcher_hidden_apps.push(first);
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("switcher_unlocked-{theme_name}-{scale_name}.png")),
@@ -396,7 +397,7 @@ fn dump_png() {
                 m.teams_enabled = false;
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("switcher_hdmi_on-{theme_name}-{scale_name}.png")),
@@ -413,7 +414,7 @@ fn dump_png() {
                 };
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("switcher_recording-{theme_name}-{scale_name}.png")),
@@ -426,7 +427,7 @@ fn dump_png() {
                 m.config.privacy.switcher_show_blocked = true;
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("switcher_record-{theme_name}-{scale_name}.png")),
@@ -444,7 +445,7 @@ fn dump_png() {
                 };
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!(
@@ -489,7 +490,7 @@ fn dump_png() {
                 m.record_confirm = confirm;
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("{name}-{theme_name}-{scale_name}.png")),
@@ -507,7 +508,7 @@ fn dump_png() {
                 ));
                 let (sw, sh, rects) = compute_switcher_layout(&m, scale);
                 let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!(

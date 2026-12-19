@@ -120,7 +120,7 @@ fn many_odd_windows_at_every_dpi_lay_out_inside_and_paint() {
             let (sw, sh, srects) = compute_switcher_layout(&m, scale);
             check_rects(&format!("switcher n={n} x{scale}"), &srects, sw, sh);
             let mut pm = Pixmap::new(sw.ceil() as u32, sh.ceil() as u32).expect("switcher pixmap");
-            paint_quick_switcher(&mut pm.as_mut(), &m, &srects, &theme, true, scale);
+            paint_quick_switcher(&mut pm.as_mut(), &m, &srects, &theme, true, scale, None);
 
             let (pw, ph, prects) = compute_pill_layout(&m, scale);
             check_rects(&format!("pill n={n} x{scale}"), &prects, pw, ph);
@@ -218,7 +218,15 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                     if n == 80 || (n == 0 && (scale == 1.0 || scale == 3.0)) {
                         let mut pm = Pixmap::new(sw.ceil() as u32, sh.ceil() as u32)
                             .expect("sw record pixmap");
-                        paint_quick_switcher(&mut pm.as_mut(), &m, &srects, &theme, true, scale);
+                        paint_quick_switcher(
+                            &mut pm.as_mut(),
+                            &m,
+                            &srects,
+                            &theme,
+                            true,
+                            scale,
+                            None,
+                        );
                     }
 
                     // The modal confirm card: its buttons inside the switcher, on top of
@@ -262,6 +270,7 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                                 &theme,
                                 true,
                                 scale,
+                                None,
                             );
                         }
                         m.record_confirm = None;
@@ -286,7 +295,15 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                     if n == 80 && (status_name == "recording" || status_name == "paused") {
                         let mut ppm = Pixmap::new(psw.ceil() as u32, psh.ceil() as u32)
                             .expect("sw present pixmap");
-                        paint_quick_switcher(&mut ppm.as_mut(), &m, &prects, &theme, true, scale);
+                        paint_quick_switcher(
+                            &mut ppm.as_mut(),
+                            &m,
+                            &prects,
+                            &theme,
+                            true,
+                            scale,
+                            None,
+                        );
                     }
                 }
 

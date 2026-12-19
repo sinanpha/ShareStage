@@ -1483,6 +1483,17 @@ mod tests {
             let search = rect_of(rects, Target::SwitcherSearchInput);
             assert!(search.y >= tp.y + tp.height + SWITCHER_HINT_ROW_H * scale - 1.0);
         };
+        // Present tab: each row is a button. Record tab: only the row's Record/Stop is.
+        let assert_rows_focusable = |rects: &[LayoutRect], want: bool, ctx: &str| {
+            let rows: Vec<&LayoutRect> = rects
+                .iter()
+                .filter(|r| matches!(r.target, Target::SwitcherSelectSafe(_)))
+                .collect();
+            assert!(!rows.is_empty(), "{ctx}: no rows");
+            for r in rows {
+                assert_eq!(r.focusable, want, "{ctx}: {:?}", r.target);
+            }
+        };
 
         for scale in [1.0f32, 1.25, 1.5, 2.0] {
             // Present mode: tabs on the left, HDMI/Meet on the right.
@@ -1491,6 +1502,7 @@ mod tests {
             let (pw, ph, prects) = compute_switcher_layout(&m_present, scale);
             assert_no_overlaps(&prects, pw, ph, &format!("present-header scale={scale}"));
             check_tabs(&prects, scale);
+            assert_rows_focusable(&prects, true, &format!("present scale={scale}"));
             let tr = rect_of(&prects, Target::SwitcherTabRecord);
             let hdmi = rect_of(&prects, Target::SwitcherHdmi);
             let teams = rect_of(&prects, Target::SwitcherTeams);
@@ -1505,6 +1517,7 @@ mod tests {
             let (sw, sh, rects) = compute_switcher_layout(&m_rec_idle, scale);
             assert_no_overlaps(&rects, sw, sh, &format!("record-idle scale={scale}"));
             check_tabs(&rects, scale);
+            assert_rows_focusable(&rects, false, &format!("record-idle scale={scale}"));
 
             let tr = rect_of(&rects, Target::SwitcherTabRecord);
             let mic = rect_of(&rects, Target::SwitcherToggleMic);
@@ -1547,6 +1560,7 @@ mod tests {
                 let (aw, ah, arects) = compute_switcher_layout(&m_rec_active, scale);
                 assert_no_overlaps(&arects, aw, ah, &format!("record-active scale={scale}"));
                 check_tabs(&arects, scale);
+                assert_rows_focusable(&arects, false, &format!("record-active scale={scale}"));
 
                 let tr_a = rect_of(&arects, Target::SwitcherTabRecord);
                 let stop_a = rect_of(&arects, Target::SwitcherHeaderStopRecord);

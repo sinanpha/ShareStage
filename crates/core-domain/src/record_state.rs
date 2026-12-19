@@ -215,9 +215,10 @@ impl RecordMachine {
             } => (target.hwnd, true, output_path.clone()),
             RecordState::Idle | RecordState::Finalizing { .. } => return Vec::new(),
         };
-        if old_hwnd != hwnd {
-            self.revoke_grants_for(old_hwnd);
+        if old_hwnd == hwnd {
+            return Vec::new();
         }
+        self.revoke_grants_for(old_hwnd);
 
         let target = RecordTarget {
             hwnd,
@@ -1075,5 +1076,63 @@ mod tests {
         ));
         assert!(effects.contains(&RecordEffect::SwitchRecorderTarget { hwnd: WindowId(2) }));
         assert!(effects.contains(&RecordEffect::SetRecorderGate { accepting: false }));
+    }
+
+    #[test]
+    fn switch_target_to_the_same_window_is_ignored() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        machine.handle(safe_start_event(WindowId(1), "out.mp4"), &engine, true);
+        let before = machine.state().clone();
+        let effects = machine.handle(
+            switch_event(WindowId(1), "code.exe", "other"),
+            &engine,
+            true,
+        );
+        assert!(effects.is_empty());
+        assert_eq!(machine.state(), &before);
+
+        machine.handle(
+            RecordEvent::TitleChanged {
+                hwnd: WindowId(1),
+                new_title: "Gmail".to_string(),
+            },
+            &engine,
+            true,
+        );
+        let before = machine.state().clone();
+        assert!(matches!(before, RecordState::AutoPausedPrivacy { .. }));
+        let effects = machine.handle(switch_event(WindowId(1), "code.exe", "safe"), &engine, true);
+        assert!(effects.is_empty());
+        assert_eq!(machine.state(), &before);
+    }
+
+    #[test]
+    fn switch_revokes_old_window_grant_and_keeps_new_window_grant() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        machine.handle(safe_start_event(WindowId(1), "out.mp4"), &engine, true);
+        let old = TemporaryGrant {
+            hwnd: WindowId(1),
+            rule_id: RuleId::Process(0),
+        };
+        let new = TemporaryGrant {
+            hwnd: WindowId(2),
+            rule_id: RuleId::Process(0),
+        };
+        for g in [&old, &new] {
+            machine.handle(
+                RecordEvent::GrantTemporaryUnlock {
+                    hwnd: g.hwnd,
+                    rule_id: g.rule_id,
+                },
+                &engine,
+                true,
+            );
+        }
+        machine.handle(switch_event(WindowId(2), "zalo.exe", "Zalo"), &engine, true);
+        assert!(!machine.grants().contains(&old));
+        assert!(machine.grants().contains(&new));
+        assert!(matches!(machine.state(), RecordState::Recording { .. }));
     }
 }

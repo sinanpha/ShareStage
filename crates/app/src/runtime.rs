@@ -799,6 +799,7 @@ impl ShareStageRuntime {
                     }
                 }
                 UiCommand::SaveConfig(next_cfg) => {
+                    forward_mic_before_save(self.active_recorder.as_ref(), &next_cfg);
                     self.dispatch_save_config(next_cfg, "save_config");
                 }
                 UiCommand::SetAutostart(enabled) => {
@@ -4152,6 +4153,26 @@ mod tray_retry_tests {
     }
 }
 
+/// Something that captures the microphone and can be switched while it runs.
+trait MicSwitch {
+    fn set_mic_enabled(&self, enabled: bool);
+}
+
+impl MicSwitch for ActiveRecorder {
+    fn set_mic_enabled(&self, enabled: bool) {
+        ActiveRecorder::set_mic_enabled(self, enabled);
+    }
+}
+
+/// Privacy: a running recording follows the mic switch carried by an outgoing `SaveConfig`
+/// at once, before the file is written and whether or not the write succeeds, so the UI
+/// can never show the mic off while it is still being captured. Idempotent.
+fn forward_mic_before_save(rec: Option<&impl MicSwitch>, outgoing: &AppConfig) {
+    if let Some(rec) = rec {
+        rec.set_mic_enabled(outgoing.recording.capture_mic);
+    }
+}
+
 /// The new mic state to push to a running recording, only when the setting actually changed.
 fn mic_switch_for_update(prev: &AppConfig, next: &AppConfig) -> Option<bool> {
     (prev.recording.capture_mic != next.recording.capture_mic).then_some(next.recording.capture_mic)
@@ -4186,6 +4207,34 @@ mod tests {
         assert_eq!(mic_switch_for_update(&on, &on), None);
         assert_eq!(mic_switch_for_update(&off, &on), Some(true));
         assert_eq!(mic_switch_for_update(&on, &off), Some(false));
+    }
+
+    #[test]
+    fn mic_switch_reaches_the_recorder_from_the_outgoing_save_whatever_the_save_result() {
+        struct FakeRecorder(std::cell::RefCell<Vec<bool>>);
+        impl MicSwitch for FakeRecorder {
+            fn set_mic_enabled(&self, enabled: bool) {
+                self.0.borrow_mut().push(enabled);
+            }
+        }
+        let rec = FakeRecorder(std::cell::RefCell::new(Vec::new()));
+        let mut outgoing = AppConfig::default();
+
+        // Mic switched off: the recorder hears it from the SaveConfig itself — no disk
+        // write and no ConfigSaved result is involved.
+        outgoing.recording.capture_mic = false;
+        forward_mic_before_save(Some(&rec), &outgoing);
+        assert_eq!(*rec.0.borrow(), vec![false]);
+
+        // Switched back on after a failed save (the runtime's config never changed): still
+        // forwarded, decided from the outgoing config alone.
+        outgoing.recording.capture_mic = true;
+        forward_mic_before_save(Some(&rec), &outgoing);
+        assert_eq!(*rec.0.borrow(), vec![false, true]);
+
+        // No recording: nothing to tell.
+        forward_mic_before_save(None::<&FakeRecorder>, &outgoing);
+        assert_eq!(rec.0.borrow().len(), 2);
     }
 
     #[test]

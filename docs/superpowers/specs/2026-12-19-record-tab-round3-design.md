@@ -13,11 +13,17 @@ Người dùng dùng khung Quick Switcher (tab Quay video) như **bảng điều
 - Phím Enter / 1–9 trong tab Quay hoạt động như nút của dòng tương ứng, cũng không đóng khung.
 - Tab Trình chiếu giữ nguyên hành vi hiện tại.
 
-### 2.2 Hỏi trước khi dừng (bấm hai lần)
-- Bấm **Dừng** lần đầu (nút Dừng của dòng đang quay, nút Dừng ở đầu khung, nút ■ trên thanh nổi / header cửa sổ mở rộng): nút chuyển sang trạng thái **chờ xác nhận** — chữ "Bấm lần nữa để dừng" (trên thanh nổi: chỉ đổi kiểu nút, tooltip nói "Bấm lần nữa để dừng"). Bấm lần hai khi đang chờ xác nhận → dừng và lưu.
-- Sau **4 giây** không bấm lại, hoặc khi bấm bất kỳ chỗ khác, hoặc khi khung đóng, trạng thái chờ xác nhận tự huỷ.
-- Phím tắt quay (Ctrl+Alt+V) và Enter/1–9 trên dòng đang quay: **cũng hỏi** nếu là thao tác trong khung (Enter/1–9 = bấm nút của dòng); **phím tắt toàn cục dừng ngay** (thao tác có chủ ý).
-- Khi bản đang quay tự kết thúc (cửa sổ bị đóng…) không hỏi gì.
+### 2.2 Hỏi xác nhận trước khi dừng
+(Người dùng sửa giữa chừng: "không phải bấm hai lần để dừng, mà hỏi trước đồng ý dừng".)
+- Bấm **Dừng** (nút Dừng của dòng đang quay, nút Dừng ở đầu khung, Enter/1–9 trên dòng đang quay, nút ■ trên thanh nổi / header cửa sổ mở rộng) → hiện **hộp xác nhận** ngay trong khung Quick Switcher (tab Quay), phủ lên nội dung khung (nền mờ phía sau, khung vẫn thấy):
+  - Câu hỏi: **"Dừng quay và lưu video?"**, dòng phụ là tiêu đề cửa sổ đang quay.
+  - Hai nút: **[Dừng và lưu]** (nút đỏ) và **[Tiếp tục quay]** (nút thường).
+  - Enter = Dừng và lưu; Esc hoặc bấm ra ngoài hộp = Tiếp tục quay (huỷ). Esc lần đầu chỉ đóng hộp, không đóng khung.
+  - Khi hộp đang mở, các nút khác trong khung không bấm được (hộp là modal trong khung).
+  - Không tự hết hạn.
+- Bấm ■ trên thanh nổi / header khi khung đang đóng → mở khung ở tab Quay với hộp xác nhận hiện sẵn. Chọn xong (dừng hoặc huỷ) khung vẫn mở.
+- Bản quay tự kết thúc (cửa sổ bị đóng…) hoặc chuyển sang đang lưu khi hộp đang mở → hộp tự đóng.
+- Phím tắt toàn cục (nếu có thao tác dừng bằng phím tắt) dừng ngay, không hỏi.
 
 ### 2.3 Chế độ quay nối
 - Công tắc **"Quay nối"** ở đầu tab Quay, cạnh nút Mic. Nhớ lựa chọn (`recording.chain_mode`, mặc định tắt). Đổi được bất cứ lúc nào trừ lúc đang lưu file.
@@ -27,7 +33,7 @@ Người dùng dùng khung Quick Switcher (tab Quay video) như **bảng điều
   - Tên file giữ theo ứng dụng đầu tiên.
   - Quyền riêng tư: cửa sổ mới phải được phép quay như khi bắt đầu quay (danh sách chỉ hiện cửa sổ an toàn hoặc đã mở khóa tạm). Sau khi chuyển, các quy tắc tự tạm dừng (đổi tiêu đề, cửa sổ bị chặn…) áp dụng cho cửa sổ mới.
   - Nếu không mở được nguồn quay cửa sổ mới: vẫn quay cửa sổ cũ, hiện một thông báo lỗi ngắn ("Không chuyển được sang cửa sổ này").
-- **Tắt**, khi đang quay: các dòng khác vẫn hiện "Quay". Bấm lần đầu → nút chuyển sang chờ xác nhận ("Bấm lần nữa để lưu và quay mới"), bấm lần hai → lưu bản đang quay rồi quay cửa sổ đó thành file mới (hành vi hiện có).
+- **Tắt**, khi đang quay: các dòng khác vẫn hiện "Quay". Bấm → hộp xác nhận (cùng kiểu §2.2): **"Lưu bản đang quay và quay cửa sổ này?"**, nút **[Lưu và quay mới]** / **[Tiếp tục quay]**. Đồng ý → lưu bản đang quay rồi quay cửa sổ đó thành file mới (hành vi hiện có).
 - Khi không quay: công tắc không ảnh hưởng gì, các dòng hiện "Quay".
 
 ### 2.4 Mic dạng công tắc sáng
@@ -44,7 +50,7 @@ Người dùng dùng khung Quick Switcher (tab Quay video) như **bảng điều
 
 ## 3. Ngoài phạm vi
 - Ghép nhiều file đã quay; chọn kích thước khung hình file; quay nối giữa hai lần mở app.
-- Hộp thoại xác nhận dạng cửa sổ riêng.
+- Hộp thoại xác nhận dạng cửa sổ hệ thống riêng.
 - Hỏi xác nhận cho phím tắt toàn cục.
 
 ## 4. Ràng buộc
@@ -55,9 +61,9 @@ Người dùng dùng khung Quick Switcher (tab Quay video) như **bảng điều
 - CI: fmt, clippy `-D warnings`, test toàn workspace. Commit không có dòng `Co-Authored-By: Claude`.
 
 ## 5. Các cách đã cân nhắc
-- **Xác nhận dừng**: (a) bấm hai lần tại chỗ — chọn: nhanh, không che màn hình, hợp với khung đang mở; (b) hộp thoại — chậm, che nội dung đang quay; (c) giữ nút — khó khám phá.
+- **Xác nhận dừng**: (a) bấm hai lần tại chỗ — đề xuất ban đầu, người dùng bác; (b) hộp xác nhận trong khung — chọn theo yêu cầu người dùng ("hỏi trước đồng ý dừng"), không cần cửa sổ hệ thống; (c) MessageBox của Windows — lệch phong cách app, che màn hình đang quay.
 - **Quay nối**: (a) công tắc chế độ, nút "Nối" trên từng dòng — chọn: người dùng nói "có chế độ quay nối"; (b) luôn nối, muốn file mới thì Dừng trước — mất cách nhanh để bắt đầu file mới; (c) ghép file sau khi quay — nặng, không đúng ý "quay nối vào".
 - **Cách chuyển nguồn trong bộ ghi**: (a) trong luồng ghi, thay nguồn WGC và luồng tiếng ứng dụng, khung hình đi qua đường co giãn sẵn có — chọn: tái dùng cơ chế đổi kích thước đã có test; (b) mở bộ ghi mới và nối file sau — phức tạp, dễ lệch tiếng/hình.
 
 ## 6. Để lại cho người làm
-- Vị trí chính xác của công tắc "Quay nối" trong hàng đầu khung, độ rộng nút, kiểu nút chờ xác nhận (gợi ý: nền đỏ đậm hơn / viền nhấn), cách cài đặt hẹn giờ 4 giây (timer của cửa sổ gửi sự kiện vào model).
+- Vị trí chính xác của công tắc "Quay nối" trong hàng đầu khung, độ rộng nút, kích thước và vị trí hộp xác nhận trong khung (gợi ý: thẻ giữa khung, rộng ~420 px logic).

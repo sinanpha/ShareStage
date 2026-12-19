@@ -81,19 +81,19 @@ mod tests {
 
     #[test]
     fn placeholder_text_is_none_only_for_a_live_preview() {
-        crate::strings::set_language(crate::strings::Lang::Vi);
+        // Compare against `get()` (not a fixed language): the language is process-wide.
         assert_eq!(placeholder_text(PreviewState::Live), None);
         assert_eq!(
             placeholder_text(PreviewState::Minimized),
-            Some("Cửa sổ đang thu nhỏ")
+            Some(strings::PREVIEW_MINIMIZED.get())
         );
         assert_eq!(
             placeholder_text(PreviewState::Unavailable),
-            Some("Không xem trước được")
+            Some(strings::PREVIEW_UNAVAILABLE.get())
         );
         assert_eq!(
             placeholder_text(PreviewState::PrivacyPaused),
-            Some("Đã tạm dừng vì riêng tư")
+            Some(strings::PREVIEW_PRIVACY_PAUSED.get())
         );
     }
 }

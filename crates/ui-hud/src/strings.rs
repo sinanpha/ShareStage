@@ -594,8 +594,15 @@ mod tests {
             }
             assert!(PILL_RECORDING_TEMPLATE.in_lang(lang).contains("{title}"));
         }
-        set_language(Lang::Vi);
-        assert_eq!(pill_recording_label("Deck"), "Đang quay: Deck");
+        assert_eq!(
+            PILL_RECORDING_TEMPLATE
+                .in_lang(Lang::Vi)
+                .replace("{title}", "Deck"),
+            "Đang quay: Deck"
+        );
+        // The language is process-wide, so only check what holds in every language.
+        let label = pill_recording_label("Deck");
+        assert!(label.contains("Deck") && !label.contains("{title}"));
     }
 
     #[test]

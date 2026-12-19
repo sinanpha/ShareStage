@@ -11,10 +11,10 @@ use crate::gfx::{
     stroke_rounded_rect_inset,
 };
 use crate::layout::{
-    compute_control_center_layout, compute_pip_layout, compute_preview_flyout_layout,
-    compute_switcher_layout, nav_logical_width, record_confirm_card_rect, LayoutRect, NAV_TOP,
-    PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X, PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W,
-    SWITCHER_HINT_ROW_H, SWITCHER_OUTPUT_ROW_H, SWITCHER_SAVED_LINE_MID, TITLEBAR_HEIGHT,
+    compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
+    record_confirm_card_rect, LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X,
+    PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W, SWITCHER_HINT_ROW_H, SWITCHER_OUTPUT_ROW_H,
+    SWITCHER_SAVED_LINE_MID, TITLEBAR_HEIGHT,
 };
 use crate::model::{
     ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
@@ -3166,12 +3166,16 @@ pub fn paint_pip_flyout(
 
 // ---------------------------------------------------------------- Preview flyout
 
-/// Paints the Quick Switcher's preview flyout: the image box (black while `Live`, where Windows
-/// composes the window; otherwise a card with the placeholder text) and the window title below.
+/// Paints the Quick Switcher's preview flyout: the `image` box (black while `Live`, where
+/// Windows composes the window; otherwise a card with the placeholder text) and the window
+/// title in the `caption` box below (both from the flyout's placement, client px).
+#[allow(clippy::too_many_arguments)]
 pub fn paint_preview_flyout(
     pm: &mut PixmapMut<'_>,
     title: &str,
     state: PreviewState,
+    image: RectF,
+    caption: RectF,
     theme: &Theme,
     has_acrylic: bool,
     scale: f32,
@@ -3180,7 +3184,6 @@ pub fn paint_preview_flyout(
     let cx = PaintCtx::without_interaction(theme, scale);
     fill_popup_backdrop(pm, &cx, has_acrylic);
 
-    let (_, _, image, caption) = compute_preview_flyout_layout(scale);
     let rad = RADIUS_CARD * scale;
     let cfs = cx.fs(FS_CAPTION);
     match placeholder_text(state) {
@@ -5239,7 +5242,7 @@ mod tests {
     #[test]
     fn preview_flyout_paints_black_image_box_when_live_and_text_when_minimized() {
         let theme = Theme::dark(DARK_ACCENT);
-        let (w, h, image, _) = crate::layout::compute_preview_flyout_layout(1.0);
+        let (w, h, image, caption) = crate::layout::compute_preview_flyout_layout(1.0);
         let (cxp, cyp) = (
             (image.x + image.width * 0.5) as u32,
             (image.y + image.height * 0.5) as u32,
@@ -5249,6 +5252,8 @@ mod tests {
             &mut pm.as_mut(),
             "Deck",
             PreviewState::Live,
+            image,
+            caption,
             &theme,
             false,
             1.0,
@@ -5259,6 +5264,8 @@ mod tests {
             &mut pm.as_mut(),
             "Deck",
             PreviewState::Minimized,
+            image,
+            caption,
             &theme,
             false,
             1.0,

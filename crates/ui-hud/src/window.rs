@@ -48,8 +48,7 @@ use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
 use crate::layout::{
     compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
     compute_pip_layout, compute_preview_flyout_layout, compute_switcher_layout,
-    control_center_logical_width, hit_test, place_preview_flyout, LayoutRect, PREVIEW_GAP,
-    TITLEBAR_HEIGHT,
+    control_center_logical_width, fit_preview_flyout, hit_test, LayoutRect, TITLEBAR_HEIGHT,
 };
 use crate::menu::{
     app_hinstance, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
@@ -147,6 +146,9 @@ struct HudShared {
     pip_thumb: ThumbSlot,
     /// What the preview flyout shows: the window's title and its image's state.
     preview_content: Option<(String, PreviewState)>,
+    /// The flyout's image and caption boxes (client px) as last placed: smaller than full
+    /// size when there is not enough room beside the switcher.
+    preview_boxes: (RectF, RectF),
     switcher_thumb_state: Option<PreviewState>,
     pip_thumb_state: Option<PreviewState>,
     /// The `(source, rect)` each slot was last asked to show; with an `Unavailable` result
@@ -318,6 +320,7 @@ impl HudShared {
             SurfaceKind::PreviewFlyout => self.preview_content.clone(),
             _ => None,
         };
+        let (preview_image, preview_caption) = self.preview_boxes;
         let (switcher_thumb_state, pip_thumb_state) =
             (self.switcher_thumb_state, self.pip_thumb_state);
         let rects = if kind != SurfaceKind::PipFlyout {
@@ -433,7 +436,16 @@ impl HudShared {
             }
             SurfaceKind::PreviewFlyout => {
                 if let Some((title, state)) = &preview_content {
-                    paint_preview_flyout(&mut pm, title, *state, theme, has_backdrop, scale);
+                    paint_preview_flyout(
+                        &mut pm,
+                        title,
+                        *state,
+                        preview_image,
+                        preview_caption,
+                        theme,
+                        has_backdrop,
+                        scale,
+                    );
                 }
             }
         }
@@ -596,6 +608,10 @@ impl HudWindowSet {
                 switcher_thumb: ThumbSlot::default(),
                 pip_thumb: ThumbSlot::default(),
                 preview_content: None,
+                preview_boxes: {
+                    let (_, _, image, caption) = compute_preview_flyout_layout(scale);
+                    (image, caption)
+                },
                 switcher_thumb_state: None,
                 pip_thumb_state: None,
                 preview_thumb_want: None,
@@ -2020,31 +2036,29 @@ fn sync_switcher_preview(storage: &Rc<HudStorage>) {
                 return None;
             }
             let row_mid = origin.y + (row.y + row.height / 2.0).round() as i32;
-            let (wf, hf, image, _) = compute_preview_flyout_layout(scale);
-            let size = (wf.round() as i32, hf.round() as i32);
             let (work, _) = monitor_work_and_scale_for_hwnd(sw_hwnd);
-            let gap = (PREVIEW_GAP * scale).round() as i32;
-            let (x, y) = place_preview_flyout(
+            // `None` when not even the smallest flyout fits beside the switcher: it never
+            // covers the rows being read.
+            let p = fit_preview_flyout(
                 (sw_rc.left, sw_rc.top, sw_rc.right, sw_rc.bottom),
                 row_mid,
-                size,
                 work,
-                gap,
-            );
+                scale,
+            )?;
             Some((
                 id,
                 title,
-                image,
+                (p.image, p.caption),
                 RECT {
-                    left: x,
-                    top: y,
-                    right: x + size.0,
-                    bottom: y + size.1,
+                    left: p.x,
+                    top: p.y,
+                    right: p.x + p.w,
+                    bottom: p.y + p.h,
                 },
             ))
         });
 
-    let Some((id, title, image, at)) = placed else {
+    let Some((id, title, boxes, at)) = placed else {
         if unsafe { IsWindowVisible(pv_hwnd).as_bool() } {
             unsafe {
                 let _ = ShowWindow(pv_hwnd, SW_HIDE);
@@ -2078,17 +2092,19 @@ fn sync_switcher_preview(storage: &Rc<HudStorage>) {
     let changed = storage
         .with_mut(|s| {
             s.preview.scale = scale;
+            let boxes_changed = s.preview_boxes != boxes;
+            s.preview_boxes = boxes;
             let last = s.preview_content.as_ref().map(|(_, st)| *st);
             let state = sync_thumb(
                 &mut s.preview_thumb,
                 &mut s.preview_thumb_want,
                 last,
                 pv_hwnd,
-                Some((window_hwnd(id), win_rect(image))),
+                Some((window_hwnd(id), win_rect(boxes.0))),
             )
             .unwrap_or(PreviewState::Unavailable);
             let content = Some((title, state));
-            let changed = s.preview_content != content;
+            let changed = boxes_changed || s.preview_content != content;
             s.preview_content = content;
             changed
         })
@@ -4785,7 +4801,7 @@ mod tests {
     #[cfg(feature = "win-integration")]
     #[test]
     fn hovering_a_switcher_row_shows_the_preview_flyout_beside_the_switcher() {
-        use crate::layout::{compute_preview_flyout_layout, place_preview_flyout, PREVIEW_GAP};
+        use crate::layout::{compute_preview_flyout_layout, PREVIEW_GAP};
         use crate::thumbnail::tests::screen_lock;
         use windows::Win32::Graphics::Gdi::UpdateWindow;
         use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -4801,15 +4817,8 @@ mod tests {
         hud.invalidate_all();
         sync_switcher_preview(&hud.storage);
 
-        let (_, visible, registered, content) = preview_state_of(&hud);
-        assert!(visible, "hovering a safe row shows the flyout");
-        assert!(registered, "the flyout carries the window's thumbnail");
-        assert_eq!(
-            content,
-            Some(("Red test window".to_string(), PreviewState::Live))
-        );
-
-        // Beside the switcher, centred on the hovered row, inside the work area.
+        // Where it must go: beside the switcher, centred on the hovered row, inside the work
+        // area, shrunk when needed, never over the switcher.
         let (sw_hwnd, scale, row) = {
             let s = unsafe { &*hud.storage.inner.get() };
             let row = compute_switcher_layout(&s.model, s.switcher.scale)
@@ -4826,28 +4835,48 @@ mod tests {
             rc
         };
         let sw = rect_of(sw_hwnd);
-        let pv = rect_of(preview_hwnd);
-        let (fw, fh, image, _) = compute_preview_flyout_layout(scale);
-        let (fw, fh) = (fw as i32, fh as i32);
-        assert_eq!((pv.right - pv.left, pv.bottom - pv.top), (fw, fh));
         let (work, _) = monitor_work_and_scale_for_hwnd(sw_hwnd);
-        let gap = (PREVIEW_GAP * scale).round() as i32;
         let row_mid = sw.top + (row.y + row.height / 2.0).round() as i32;
-        let expected = place_preview_flyout(
-            (sw.left, sw.top, sw.right, sw.bottom),
-            row_mid,
-            (fw, fh),
-            work,
-            gap,
+        let Some(expected) =
+            fit_preview_flyout((sw.left, sw.top, sw.right, sw.bottom), row_mid, work, scale)
+        else {
+            // A screen too narrow for even the smallest flyout beside the switcher.
+            let (_, visible, registered, _) = preview_state_of(&hud);
+            assert!(!visible, "no room beside the switcher: no flyout");
+            assert!(!registered);
+            return;
+        };
+
+        let (_, visible, registered, content) = preview_state_of(&hud);
+        assert!(visible, "hovering a safe row shows the flyout");
+        assert!(registered, "the flyout carries the window's thumbnail");
+        assert_eq!(
+            content,
+            Some(("Red test window".to_string(), PreviewState::Live))
         );
-        assert_eq!((pv.left, pv.top), expected);
-        if sw.right + gap + fw <= work.2 {
+        let pv = rect_of(preview_hwnd);
+        assert_eq!(
+            (pv.left, pv.top, pv.right - pv.left, pv.bottom - pv.top),
+            (expected.x, expected.y, expected.w, expected.h)
+        );
+        assert!(
+            pv.left >= sw.right || pv.right <= sw.left,
+            "the flyout never covers the switcher: {pv:?} vs {sw:?}"
+        );
+        let (full_w, _, _, _) = compute_preview_flyout_layout(scale);
+        let gap = (PREVIEW_GAP * scale).round() as i32;
+        if sw.right + gap + full_w as i32 <= work.2 {
             assert_eq!(
                 pv.left,
                 sw.right + gap,
                 "right of the switcher when it fits"
             );
         }
+        let image = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            assert_eq!(s.preview_boxes, (expected.image, expected.caption));
+            expected.image
+        };
 
         // It never takes focus or the mouse.
         let ex = unsafe { GetWindowLongW(preview_hwnd, GWL_EXSTYLE) } as u32;
@@ -4915,7 +4944,20 @@ mod tests {
         hud.model_mut().keyboard_focus = Some(Target::SwitcherSelectSafe(0));
         hud.invalidate_all();
         let (_, visible, registered, _) = preview_state_of(&hud);
-        assert!(visible, "the keyboard-focused row is previewed");
+        if !visible {
+            // Only a screen with no room beside the switcher may skip the flyout.
+            let sw = unsafe { (*hud.storage.inner.get()).switcher.hwnd };
+            let mut rc = RECT::default();
+            unsafe { GetWindowRect(sw, &mut rc).expect("GetWindowRect") };
+            let (work, _) = monitor_work_and_scale_for_hwnd(sw);
+            let scale = unsafe { (*hud.storage.inner.get()).switcher.scale };
+            assert_eq!(
+                fit_preview_flyout((rc.left, rc.top, rc.right, rc.bottom), rc.top, work, scale),
+                None,
+                "the keyboard-focused row is previewed"
+            );
+            return;
+        }
         assert!(registered);
 
         hud.close_switcher();

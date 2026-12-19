@@ -698,6 +698,12 @@ impl UiModel {
             return None;
         }
         let entry = *self.filtered_safe_windows().get(idx)?;
+        // The window list can lag the title poll that paused the recording for privacy.
+        if let RecordUiStatus::AutoPausedPrivacy { hwnd, .. } = &self.record_status {
+            if *hwnd == entry.info.id {
+                return None;
+            }
+        }
         self.is_previewable(entry).then_some(entry)
     }
 
@@ -3277,6 +3283,40 @@ mod tests {
             label: process.to_string(),
         };
         e
+    }
+
+    #[test]
+    fn the_recorded_window_is_not_previewed_in_the_switcher_while_paused_for_privacy() {
+        let mut m = preview_model(vec![
+            safe_entry(1, "A", "a.exe"),
+            safe_entry(2, "B", "b.exe"),
+        ]);
+        // The window list can lag behind the title poll that paused the recording.
+        m.record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(1),
+            title: "A".to_string(),
+            elapsed_ms: 1,
+            rule_label: "a.exe".to_string(),
+        };
+        m.hover = Some(Target::SwitcherSelectSafe(0));
+        assert_eq!(m.switcher_preview_entry(), None);
+        // Other rows are still previewed.
+        m.hover = Some(Target::SwitcherSelectSafe(1));
+        assert_eq!(
+            m.switcher_preview_entry().map(|e| e.info.id),
+            Some(WindowId(2))
+        );
+        // Recording (not paused) the same window: it may be previewed.
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(1),
+            title: "A".to_string(),
+            elapsed_ms: 1,
+        };
+        m.hover = Some(Target::SwitcherSelectSafe(0));
+        assert_eq!(
+            m.switcher_preview_entry().map(|e| e.info.id),
+            Some(WindowId(1))
+        );
     }
 
     #[test]

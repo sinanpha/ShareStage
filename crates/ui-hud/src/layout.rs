@@ -97,7 +97,7 @@ pub const SWITCHER_TAB_W: f32 = 112.0;
 /// Height of the context hint line under the Quick Switcher header row.
 pub const SWITCHER_HINT_ROW_H: f32 = 20.0;
 /// Width of the `[Mic: Off/On]` toggle in the Record tab of the Quick Switcher.
-pub const SWITCHER_MIC_W: f32 = 112.0;
+pub const SWITCHER_MIC_W: f32 = 132.0;
 /// Width of the `[Stop]` header button in the Record tab of the Quick Switcher.
 pub const SWITCHER_STOP_HEADER_W: f32 = 68.0;
 /// Width of the per-row `[● Record]` / `[⛓ Join]` / `[■ Stop]` action button in the Record tab

@@ -320,8 +320,8 @@ define_strings! {
     TIP_RECORD_PAUSED = "Đang tạm dừng vì phát hiện nội dung riêng tư" | "Paused automatically for a private window title" | "检测到私密窗口标题，已自动暂停录制" | "非公開のウィンドウタイトルを検出したため自動一時停止中" | "비공개 창 제목이 감지되어 자동으로 일시 중지됨";
     TIP_RECORD_FINALIZING = "Đang hoàn tất và lưu file MP4" | "Finalizing and saving the MP4 file" | "正在完成并保存 MP4 文件" | "MP4 ファイルを仕上げて保存中" | "MP4 파일을 마무리하고 저장하는 중";
     TIP_RECORD_STOP = "Dừng quay" | "Stop recording" | "停止录制" | "録画を停止" | "녹화 중지";
-    TIP_MIC_TURN_OFF = "Tắt mic" | "Turn off mic" | "关闭麦克风" | "マイクをオフ" | "마이크 끄기";
-    TIP_MIC_TURN_ON = "Bật mic" | "Turn on mic" | "打开麦克风" | "マイクをオン" | "마이크 켜기";
+    TIP_MIC_TURN_OFF = "Mic đang bật · bấm để tắt" | "Mic is on · click to turn off" | "麦克风已开启 · 点击关闭" | "マイクはオンです · クリックでオフ" | "마이크 켜짐 · 눌러서 끄기";
+    TIP_MIC_TURN_ON = "Mic đang tắt · bấm để bật" | "Mic is off · click to turn on" | "麦克风已关闭 · 点击开启" | "マイクはオフです · クリックでオン" | "마이크 꺼짐 · 눌러서 켜기";
     PIP_OUTPUT_BOTH = "Đang phát tới HDMI và Meet" | "Presenting to HDMI and Meet" | "正在输出到 HDMI 和 Meet" | "HDMI と Meet に出力中" | "HDMI와 Meet로 출력 중";
     PIP_OUTPUT_HDMI = "Đang phát tới HDMI" | "Presenting to HDMI" | "正在输出到 HDMI" | "HDMI に出力中" | "HDMI로 출력 중";
     PIP_OUTPUT_TEAMS = "Đang phát tới Meet" | "Presenting to Meet" | "正在输出到 Meet" | "Meet に出力中" | "Meet로 출력 중";
@@ -359,8 +359,8 @@ define_strings! {
     SWITCHER_RECORD_PAUSED_STATUS_TEMPLATE = "Tạm dừng riêng tư · {elapsed} · {title}" | "Privacy paused · {elapsed} · {title}" | "隐私暂停 · {elapsed} · {title}" | "プライバシー一時停止 · {elapsed} · {title}" | "개인정보 보호 일시 중지 · {elapsed} · {title}";
     SWITCHER_RECORD_FINALIZING = "Đang lưu video…" | "Saving video…" | "正在保存视频…" | "動画を保存中…" | "동영상 저장 중…";
     SWITCHER_RECORD_SEARCH_PLACEHOLDER = "Tìm cửa sổ cần quay…" | "Search for a window to record…" | "搜索要录制的窗口…" | "録画するウィンドウを検索…" | "녹화할 창 검색…";
-    SWITCHER_MIC_OFF = "Mic: Tắt" | "Mic: Off" | "麦克风：关" | "マイク: オフ" | "마이크: 끔";
-    SWITCHER_MIC_ON = "Mic: Bật" | "Mic: On" | "麦克风：开" | "マイク: オン" | "마이크: 켬";
+    SWITCHER_MIC_OFF = "Mic: Đang tắt" | "Mic: Off" | "麦克风：已关闭" | "マイク: オフ" | "마이크: 꺼짐";
+    SWITCHER_MIC_ON = "Mic: Đang bật" | "Mic: On" | "麦克风：已开启" | "マイク: オン" | "마이크: 켜짐";
     SWITCHER_BADGE_RECORDING = "Đang quay" | "Recording" | "录制中" | "録画中" | "녹화 중";
     SWITCHER_BADGE_RECORD_PAUSED = "Tạm dừng" | "Paused" | "已暂停" | "一時停止" | "일시 중지";
     SWITCHER_RECORD_FOOTER_HINT = "Enter: Quay ngay   |   Esc: Đóng" | "Enter: Record   |   Esc: Close" | "Enter：录制   |   Esc：关闭" | "Enter: 録画   |   Esc: 閉じる" | "Enter: 녹화   |   Esc: 닫기";

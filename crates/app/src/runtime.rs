@@ -2748,6 +2748,7 @@ impl ShareStageRuntime {
             return;
         }
         self.execute_record_effects(effects);
+        self.apply_desired_gate();
         let _ = self.check_record_title_now(hwnd);
         self.sync_hook_filter();
         let _ = self.sync_ui_record_state();
@@ -2902,10 +2903,29 @@ impl ShareStageRuntime {
         );
         if !effects.is_empty() {
             self.execute_record_effects(effects);
+            self.apply_desired_gate();
             self.sync_hook_filter();
             let _ = self.sync_ui_record_state();
             self.sync_tray_tooltip();
             self.hud.invalidate_all();
+        }
+    }
+
+    /// Gives the invariant (see `desired_gate`) the final word over the gate.
+    fn apply_desired_gate(&mut self) {
+        let Some(gate) = &self.record_gate else {
+            return;
+        };
+        let state = self.record_machine.state();
+        if matches!(state, RecordState::Idle | RecordState::Finalizing { .. }) {
+            return;
+        }
+        let want = desired_gate(state, self.switch_book.confirmed_hwnd());
+        if gate.is_accepting() != want {
+            gate.set_accepting(want, query_qpc_100ns());
+            if !want {
+                self.record_auto_resume_safe_since = None;
+            }
         }
     }
 
@@ -2916,6 +2936,7 @@ impl ShareStageRuntime {
             self.config.privacy.auto_shield_on_title_change,
         );
         self.execute_record_effects(effects);
+        self.apply_desired_gate();
         if !matches!(
             self.record_machine.state(),
             RecordState::AutoPausedPrivacy { .. }
@@ -2943,7 +2964,13 @@ impl ShareStageRuntime {
                     }
                 }
                 RecordEffect::SetRecorderGate { accepting } => {
-                    if let Some(gate) = &self.record_gate {
+                    // Opening waits for the recorder to be on the machine's window.
+                    let allowed = !accepting
+                        || desired_gate(
+                            self.record_machine.state(),
+                            self.switch_book.confirmed_hwnd(),
+                        );
+                    if let (Some(gate), true) = (&self.record_gate, allowed) {
                         gate.set_accepting(accepting, query_qpc_100ns());
                     }
                     if !accepting {
@@ -2989,13 +3016,8 @@ impl ShareStageRuntime {
                 }
                 RecorderEvent::TargetSwitched { hwnd } => {
                     tracing::info!(?hwnd, "recording continues from another window");
-                    if self.switch_book.confirm(hwnd)
-                        && matches!(self.record_machine.state(), RecordState::Recording { .. })
-                    {
-                        self.execute_record_effects(vec![RecordEffect::SetRecorderGate {
-                            accepting: true,
-                        }]);
-                    }
+                    self.switch_book.confirm(hwnd);
+                    self.apply_desired_gate();
                     let model = self.hud.model_mut();
                     model.status_banner = banner_after_target_switched(model.status_banner.take());
                     self.hud.invalidate_all();
@@ -3014,6 +3036,7 @@ impl ShareStageRuntime {
                         continue;
                     };
                     self.execute_record_effects(restore_effects);
+                    self.apply_desired_gate();
                     if let Some(active) = self.record_machine.active_hwnd() {
                         let _ = self.check_record_title_now(active);
                     }
@@ -3108,9 +3131,14 @@ impl ShareStageRuntime {
     }
 
     fn check_record_title_now(&mut self, hwnd: WindowId) -> bool {
+        let settled = self.switch_book.confirmed_hwnd() == self.record_machine.active_hwnd();
         let changed = sync_record_title_with(
             &mut self.record_machine,
-            self.record_gate.as_deref(),
+            if settled {
+                self.record_gate.as_deref()
+            } else {
+                None
+            },
             &mut self.record_auto_resume_safe_since,
             &self.privacy_engine,
             self.config.privacy.auto_shield_on_title_change,
@@ -3118,6 +3146,7 @@ impl ShareStageRuntime {
             get_window_title,
             query_qpc_100ns(),
         );
+        self.apply_desired_gate();
         if changed {
             let _ = self.sync_ui_record_state();
             self.sync_tray_tooltip();
@@ -3127,6 +3156,7 @@ impl ShareStageRuntime {
     }
 
     fn tick_recording(&mut self, now: Instant) {
+        let settled = self.switch_book.confirmed_hwnd() == self.record_machine.active_hwnd();
         if let Some(hwnd) = self.record_machine.active_hwnd() {
             if !is_window_alive(hwnd) {
                 self.handle_record_event(RecordEvent::WindowClosed(hwnd));
@@ -3138,7 +3168,11 @@ impl ShareStageRuntime {
                     self.record_last_title_poll = Some(now);
                     let _ = sync_record_title_with(
                         &mut self.record_machine,
-                        self.record_gate.as_deref(),
+                        if settled {
+                            self.record_gate.as_deref()
+                        } else {
+                            None
+                        },
                         &mut self.record_auto_resume_safe_since,
                         &self.privacy_engine,
                         self.config.privacy.auto_shield_on_title_change,
@@ -3149,7 +3183,11 @@ impl ShareStageRuntime {
                 }
                 let _ = step_record_auto_resume_with(
                     &mut self.record_machine,
-                    self.record_gate.as_deref(),
+                    if settled {
+                        self.record_gate.as_deref()
+                    } else {
+                        None
+                    },
                     &mut self.record_auto_resume_safe_since,
                     &self.privacy_engine,
                     &self.config.privacy,
@@ -3160,6 +3198,7 @@ impl ShareStageRuntime {
             }
         }
 
+        self.apply_desired_gate();
         let expired = expire_saved_banner_if_due(
             &mut self.last_saved_recording,
             &mut self.saved_banner_expires_at,
@@ -3856,6 +3895,15 @@ fn prepare_switch_recording(
     )
 }
 
+/// The recorder gate is open iff the machine is Recording and the recorder is confirmed to
+/// sit on the machine's window (a pending switch keeps it closed).
+fn desired_gate(state: &RecordState, confirmed: Option<WindowId>) -> bool {
+    match state {
+        RecordState::Recording { target, .. } => confirmed == Some(target.hwnd),
+        _ => false,
+    }
+}
+
 /// Tracks the window the recorder really records from (`confirmed`) next to the switch
 /// requests it has not answered yet, so a failed switch can put the record machine back.
 #[derive(Debug, Default)]
@@ -3864,8 +3912,6 @@ struct SwitchBook {
     pending: Vec<RecordTarget>,
     /// Temporary grants of windows left by a switch (the machine revokes them on switch).
     grants: Vec<core_domain::TemporaryGrant>,
-    /// Window whose switch must open the recorder gate once the recorder is really on it.
-    deferred_open: Option<WindowId>,
 }
 
 impl SwitchBook {
@@ -3893,23 +3939,10 @@ impl SwitchBook {
             .filter(|g| Some(g.hwnd) == old)
             .copied()
             .collect();
-        let mut effects = prepare_switch_recording(machine, engine, auto_shield, target.clone());
+        let effects = prepare_switch_recording(machine, engine, auto_shield, target.clone());
         if effects.is_empty() {
             return effects;
         }
-        // Opening the gate waits for the recorder to be on the new window (the old one may
-        // still be blocked); closing it stays immediate.
-        let opens = effects.contains(&RecordEffect::SetRecorderGate { accepting: true });
-        let closes = effects.contains(&RecordEffect::SetRecorderGate { accepting: false });
-        effects.retain(|e| *e != RecordEffect::SetRecorderGate { accepting: true });
-        self.deferred_open = if opens {
-            Some(target.hwnd)
-        } else if closes {
-            None
-        } else {
-            // Still waiting to open for an earlier request: follow the newest window.
-            self.deferred_open.map(|_| target.hwnd)
-        };
         for g in old_grants {
             if !self.grants.contains(&g) {
                 self.grants.push(g);
@@ -3920,19 +3953,17 @@ impl SwitchBook {
     }
 
     /// The recorder is now on `hwnd`.
-    /// Returns `true` when the gate that was held back for `hwnd` may open now.
-    fn confirm(&mut self, hwnd: WindowId) -> bool {
+    fn confirm(&mut self, hwnd: WindowId) {
         if let Some(pos) = self.pending.iter().position(|t| t.hwnd == hwnd) {
             let mut done: Vec<_> = self.pending.drain(..=pos).collect();
             self.confirmed = done.pop();
             // Only the confirmed window can ever be restored to.
             self.grants.retain(|g| g.hwnd == hwnd);
         }
-        if self.deferred_open == Some(hwnd) {
-            self.deferred_open = None;
-            return true;
-        }
-        false
+    }
+
+    fn confirmed_hwnd(&self) -> Option<WindowId> {
+        self.confirmed.as_ref().map(|t| t.hwnd)
     }
 
     /// The machine dropped its grants (rules changed); the book must forget them too.
@@ -3956,7 +3987,6 @@ impl SwitchBook {
             return None;
         }
         self.pending.clear();
-        self.deferred_open = None;
         let mut prev = self.confirmed.clone()?;
         if let Some(title) = fresh_title(prev.hwnd) {
             prev.title = title;
@@ -4609,36 +4639,81 @@ mod tests {
         assert!(matches!(m.state(), RecordState::AutoPausedPrivacy { .. }));
     }
 
-    #[test]
-    fn gate_opens_only_when_the_recorder_is_on_the_active_window() {
-        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
-        let (mut m, mut book, _) = started_book(&engine, false);
-        // A -> B (blocked): gate closes at once.
-        let fx = book.request(&mut m, &engine, true, record_target(2, "Messenger"));
-        assert!(fx.contains(&RecordEffect::SetRecorderGate { accepting: false }));
-        // B -> C (allowed): the open is held back.
-        let fx = book.request(&mut m, &engine, true, record_target(3, "C"));
-        assert!(!fx.contains(&RecordEffect::SetRecorderGate { accepting: true }));
-        assert!(!book.confirm(WindowId(2)));
-        assert!(book.confirm(WindowId(3)));
-        assert!(!book.confirm(WindowId(3)));
+    fn gate(m: &RecordMachine, book: &SwitchBook) -> bool {
+        desired_gate(m.state(), book.confirmed_hwnd())
     }
 
     #[test]
-    fn held_back_open_survives_a_second_allowed_request_and_dies_on_failure() {
+    fn plain_recording_gate_follows_pause_and_resume() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let (mut m, book, _) = started_book(&engine, false);
+        assert!(gate(&m, &book));
+        let _ = m.handle(
+            RecordEvent::TitleChanged {
+                hwnd: WindowId(1),
+                new_title: "Gmail".to_string(),
+            },
+            &engine,
+            true,
+        );
+        assert!(!gate(&m, &book));
+        let _ = m.handle(
+            RecordEvent::TitleChanged {
+                hwnd: WindowId(1),
+                new_title: "A".to_string(),
+            },
+            &engine,
+            true,
+        );
+        let _ = m.handle(RecordEvent::SafeTitleResumed, &engine, true);
+        assert!(gate(&m, &book));
+    }
+
+    #[test]
+    fn gate_stays_closed_until_the_recorder_is_on_the_active_window() {
         let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
         let (mut m, mut book, _) = started_book(&engine, false);
         book.request(&mut m, &engine, true, record_target(2, "Messenger"));
+        assert!(!gate(&m, &book));
         book.request(&mut m, &engine, true, record_target(3, "C"));
-        book.request(&mut m, &engine, true, record_target(4, "D"));
-        assert!(!book.confirm(WindowId(3)));
-        assert!(book.confirm(WindowId(4)));
+        assert!(!gate(&m, &book));
+        book.confirm(WindowId(2));
+        assert!(!gate(&m, &book));
+        book.confirm(WindowId(3));
+        assert!(gate(&m, &book));
+    }
 
+    #[test]
+    fn failed_switch_reopens_the_gate_when_the_old_window_is_allowed() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        // A -> B(blocked) -> C(allowed); C fails: back on A, gate open again.
         let (mut m, mut book, _) = started_book(&engine, false);
         book.request(&mut m, &engine, true, record_target(2, "Messenger"));
         book.request(&mut m, &engine, true, record_target(3, "C"));
         let _ = book.fail(WindowId(3), &mut m, &engine, true, no_title);
-        assert!(!book.confirm(WindowId(3)));
+        assert_eq!(m.active_hwnd(), Some(WindowId(1)));
+        assert!(gate(&m, &book));
+    }
+
+    #[test]
+    fn safe_title_resume_during_a_pending_switch_does_not_open() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let (mut m, mut book, _) = started_book(&engine, false);
+        book.request(&mut m, &engine, true, record_target(2, "Messenger"));
+        assert!(matches!(m.state(), RecordState::AutoPausedPrivacy { .. }));
+        let _ = m.handle(
+            RecordEvent::TitleChanged {
+                hwnd: WindowId(2),
+                new_title: "B".to_string(),
+            },
+            &engine,
+            true,
+        );
+        let _ = m.handle(RecordEvent::SafeTitleResumed, &engine, true);
+        assert!(matches!(m.state(), RecordState::Recording { .. }));
+        assert!(!gate(&m, &book));
+        book.confirm(WindowId(2));
+        assert!(gate(&m, &book));
     }
 
     #[test]

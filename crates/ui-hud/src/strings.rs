@@ -293,6 +293,10 @@ define_strings! {
     PILL_STANDBY = "Sẵn sàng chiếu" | "Ready to present" | "准备演示" | "準備完了" | "발표 준비됨";
     PILL_PICK_WINDOW = "Chọn cửa sổ…" | "Pick a window…" | "选择窗口…" | "ウィンドウを選択…" | "창 선택…";
     PILL_LIVE_PREFIX = "Đang chiếu" | "Presenting" | "正在演示" | "表示中" | "발표 중";
+    PILL_RECORDING_TEMPLATE = "Đang quay: {title}" | "Recording: {title}" | "正在录制：{title}" | "録画中: {title}" | "녹화 중: {title}";
+    PREVIEW_MINIMIZED = "Cửa sổ đang thu nhỏ" | "Window is minimized" | "窗口已最小化" | "ウィンドウは最小化されています" | "창이 최소화됨";
+    PREVIEW_UNAVAILABLE = "Không xem trước được" | "Preview unavailable" | "无法预览" | "プレビューできません" | "미리 볼 수 없음";
+    PREVIEW_PRIVACY_PAUSED = "Đã tạm dừng vì riêng tư" | "Paused for privacy" | "因隐私已暂停" | "プライバシーのため一時停止" | "개인정보 보호로 일시 중지됨";
     PILL_FROZEN = "Đang đóng băng" | "Frozen" | "已冻结" | "一時停止中" | "고정됨";
     PILL_SOFT_MINIMIZED = "Đang thu nhỏ — giữ khung hình" | "Minimized — holding the frame" | "已最小化 — 保留画面" | "最小化中 — 画面を保持" | "최소화됨 — 화면 유지";
     PILL_CURTAIN = "Đang che màn" | "Screen covered" | "屏幕已遮挡" | "画面を隠しています" | "화면 가림";
@@ -551,6 +555,13 @@ pub fn switcher_recording_status(title: &str, elapsed: &str) -> String {
     format_title_elapsed(SWITCHER_RECORD_STATUS_TEMPLATE.get(), title, elapsed)
 }
 
+/// Formats the bar's recording label (`"Đang quay: {title}"`).
+// Task 5 (the bar painter) is the first non-test caller.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn pill_recording_label(title: &str) -> String {
+    PILL_RECORDING_TEMPLATE.replace("{title}", title)
+}
+
 /// Formats the Record-tab privacy-paused status line.
 pub fn switcher_record_paused_status(title: &str, elapsed: &str) -> String {
     format_title_elapsed(SWITCHER_RECORD_PAUSED_STATUS_TEMPLATE.get(), title, elapsed)
@@ -569,6 +580,23 @@ pub fn record_unlock_confirm_body(app: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_strings_exist_in_every_language() {
+        for lang in Lang::ALL {
+            for t in [
+                &PILL_RECORDING_TEMPLATE,
+                &PREVIEW_MINIMIZED,
+                &PREVIEW_UNAVAILABLE,
+                &PREVIEW_PRIVACY_PAUSED,
+            ] {
+                assert!(!t.in_lang(lang).is_empty());
+            }
+            assert!(PILL_RECORDING_TEMPLATE.in_lang(lang).contains("{title}"));
+        }
+        set_language(Lang::Vi);
+        assert_eq!(pill_recording_label("Deck"), "Đang quay: Deck");
+    }
 
     #[test]
     fn ui_strings_contain_no_exclamation_marks() {

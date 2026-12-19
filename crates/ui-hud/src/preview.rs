@@ -1,5 +1,9 @@
 //! What a live window preview shows.
 
+use core_domain::WindowId;
+
+use crate::strings;
+
 /// What a preview box shows for its window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewState {
@@ -32,6 +36,27 @@ pub fn fit_rect(dst: (i32, i32, i32, i32), src_w: u32, src_h: u32) -> (i32, i32,
     )
 }
 
+/// What the recording's own preview (bar flyout, Record tab) shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordingPreview {
+    /// The recorded window is being captured: show it live.
+    Live { hwnd: WindowId, title: String },
+    /// The recording is auto-paused for privacy: no live image of it may be shown.
+    PrivacyPaused { title: String },
+}
+
+/// The text a preview box shows instead of a live image; `None` while it is live.
+// Task 5 (the flyout and Record tab surfaces) is the first non-test caller.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn placeholder_text(state: PreviewState) -> Option<&'static str> {
+    match state {
+        PreviewState::Live => None,
+        PreviewState::Minimized => Some(strings::PREVIEW_MINIMIZED.get()),
+        PreviewState::Unavailable => Some(strings::PREVIEW_UNAVAILABLE.get()),
+        PreviewState::PrivacyPaused => Some(strings::PREVIEW_PRIVACY_PAUSED.get()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,5 +77,23 @@ mod tests {
     fn fit_rect_returns_the_box_when_the_source_has_no_size() {
         assert_eq!(fit_rect((5, 6, 100, 80), 0, 50), (5, 6, 100, 80));
         assert_eq!(fit_rect((5, 6, 100, 80), 50, 0), (5, 6, 100, 80));
+    }
+
+    #[test]
+    fn placeholder_text_is_none_only_for_a_live_preview() {
+        crate::strings::set_language(crate::strings::Lang::Vi);
+        assert_eq!(placeholder_text(PreviewState::Live), None);
+        assert_eq!(
+            placeholder_text(PreviewState::Minimized),
+            Some("Cửa sổ đang thu nhỏ")
+        );
+        assert_eq!(
+            placeholder_text(PreviewState::Unavailable),
+            Some("Không xem trước được")
+        );
+        assert_eq!(
+            placeholder_text(PreviewState::PrivacyPaused),
+            Some("Đã tạm dừng vì riêng tư")
+        );
     }
 }

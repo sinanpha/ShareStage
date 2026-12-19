@@ -7,6 +7,7 @@ use core_domain::{
 };
 
 use crate::layout::LayoutRect;
+use crate::preview::RecordingPreview;
 use crate::strings;
 use crate::text_input::TextInputState;
 
@@ -666,6 +667,66 @@ impl UiModel {
                 .map(|(_, rule_id)| *rule_id),
             _ => None,
         }
+    }
+
+    /// Whether a live image of `entry` may be shown in the switcher: it is allowed by every
+    /// rule (a temporary unlock does not count) and its app is not hidden.
+    // Task 5 (the flyout) is the first non-test caller.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_previewable(&self, entry: &PickerWindowEntry) -> bool {
+        entry.decision == PrivacyDecision::Allowed
+            && self.unlock_rule(entry).is_none()
+            && !self.is_app_hidden(entry)
+    }
+
+    /// The window the switcher flyout previews: the hovered safe row, else the safe row
+    /// with keyboard focus. A hovered row that cannot be previewed yields `None` (no fallback).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn switcher_preview_entry(&self) -> Option<&PickerWindowEntry> {
+        if self.record_confirm.is_some() || self.dialog != DialogState::None {
+            return None;
+        }
+        let row = |t: Option<Target>| match t? {
+            Target::SwitcherSelectSafe(i)
+            | Target::SwitcherRecordSafe(i)
+            | Target::SwitcherSplitSafe(i)
+            | Target::SwitcherTogglePin(i)
+            | Target::SwitcherQuickHide(i) => Some(i),
+            _ => None,
+        };
+        let idx = row(self.hover).or_else(|| row(self.keyboard_focus))?;
+        if idx >= 9 {
+            return None;
+        }
+        let entry = *self.filtered_safe_windows().get(idx)?;
+        self.is_previewable(entry).then_some(entry)
+    }
+
+    /// What the recording preview shows, if a recording is running or auto-paused.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn recording_preview(&self) -> Option<RecordingPreview> {
+        match &self.record_status {
+            RecordUiStatus::Recording { hwnd, title, .. } => Some(RecordingPreview::Live {
+                hwnd: *hwnd,
+                title: title.clone(),
+            }),
+            RecordUiStatus::AutoPausedPrivacy { title, .. } => {
+                Some(RecordingPreview::PrivacyPaused {
+                    title: title.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the Record tab shows its recording thumbnail. DWM draws the thumbnail above
+    /// our own painting, so it must go while a confirm card or dialog is open.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn record_tab_preview_visible(&self) -> bool {
+        self.switcher_mode == SwitcherMode::Record
+            && self.recording_preview().is_some()
+            && self.record_confirm.is_none()
+            && self.dialog == DialogState::None
     }
 
     /// Whether `entry` belongs under "Đã khóa riêng tư": its app is hidden, or it is blocked
@@ -3203,6 +3264,162 @@ mod tests {
             is_active_primary: false,
             is_active_secondary: false,
         }
+    }
+
+    fn preview_model(entries: Vec<PickerWindowEntry>) -> UiModel {
+        let mut m = UiModel::new_for_test();
+        m.windows = entries;
+        m
+    }
+
+    fn blocked_entry(id: u64, title: &str, process: &str) -> PickerWindowEntry {
+        let mut e = safe_entry(id, title, process);
+        e.decision = PrivacyDecision::Blocked {
+            rule_id: RuleId::Process(0),
+            label: process.to_string(),
+        };
+        e
+    }
+
+    #[test]
+    fn hovered_safe_row_is_previewed_and_hover_beats_keyboard_focus() {
+        let mut m = preview_model(vec![
+            safe_entry(1, "A", "a.exe"),
+            safe_entry(2, "B", "b.exe"),
+        ]);
+        m.hover = Some(Target::SwitcherTogglePin(1));
+        m.keyboard_focus = Some(Target::SwitcherSplitSafe(0));
+        assert_eq!(
+            m.switcher_preview_entry().map(|e| e.info.id),
+            Some(WindowId(2))
+        );
+        m.hover = Some(Target::SwitcherTabRecord);
+        assert_eq!(
+            m.switcher_preview_entry().map(|e| e.info.id),
+            Some(WindowId(1))
+        );
+        m.hover = None;
+        m.keyboard_focus = None;
+        assert_eq!(m.switcher_preview_entry(), None);
+    }
+
+    #[test]
+    fn locked_and_unlocked_windows_are_never_previewed() {
+        let mut m = preview_model(vec![
+            safe_entry(1, "A", "a.exe"),
+            blocked_entry(3, "C", "c.exe"),
+            blocked_entry(4, "D", "d.exe"),
+        ]);
+        m.config.privacy.switcher_unlocked_apps.push(UnlockedApp {
+            process: "d.exe".to_string(),
+            rule: "d.exe".to_string(),
+        });
+        let (c, d) = (m.windows[1].clone(), m.windows[2].clone());
+        assert!(!m.is_previewable(&c));
+        assert!(!m.is_previewable(&d));
+        let d_row = m
+            .filtered_safe_windows()
+            .iter()
+            .position(|e| e.info.id == WindowId(4))
+            .expect("unlocked D is in the safe list");
+        m.hover = Some(Target::SwitcherSelectSafe(d_row));
+        m.keyboard_focus = Some(Target::SwitcherSelectSafe(0));
+        assert_eq!(m.switcher_preview_entry(), None);
+    }
+
+    #[test]
+    fn hidden_apps_and_open_overlays_are_not_previewed() {
+        let mut m = preview_model(vec![safe_entry(1, "A", "a.exe")]);
+        m.hover = Some(Target::SwitcherSelectSafe(0));
+        assert!(m.switcher_preview_entry().is_some());
+        m.record_confirm = Some(RecordConfirm::Stop);
+        assert_eq!(m.switcher_preview_entry(), None);
+        m.record_confirm = None;
+        m.dialog = DialogState::CloseTeamsConfirm;
+        assert_eq!(m.switcher_preview_entry(), None);
+        m.dialog = DialogState::None;
+        m.config
+            .privacy
+            .switcher_hidden_apps
+            .push("a.exe".to_string());
+        assert!(!m.is_previewable(&m.windows[0].clone()));
+    }
+
+    #[test]
+    fn preview_follows_the_window_now_in_the_hovered_row_after_search_filters() {
+        let mut m = preview_model(vec![
+            safe_entry(1, "Chrome docs", "chrome.exe"),
+            safe_entry(2, "Excel", "excel.exe"),
+        ]);
+        m.hover = Some(Target::SwitcherSelectSafe(0));
+        assert_eq!(
+            m.switcher_preview_entry().map(|e| e.info.id),
+            Some(WindowId(1))
+        );
+        m.switcher_search.value = "excel".to_string();
+        assert_eq!(
+            m.switcher_preview_entry().map(|e| e.info.id),
+            Some(WindowId(2))
+        );
+    }
+
+    #[test]
+    fn recording_preview_is_privacy_paused_without_a_window_while_auto_paused() {
+        let mut m = UiModel::new_for_test();
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(7),
+            title: "Deck".to_string(),
+            elapsed_ms: 1,
+        };
+        assert_eq!(
+            m.recording_preview(),
+            Some(RecordingPreview::Live {
+                hwnd: WindowId(7),
+                title: "Deck".to_string()
+            })
+        );
+        m.record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(7),
+            title: "Deck".to_string(),
+            elapsed_ms: 1,
+            rule_label: "r".to_string(),
+        };
+        assert_eq!(
+            m.recording_preview(),
+            Some(RecordingPreview::PrivacyPaused {
+                title: "Deck".to_string()
+            })
+        );
+        for s in [
+            RecordUiStatus::Idle,
+            RecordUiStatus::Finalizing,
+            RecordUiStatus::Saved {
+                path: PathBuf::from("x.mp4"),
+            },
+        ] {
+            m.record_status = s;
+            assert_eq!(m.recording_preview(), None);
+        }
+    }
+
+    #[test]
+    fn record_tab_preview_hidden_while_confirm_card_or_dialog_is_open() {
+        let mut m = UiModel::new_for_test();
+        m.record_status = RecordUiStatus::Recording {
+            hwnd: WindowId(7),
+            title: "Deck".to_string(),
+            elapsed_ms: 1,
+        };
+        m.switcher_mode = SwitcherMode::Record;
+        assert!(m.record_tab_preview_visible());
+        m.record_confirm = Some(RecordConfirm::Stop);
+        assert!(!m.record_tab_preview_visible());
+        m.record_confirm = None;
+        m.dialog = DialogState::CloseTeamsConfirm;
+        assert!(!m.record_tab_preview_visible());
+        m.dialog = DialogState::None;
+        m.switcher_mode = SwitcherMode::Present;
+        assert!(!m.record_tab_preview_visible());
     }
 
     fn safe_ids(m: &UiModel) -> Vec<u64> {

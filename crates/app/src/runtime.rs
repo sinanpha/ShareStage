@@ -2462,9 +2462,11 @@ impl ShareStageRuntime {
             let decision =
                 self.privacy_engine
                     .evaluate(&info.process_name, &info.title, grants, id);
+            let blocked_ignoring_grants = blocked_ignoring_grants(&self.privacy_engine, &info);
             picker_entries.push(PickerWindowEntry {
                 info,
                 decision,
+                blocked_ignoring_grants,
                 is_active_primary: primary_hwnd == Some(id),
                 is_active_secondary: secondary_hwnd == Some(id),
             });
@@ -2490,6 +2492,7 @@ impl ShareStageRuntime {
                 grants,
                 entry.info.id,
             );
+            entry.blocked_ignoring_grants = blocked_ignoring_grants(engine, &entry.info);
         }
     }
 
@@ -4500,9 +4503,51 @@ fn mic_switch_for_update(prev: &AppConfig, next: &AppConfig) -> Option<bool> {
     (prev.recording.capture_mic != next.recording.capture_mic).then_some(next.recording.capture_mic)
 }
 
+/// Whether a privacy rule blocks `info` when every temporary unlock (stage grant) is
+/// ignored: the switcher never previews such a window, even while a grant allows it.
+fn blocked_ignoring_grants(engine: &PrivacyRuleEngine, info: &core_domain::WindowInfo) -> bool {
+    matches!(
+        engine.evaluate(&info.process_name, &info.title, &[], info.id),
+        PrivacyDecision::Blocked { .. }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_allowed_by_a_stage_grant_is_still_blocked_ignoring_grants() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let otp = core_domain::WindowInfo {
+            id: WindowId(7),
+            title: "OTP 123456".to_string(),
+            process_name: "chrome.exe".to_string(),
+            class_name: "Chrome_WidgetWin_1".to_string(),
+            width: 800,
+            height: 600,
+            is_minimized: false,
+        };
+        let PrivacyDecision::Blocked { rule_id, .. } =
+            engine.evaluate(&otp.process_name, &otp.title, &[], otp.id)
+        else {
+            panic!("OTP title must be blocked");
+        };
+        let grants = [core_domain::TemporaryGrant {
+            hwnd: otp.id,
+            rule_id,
+        }];
+        assert_eq!(
+            engine.evaluate(&otp.process_name, &otp.title, &grants, otp.id),
+            PrivacyDecision::Allowed
+        );
+        assert!(blocked_ignoring_grants(&engine, &otp));
+        let plain = core_domain::WindowInfo {
+            title: "Notes".to_string(),
+            ..otp
+        };
+        assert!(!blocked_ignoring_grants(&engine, &plain));
+    }
 
     /// Title rules for the sensitive titles used in these tests (title blocking is opt-in
     /// via regex rules in `config.toml`).

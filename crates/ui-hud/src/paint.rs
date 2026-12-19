@@ -3098,6 +3098,17 @@ fn draw_pill_icon_button(
 
 // ---------------------------------------------------------------- PiP Flyout
 
+/// The PiP status bar's dot: record red (as on the bar) while the flyout shows the recorded
+/// window (`overlay` is set only while recording); otherwise live green with an output frame.
+fn pip_status_dot_color(has_frame: bool, overlay: Option<PreviewState>, cx: &PaintCtx<'_>) -> Rgba {
+    match overlay {
+        Some(_) if cx.is_dark => RECORD_RED_DARK_DOT,
+        Some(_) => RECORD_RED,
+        None if has_frame => STATUS_LIVE,
+        None => cx.pal.text3,
+    }
+}
+
 /// Paints the Live PiP Flyout (`256x175` logical with `240x135` rounded preview and status bar).
 pub fn paint_pip_flyout(
     pm: &mut PixmapMut<'_>,
@@ -3143,11 +3154,7 @@ pub fn paint_pip_flyout(
     let bar_mid = bar_top + bar_h * 0.5;
     let dot_r = 3.5 * scale;
     let dot_cx = preview_r.x + cx.px(6.0);
-    let dot_col = if pip.is_some() || overlay == Some(PreviewState::Live) {
-        STATUS_LIVE
-    } else {
-        cx.pal.text3
-    };
+    let dot_col = pip_status_dot_color(pip.is_some(), overlay, &cx);
     fill_circle(pm, dot_cx, bar_mid, dot_r, dot_col);
 
     let tx = dot_cx + dot_r + cx.px(8.0);
@@ -5308,6 +5315,41 @@ mod tests {
         );
         let p = pm.pixel(x, y).unwrap();
         assert_ne!((p.red(), p.green(), p.blue()), (0, 0, 0));
+    }
+
+    #[test]
+    fn pip_status_dot_is_record_red_while_showing_the_recorded_window() {
+        let (pw, ph, prev) = compute_pip_layout(1.0);
+        let bar_top = prev.y + prev.height;
+        let bar_mid = bar_top + (ph - bar_top).max(16.0) * 0.5;
+        let (x, y) = ((prev.x + 6.0).round() as u32, bar_mid.round() as u32);
+        let rgba = make_mock_pip();
+        let dot = |theme: &Theme, overlay: Option<PreviewState>| {
+            let mut pm = Pixmap::new(pw as u32, ph as u32).unwrap();
+            let pip = PipFrameRef {
+                rgba: &rgba,
+                width: 240,
+                height: 135,
+            };
+            paint_pip_flyout(&mut pm.as_mut(), "s", Some(pip), theme, false, 1.0, overlay);
+            let p = pm.pixel(x, y).unwrap();
+            [p.red(), p.green(), p.blue(), 255]
+        };
+        let (dark, light) = (Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT));
+        for overlay in [
+            PreviewState::Live,
+            PreviewState::Unavailable,
+            PreviewState::PrivacyPaused,
+        ] {
+            assert_eq!(
+                dot(&dark, Some(overlay)),
+                RECORD_RED_DARK_DOT,
+                "{overlay:?}"
+            );
+            assert_eq!(dot(&light, Some(overlay)), RECORD_RED, "{overlay:?}");
+        }
+        // Not recording: unchanged, live green with an output frame.
+        assert_eq!(dot(&dark, None), STATUS_LIVE);
     }
 
     #[test]

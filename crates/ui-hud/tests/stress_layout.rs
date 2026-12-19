@@ -60,6 +60,7 @@ fn crowded_model(n: usize) -> UiModel {
             } else {
                 PrivacyDecision::Allowed
             },
+            blocked_ignoring_grants: i % 5 == 2,
             is_active_primary: i == 1,
             is_active_secondary: false,
         })

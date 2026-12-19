@@ -142,6 +142,10 @@ pub struct HotkeyRecorderState {
 pub struct PickerWindowEntry {
     pub info: WindowInfo,
     pub decision: PrivacyDecision,
+    /// Whether a privacy rule blocks this window when every temporary unlock (stage grant)
+    /// is ignored: such a window is never previewed in the switcher, even while a grant
+    /// makes `decision` `Allowed`.
+    pub blocked_ignoring_grants: bool,
     pub is_active_primary: bool,
     pub is_active_secondary: bool,
 }
@@ -465,6 +469,7 @@ impl UiModel {
                     is_minimized: false,
                 },
                 decision: PrivacyDecision::Allowed,
+                blocked_ignoring_grants: false,
                 is_active_primary: false,
                 is_active_secondary: false,
             },
@@ -479,6 +484,7 @@ impl UiModel {
                     is_minimized: false,
                 },
                 decision: PrivacyDecision::Allowed,
+                blocked_ignoring_grants: false,
                 is_active_primary: false,
                 is_active_secondary: false,
             },
@@ -496,6 +502,7 @@ impl UiModel {
                     rule_id: RuleId::Process(0),
                     label: "zalo.exe".to_string(),
                 },
+                blocked_ignoring_grants: true,
                 is_active_primary: false,
                 is_active_secondary: false,
             },
@@ -675,6 +682,7 @@ impl UiModel {
     /// rule (a temporary unlock does not count) and its app is not hidden.
     pub fn is_previewable(&self, entry: &PickerWindowEntry) -> bool {
         entry.decision == PrivacyDecision::Allowed
+            && !entry.blocked_ignoring_grants
             && self.unlock_rule(entry).is_none()
             && !self.is_app_hidden(entry)
     }
@@ -3265,6 +3273,7 @@ mod tests {
                 is_minimized: false,
             },
             decision: PrivacyDecision::Allowed,
+            blocked_ignoring_grants: false,
             is_active_primary: false,
             is_active_secondary: false,
         }
@@ -3282,7 +3291,45 @@ mod tests {
             rule_id: RuleId::Process(0),
             label: process.to_string(),
         };
+        e.blocked_ignoring_grants = true;
         e
+    }
+
+    #[test]
+    fn a_window_allowed_only_by_a_temporary_unlock_is_not_previewed() {
+        // "Mở khóa tạm" from the auto-shield: a stage grant makes the window `Allowed`, but
+        // a rule still blocks it once every grant is ignored.
+        let mut granted = safe_entry(1, "OTP 123456", "a.exe");
+        granted.blocked_ignoring_grants = true;
+        let mut m = preview_model(vec![granted, safe_entry(2, "B", "b.exe")]);
+        assert!(!m.is_previewable(&m.windows[0].clone()));
+        m.hover = Some(Target::SwitcherSelectSafe(0));
+        assert_eq!(m.switcher_preview_entry(), None);
+        // A normally allowed window is still previewed.
+        assert!(m.is_previewable(&m.windows[1].clone()));
+        m.hover = Some(Target::SwitcherSelectSafe(1));
+        assert_eq!(
+            m.switcher_preview_entry().map(|e| e.info.id),
+            Some(WindowId(2))
+        );
+    }
+
+    #[test]
+    fn an_allowed_window_remembered_as_unlocked_is_not_previewed() {
+        // Seen blocked by a rule its app is unlocked from, then projected under that
+        // unlock's grant (arrives `Allowed`): the unlock cache still marks it unlocked.
+        let mut m = preview_model(vec![]);
+        m.config.privacy.switcher_unlocked_apps.push(UnlockedApp {
+            process: "d.exe".to_string(),
+            rule: "d.exe".to_string(),
+        });
+        m.set_windows(vec![blocked_entry(4, "D", "d.exe")], |_| true);
+        let mut granted = safe_entry(4, "D", "d.exe");
+        granted.blocked_ignoring_grants = false;
+        m.set_windows(vec![granted, safe_entry(5, "E", "e.exe")], |_| true);
+        assert!(m.is_window_unlocked(WindowId(4)));
+        assert!(!m.is_previewable(&m.windows[0].clone()));
+        assert!(m.is_previewable(&m.windows[1].clone()));
     }
 
     #[test]

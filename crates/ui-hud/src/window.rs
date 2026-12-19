@@ -1038,20 +1038,22 @@ impl HudWindowSet {
 
     /// Updates the live `240x135` RGBA PiP frame and repaints visible PiP surfaces.
     pub fn set_pip_frame(&mut self, rgba: Option<Vec<u8>>) {
-        let (cc_hwnd, pip_hwnd, tab_is_present) = {
+        let (cc_hwnd, pip_hwnd, tab_is_present, pip_repaint) = {
             let mut cc_h = HWND::default();
             let mut pip_h = HWND::default();
             let mut present = false;
+            let mut repaint = true;
             self.storage.with_mut(|s| {
                 s.pip_rgba = rgba;
                 cc_h = s.cc.hwnd;
                 pip_h = s.pip.hwnd;
                 present = s.model.tab == ControlCenterTab::Present;
+                repaint = pip_frame_needs_repaint(s.pip_thumb_state);
             });
-            (cc_h, pip_h, present)
+            (cc_h, pip_h, present, repaint)
         };
         unsafe {
-            if !pip_hwnd.is_invalid() && IsWindowVisible(pip_hwnd).as_bool() {
+            if pip_repaint && !pip_hwnd.is_invalid() && IsWindowVisible(pip_hwnd).as_bool() {
                 let _ = InvalidateRect(Some(pip_hwnd), None, false);
             }
             if tab_is_present && cc_on_screen(cc_hwnd) {
@@ -2002,6 +2004,12 @@ fn sync_thumb(
     slot.sync(dest, want)
 }
 
+/// Whether `listed` (the title a switcher row's privacy decision was made from) is still the
+/// window's `live` title; `None` (the window is gone) never is.
+fn listed_title_is_current(live: Option<&str>, listed: &str) -> bool {
+    live == Some(listed)
+}
+
 /// Shows the preview flyout beside the switcher for the hovered (else keyboard-focused)
 /// safe row, or hides it. Never called from inside `storage.with_mut`.
 fn sync_switcher_preview(storage: &Rc<HudStorage>) {
@@ -2025,6 +2033,11 @@ fn sync_switcher_preview(storage: &Rc<HudStorage>) {
     if pv_hwnd.is_invalid() {
         return;
     }
+    // The row's privacy decision is only as fresh as the title it was made from: a window
+    // whose title changed since (it may now be sensitive) is not previewed (fail closed).
+    let entry = entry.filter(|(id, title, _)| {
+        listed_title_is_current(win_platform::get_window_title(*id).as_deref(), title)
+    });
     let switcher_open = !sw_hwnd.is_invalid() && unsafe { IsWindowVisible(sw_hwnd).as_bool() };
     let placed = entry
         .filter(|_| switcher_open)
@@ -2168,6 +2181,12 @@ fn sync_record_thumb(storage: &Rc<HudStorage>) {
             let _ = InvalidateRect(Some(sw_hwnd), None, false);
         }
     }
+}
+
+/// Whether a new output frame must repaint the bar's PiP flyout: not while the recorded
+/// window's live thumbnail covers the box (the frame is kept for when it stops).
+fn pip_frame_needs_repaint(pip_thumb_state: Option<PreviewState>) -> bool {
+    pip_thumb_state != Some(PreviewState::Live)
 }
 
 /// Shows the recorded window live in the bar's PiP flyout while it is hovered (or says why
@@ -4749,6 +4768,10 @@ mod tests {
 
         dpi_aware_thread();
         let source = solid_window(RED, 40, 40, 300, 200, WINDOW_EX_STYLE(0));
+        // The flyout checks the listed title against the live one.
+        set_window_title(source.hwnd, "Red test window");
+        let blocked_ignoring_grants =
+            matches!(decision, core_domain::PrivacyDecision::Blocked { .. });
         let mut model = UiModel::new_for_test();
         model.config.privacy.hide_hud_from_capture = false;
         model.config.privacy.switcher_show_blocked = true;
@@ -4763,12 +4786,36 @@ mod tests {
                 is_minimized: false,
             },
             decision,
+            blocked_ignoring_grants,
             is_active_primary: false,
             is_active_secondary: false,
         }];
         let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
         let hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
         (hud, source)
+    }
+
+    #[cfg(feature = "win-integration")]
+    fn set_window_title(hwnd: HWND, title: &str) {
+        use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
+        let wide = to_wide_nul(title);
+        unsafe { SetWindowTextW(hwnd, PCWSTR(wide.as_ptr())).expect("SetWindowTextW") };
+    }
+
+    #[test]
+    fn a_listed_title_is_current_only_while_it_equals_the_live_title() {
+        assert!(listed_title_is_current(Some("Notes"), "Notes"));
+        assert!(!listed_title_is_current(Some("OTP 123456"), "Notes"));
+        assert!(!listed_title_is_current(None, "Notes"));
+        assert!(listed_title_is_current(Some(""), ""));
+    }
+
+    #[test]
+    fn output_frames_repaint_the_pip_unless_the_live_thumbnail_covers_it() {
+        assert!(!pip_frame_needs_repaint(Some(PreviewState::Live)));
+        assert!(pip_frame_needs_repaint(None));
+        assert!(pip_frame_needs_repaint(Some(PreviewState::Unavailable)));
+        assert!(pip_frame_needs_repaint(Some(PreviewState::PrivacyPaused)));
     }
 
     /// Samples a screen point until `ok` holds or a second passes, without pumping messages:
@@ -4938,6 +4985,38 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
+    fn a_row_whose_window_title_changed_since_listing_is_not_previewed() {
+        let (mut hud, source) = preview_hud(core_domain::PrivacyDecision::Allowed);
+        hud.open_switcher_in_mode(SwitcherMode::Present);
+        hud.model_mut().hover = Some(Target::SwitcherSelectSafe(0));
+        hud.invalidate_all();
+        sync_switcher_preview(&hud.storage);
+        let (sw, scale) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            (s.switcher.hwnd, s.switcher.scale)
+        };
+        let mut rc = RECT::default();
+        unsafe { GetWindowRect(sw, &mut rc).expect("GetWindowRect") };
+        let (work, _) = monitor_work_and_scale_for_hwnd(sw);
+        let fits = fit_preview_flyout((rc.left, rc.top, rc.right, rc.bottom), rc.top, work, scale)
+            .is_some();
+        let (_, visible, registered, _) = preview_state_of(&hud);
+        if fits {
+            assert!(visible && registered, "an unchanged title is previewed");
+        }
+
+        // The title turns sensitive while the switcher is open; the list is not rebuilt.
+        set_window_title(source.hwnd, "OTP 123456");
+        hud.invalidate_all();
+        sync_switcher_preview(&hud.storage);
+        let (_, visible, registered, content) = preview_state_of(&hud);
+        assert!(!visible, "a changed title is never previewed");
+        assert!(!registered);
+        assert_eq!(content, None);
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
     fn closing_the_switcher_hides_the_preview_flyout() {
         let (mut hud, _source) = preview_hud(core_domain::PrivacyDecision::Allowed);
         hud.open_switcher_in_mode(SwitcherMode::Present);
@@ -5022,7 +5101,7 @@ mod tests {
     #[test]
     fn pip_flyout_shows_the_recorded_window_only_while_hovered() {
         use crate::model::RecordUiStatus;
-        use windows::Win32::Graphics::Gdi::UpdateWindow;
+        use windows::Win32::Graphics::Gdi::{GetUpdateRect, UpdateWindow};
 
         let (mut hud, source) = preview_hud(core_domain::PrivacyDecision::Allowed);
         hud.model_mut().record_status = RecordUiStatus::Recording {
@@ -5045,8 +5124,14 @@ mod tests {
         assert!(unsafe { IsWindowVisible(pip_hwnd).as_bool() });
         assert_eq!(thumb(&hud), (true, Some(PreviewState::Live)));
 
-        // New output frames repaint the flyout; the registration stays the same.
+        // New output frames are kept but do not repaint the flyout the live thumbnail
+        // covers; the registration stays the same.
         hud.set_pip_frame(Some(vec![0u8; 240 * 135 * 4]));
+        assert!(
+            !unsafe { GetUpdateRect(pip_hwnd, None, false) }.as_bool(),
+            "a frame must not invalidate the PiP while the live thumbnail covers it"
+        );
+        assert!(unsafe { (*hud.storage.inner.get()).pip_rgba.is_some() });
         unsafe {
             let _ = UpdateWindow(pip_hwnd);
         }

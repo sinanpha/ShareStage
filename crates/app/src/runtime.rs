@@ -2312,6 +2312,9 @@ impl ShareStageRuntime {
             if let Some(hwnd) = self.record_machine.active_hwnd() {
                 let _ = self.check_record_title_now(hwnd);
             }
+            // The machine drops every grant on a rules update (RuleIds may mean other rules
+            // now); the book must not bring them back.
+            self.switch_book.clear_grants();
             self.handle_record_event(RecordEvent::PrivacyRulesUpdated);
         }
 
@@ -2986,7 +2989,13 @@ impl ShareStageRuntime {
                 }
                 RecorderEvent::TargetSwitched { hwnd } => {
                     tracing::info!(?hwnd, "recording continues from another window");
-                    self.switch_book.confirm(hwnd);
+                    if self.switch_book.confirm(hwnd)
+                        && matches!(self.record_machine.state(), RecordState::Recording { .. })
+                    {
+                        self.execute_record_effects(vec![RecordEffect::SetRecorderGate {
+                            accepting: true,
+                        }]);
+                    }
                     let model = self.hud.model_mut();
                     model.status_banner = banner_after_target_switched(model.status_banner.take());
                     self.hud.invalidate_all();
@@ -3855,6 +3864,8 @@ struct SwitchBook {
     pending: Vec<RecordTarget>,
     /// Temporary grants of windows left by a switch (the machine revokes them on switch).
     grants: Vec<core_domain::TemporaryGrant>,
+    /// Window whose switch must open the recorder gate once the recorder is really on it.
+    deferred_open: Option<WindowId>,
 }
 
 impl SwitchBook {
@@ -3882,10 +3893,23 @@ impl SwitchBook {
             .filter(|g| Some(g.hwnd) == old)
             .copied()
             .collect();
-        let effects = prepare_switch_recording(machine, engine, auto_shield, target.clone());
+        let mut effects = prepare_switch_recording(machine, engine, auto_shield, target.clone());
         if effects.is_empty() {
             return effects;
         }
+        // Opening the gate waits for the recorder to be on the new window (the old one may
+        // still be blocked); closing it stays immediate.
+        let opens = effects.contains(&RecordEffect::SetRecorderGate { accepting: true });
+        let closes = effects.contains(&RecordEffect::SetRecorderGate { accepting: false });
+        effects.retain(|e| *e != RecordEffect::SetRecorderGate { accepting: true });
+        self.deferred_open = if opens {
+            Some(target.hwnd)
+        } else if closes {
+            None
+        } else {
+            // Still waiting to open for an earlier request: follow the newest window.
+            self.deferred_open.map(|_| target.hwnd)
+        };
         for g in old_grants {
             if !self.grants.contains(&g) {
                 self.grants.push(g);
@@ -3896,11 +3920,24 @@ impl SwitchBook {
     }
 
     /// The recorder is now on `hwnd`.
-    fn confirm(&mut self, hwnd: WindowId) {
+    /// Returns `true` when the gate that was held back for `hwnd` may open now.
+    fn confirm(&mut self, hwnd: WindowId) -> bool {
         if let Some(pos) = self.pending.iter().position(|t| t.hwnd == hwnd) {
             let mut done: Vec<_> = self.pending.drain(..=pos).collect();
             self.confirmed = done.pop();
+            // Only the confirmed window can ever be restored to.
+            self.grants.retain(|g| g.hwnd == hwnd);
         }
+        if self.deferred_open == Some(hwnd) {
+            self.deferred_open = None;
+            return true;
+        }
+        false
+    }
+
+    /// The machine dropped its grants (rules changed); the book must forget them too.
+    fn clear_grants(&mut self) {
+        self.grants.clear();
     }
 
     /// The recorder could not switch to `hwnd`. `None` = ignore (a newer request is in
@@ -3919,6 +3956,7 @@ impl SwitchBook {
             return None;
         }
         self.pending.clear();
+        self.deferred_open = None;
         let mut prev = self.confirmed.clone()?;
         if let Some(title) = fresh_title(prev.hwnd) {
             prev.title = title;
@@ -4542,6 +4580,65 @@ mod tests {
         // The session grant for A came back: A records again, not auto-paused.
         assert!(matches!(m.state(), RecordState::Recording { .. }));
         assert_eq!(m.active_hwnd(), Some(WindowId(1)));
+    }
+
+    #[test]
+    fn revoked_grant_is_not_restored_after_a_round_trip() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let (mut m, mut book, _) = started_book(&engine, true);
+        book.request(&mut m, &engine, true, record_target(2, "B"));
+        book.confirm(WindowId(2));
+        book.request(&mut m, &engine, true, record_target(1, "Gmail inbox"));
+        book.confirm(WindowId(1));
+        assert!(matches!(m.state(), RecordState::AutoPausedPrivacy { .. }));
+        book.request(&mut m, &engine, true, record_target(3, "C"));
+        let _ = book.fail(WindowId(3), &mut m, &engine, true, no_title);
+        assert_eq!(m.active_hwnd(), Some(WindowId(1)));
+        assert!(matches!(m.state(), RecordState::AutoPausedPrivacy { .. }));
+    }
+
+    #[test]
+    fn rules_update_forgets_snapshotted_grants() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let (mut m, mut book, _) = started_book(&engine, true);
+        book.request(&mut m, &engine, true, record_target(2, "Messenger"));
+        book.clear_grants();
+        let _ = m.handle(RecordEvent::PrivacyRulesUpdated, &engine, true);
+        let _ = book.fail(WindowId(2), &mut m, &engine, true, no_title);
+        assert_eq!(m.active_hwnd(), Some(WindowId(1)));
+        assert!(matches!(m.state(), RecordState::AutoPausedPrivacy { .. }));
+    }
+
+    #[test]
+    fn gate_opens_only_when_the_recorder_is_on_the_active_window() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let (mut m, mut book, _) = started_book(&engine, false);
+        // A -> B (blocked): gate closes at once.
+        let fx = book.request(&mut m, &engine, true, record_target(2, "Messenger"));
+        assert!(fx.contains(&RecordEffect::SetRecorderGate { accepting: false }));
+        // B -> C (allowed): the open is held back.
+        let fx = book.request(&mut m, &engine, true, record_target(3, "C"));
+        assert!(!fx.contains(&RecordEffect::SetRecorderGate { accepting: true }));
+        assert!(!book.confirm(WindowId(2)));
+        assert!(book.confirm(WindowId(3)));
+        assert!(!book.confirm(WindowId(3)));
+    }
+
+    #[test]
+    fn held_back_open_survives_a_second_allowed_request_and_dies_on_failure() {
+        let (engine, _) = PrivacyRuleEngine::from_config(&sensitive_title_cfg());
+        let (mut m, mut book, _) = started_book(&engine, false);
+        book.request(&mut m, &engine, true, record_target(2, "Messenger"));
+        book.request(&mut m, &engine, true, record_target(3, "C"));
+        book.request(&mut m, &engine, true, record_target(4, "D"));
+        assert!(!book.confirm(WindowId(3)));
+        assert!(book.confirm(WindowId(4)));
+
+        let (mut m, mut book, _) = started_book(&engine, false);
+        book.request(&mut m, &engine, true, record_target(2, "Messenger"));
+        book.request(&mut m, &engine, true, record_target(3, "C"));
+        let _ = book.fail(WindowId(3), &mut m, &engine, true, no_title);
+        assert!(!book.confirm(WindowId(3)));
     }
 
     #[test]

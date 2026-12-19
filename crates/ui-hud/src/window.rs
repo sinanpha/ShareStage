@@ -132,7 +132,12 @@ struct HudShared {
     pill: WindowSlot,
     pip: WindowSlot,
     switcher: WindowSlot,
+    /// Where the bar was put (logical px, top-left; persisted as `general.pill_position`).
+    /// The single source of truth for the bar's place: its on-screen origin is always derived
+    /// from this, `pill_logical_w` and its current width (see `anchored_pill_origin`).
     pill_logical_pos: [i32; 2],
+    /// The bar's width (logical px) when `pill_logical_pos` was recorded.
+    pill_logical_w: i32,
     pill_drag: Option<PillDrag>,
     /// The window is in its expanded form (the bar plus settings); remembered while it is
     /// hidden in the tray so the tray icon brings back the same form.
@@ -220,6 +225,27 @@ impl HudStorage {
 }
 
 impl HudShared {
+    /// The bar's top-left (physical px) for a `w × h` bar inside `work`, derived from where
+    /// it was put.
+    fn pill_origin(&self, w: i32, h: i32, work: (i32, i32, i32, i32)) -> (i32, i32) {
+        let px = |v: i32| (v as f32 * self.pill.scale).round() as i32;
+        anchored_pill_origin(
+            (px(self.pill_logical_pos[0]), px(self.pill_logical_pos[1])),
+            px(self.pill_logical_w),
+            w,
+            h,
+            work,
+        )
+    }
+
+    /// Records that the bar was put at top-left `(x, y)` while `w` wide (physical px at
+    /// `scale`).
+    fn set_pill_place(&mut self, x: i32, y: i32, w: i32, scale: f32) {
+        let logical = |v: i32| (v as f32 / scale).round() as i32;
+        self.pill_logical_pos = [logical(x), logical(y)];
+        self.pill_logical_w = logical(w);
+    }
+
     fn slot(&self, kind: SurfaceKind) -> &WindowSlot {
         match kind {
             SurfaceKind::ControlCenter => &self.cc,
@@ -504,6 +530,8 @@ impl HudWindowSet {
                 pip: WindowSlot::new(scale),
                 switcher: WindowSlot::new(scale),
                 pill_logical_pos,
+                // Set below from the bar's width once it is created.
+                pill_logical_w: 0,
                 pill_drag: None,
                 expanded: false,
                 app_icons: Vec::new(),
@@ -583,7 +611,7 @@ impl HudWindowSet {
                 let margin = (12.0 * scale).round() as i32;
                 default_pill_origin(pill_w, pill_h, work, margin)
             } else {
-                clamp_rect_origin(raw_pill_x, raw_pill_y, pill_w, pill_h, work)
+                anchored_pill_origin((raw_pill_x, raw_pill_y), pill_w, pill_w, pill_h, work)
             };
             let pill_class_w = to_wide_nul(PILL_CLASS);
             // An app window (taskbar button) that never takes focus from the presented app.
@@ -678,10 +706,8 @@ impl HudWindowSet {
                 s.pill.hwnd = pill_hwnd;
                 s.pill.scale = dpi_scale_for_hwnd(pill_hwnd);
                 s.pill.has_backdrop = pill_has_acrylic;
-                s.pill_logical_pos = [
-                    (pill_x as f32 / s.pill.scale).round() as i32,
-                    (pill_y as f32 / s.pill.scale).round() as i32,
-                ];
+                let pill_scale = s.pill.scale;
+                s.set_pill_place(pill_x, pill_y, pill_w, pill_scale);
 
                 s.pip.hwnd = pip_hwnd;
                 s.pip.scale = s.pill.scale;
@@ -1128,46 +1154,33 @@ fn show_cc_window(hwnd: HWND) {
     }
 }
 
+/// The bar's size and top-left (physical px) for its current layout, at the place it was put.
+fn pill_target_rect(storage: &Rc<HudStorage>, pill_hwnd: HWND) -> (i32, i32, i32, i32) {
+    let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
+    let s = unsafe { &*storage.inner.get() };
+    let (w, h, _) = compute_pill_layout(&s.model, s.pill.scale);
+    let (w, h) = (w.round() as i32, h.round() as i32);
+    let (x, y) = s.pill_origin(w, h, work);
+    (x, y, w, h)
+}
+
 fn show_pill_window(storage: &Rc<HudStorage>) {
-    let (pill_hwnd, scale, logical_pos, pill_pinned) = {
+    let (pill_hwnd, pill_pinned) = {
         let s = unsafe { &*storage.inner.get() };
-        (
-            s.pill.hwnd,
-            s.pill.scale,
-            s.pill_logical_pos,
-            s.model.config.general.pill_pinned,
-        )
+        (s.pill.hwnd, s.model.config.general.pill_pinned)
     };
     if pill_hwnd.is_invalid() {
         return;
     }
     sync_pill_size(storage);
-    let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
-    let (w, h, _) = {
-        let s = unsafe { &*storage.inner.get() };
-        compute_pill_layout(&s.model, scale)
-    };
-    let (x, y) = clamp_rect_origin(
-        (logical_pos[0] as f32 * scale).round() as i32,
-        (logical_pos[1] as f32 * scale).round() as i32,
-        w.round() as i32,
-        h.round() as i32,
-        work,
-    );
     let z = if pill_pinned { HWND_TOPMOST } else { HWND_TOP };
     unsafe {
         if IsIconic(pill_hwnd).as_bool() {
             let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
         }
-        let _ = SetWindowPos(
-            pill_hwnd,
-            Some(z),
-            x,
-            y,
-            w.round() as i32,
-            h.round() as i32,
-            SWP_NOACTIVATE,
-        );
+        // After a restore from the taskbar: derived again at the bar's monitor.
+        let (x, y, w, h) = pill_target_rect(storage, pill_hwnd);
+        let _ = SetWindowPos(pill_hwnd, Some(z), x, y, w, h, SWP_NOACTIVATE);
         let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
         let _ = InvalidateRect(Some(pill_hwnd), None, false);
     }
@@ -1182,7 +1195,8 @@ fn main_z(storage: &Rc<HudStorage>) -> HWND {
     }
 }
 
-/// Expands the bar into the full window at the bar's place (kept inside the work area).
+/// Expands the bar into the full window at the bar's place (kept inside the work area). The
+/// bar's place is derived from where it was put, exactly as collapsing puts it back.
 fn expand_to_cc(storage: &Rc<HudStorage>) {
     let (cc, pill) = unsafe {
         let s = &*storage.inner.get();
@@ -1195,18 +1209,18 @@ fn expand_to_cc(storage: &Rc<HudStorage>) {
     let bar_shown = !pill.is_invalid() && unsafe { IsWindowVisible(pill).as_bool() };
     let mut pos: Option<(i32, i32)> = None;
     if bar_shown && !cc_on_screen(cc) {
-        let mut bar_rc = RECT::default();
         let mut cc_rc = RECT::default();
         unsafe {
             if IsIconic(cc).as_bool() {
                 let _ = ShowWindow(cc, SW_RESTORE);
                 let _ = ShowWindow(cc, SW_HIDE);
             }
-            if GetWindowRect(pill, &mut bar_rc).is_ok() && GetWindowRect(cc, &mut cc_rc).is_ok() {
+            if GetWindowRect(cc, &mut cc_rc).is_ok() {
                 let (work, _) = monitor_work_and_scale_for_hwnd(pill);
+                let (bar_x, bar_y, _, _) = pill_target_rect(storage, pill);
                 pos = Some(clamp_rect_origin(
-                    bar_rc.left,
-                    bar_rc.top,
+                    bar_x,
+                    bar_y,
                     cc_rc.right - cc_rc.left,
                     cc_rc.bottom - cc_rc.top,
                     work,
@@ -1230,8 +1244,8 @@ fn expand_to_cc(storage: &Rc<HudStorage>) {
 }
 
 /// Collapses the full window back into the bar, which returns to the place it had before
-/// expanding (`pill_logical_pos` is not touched: the expanded window may have been pushed
-/// up/left to fit the work area).
+/// expanding (derived from `pill_logical_pos`, which is not touched: the expanded window may
+/// have been pushed up/left to fit the work area).
 fn collapse_to_pill(storage: &Rc<HudStorage>) {
     let cc = unsafe { (*storage.inner.get()).cc.hwnd };
     storage.with_mut(|s| s.expanded = false);
@@ -1516,15 +1530,9 @@ fn sync_cc_width(storage: &Rc<HudStorage>) {
 
 fn sync_pill_size(storage: &Rc<HudStorage>) {
     sync_cc_width(storage);
-    let (hwnd, target_w, target_h, opacity) = {
+    let (hwnd, opacity) = {
         let s = unsafe { &*storage.inner.get() };
-        let (w, h, _) = compute_pill_layout(&s.model, s.pill.scale);
-        (
-            s.pill.hwnd,
-            w.round() as i32,
-            h.round() as i32,
-            s.model.pill_opacity(),
-        )
+        (s.pill.hwnd, s.model.pill_opacity())
     };
     if hwnd.is_invalid() {
         return;
@@ -1533,15 +1541,20 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
     if unsafe { IsIconic(hwnd).as_bool() } {
         return;
     }
-    // The bar grows with its state (a minimized source adds a Restore button): keep the grown
-    // bar inside its monitor's work area, or its last buttons end up off the screen edge.
+    // The bar grows and shrinks with its state (recording, a minimized source's Restore
+    // button): it is laid out again from where it was put, keeping its anchored edge and
+    // staying inside its monitor's work area, so it never drifts away from its place.
     let mut cur_rc = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut cur_rc) }.is_err() {
         return;
     }
-    let (work, _) = monitor_work_and_scale_for_hwnd(hwnd);
     let (cur_w, cur_h) = client_size_i32(hwnd);
-    let (nx, ny) = clamp_rect_origin(cur_rc.left, cur_rc.top, target_w, target_h, work);
+    let (mut nx, mut ny, target_w, target_h) = pill_target_rect(storage, hwnd);
+    // Mid-drag the bar follows the pointer (the drag records the place as it goes).
+    if unsafe { (*storage.inner.get()).pill_drag }.is_some_and(|d| d.active) {
+        let (work, _) = monitor_work_and_scale_for_hwnd(hwnd);
+        (nx, ny) = clamp_rect_origin(cur_rc.left, cur_rc.top, target_w, target_h, work);
+    }
     if cur_w != target_w || cur_h != target_h || nx != cur_rc.left || ny != cur_rc.top {
         unsafe {
             let _ = SetWindowPos(
@@ -2068,6 +2081,27 @@ fn default_pill_origin(w: i32, h: i32, work: (i32, i32, i32, i32), margin: i32) 
     clamp_rect_origin(work.2 - w - margin, work.3 - h - margin, w, h, work)
 }
 
+/// Where the `new_w × h` bar goes, given the place it was put at: top-left `stored` while it
+/// was `stored_w` wide. A bar placed in the right half of `work` keeps its right edge (so a
+/// bar in the bottom-right corner stays flush there as it grows for a recording and shrinks
+/// back after); otherwise it keeps its left edge. Always kept inside `work`.
+fn anchored_pill_origin(
+    stored: (i32, i32),
+    stored_w: i32,
+    new_w: i32,
+    h: i32,
+    work: (i32, i32, i32, i32),
+) -> (i32, i32) {
+    let (sx, sy) = stored;
+    let in_right_half = 2 * sx + stored_w > work.0 + work.2;
+    let x = if in_right_half {
+        sx + stored_w - new_w
+    } else {
+        sx
+    };
+    clamp_rect_origin(x, sy, new_w, h, work)
+}
+
 /// Clamps a top-left `(x, y)` origin for a `w × h` rectangle smoothly inside `work = (left, top, right, bottom)`
 /// without flipping across anchor edges.
 fn clamp_rect_origin(x: i32, y: i32, w: i32, h: i32, work: (i32, i32, i32, i32)) -> (i32, i32) {
@@ -2366,11 +2400,9 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             s.pip.scale = new_scale;
                             s.pip.dib = None;
                             let (wf, hf, _) = compute_pill_layout(&s.model, new_scale);
-                            s.pill_logical_pos = [
-                                (suggested.left as f32 / new_scale).round() as i32,
-                                (suggested.top as f32 / new_scale).round() as i32,
-                            ];
-                            (wf.round() as i32, hf.round() as i32)
+                            let (w, h) = (wf.round() as i32, hf.round() as i32);
+                            s.set_pill_place(suggested.left, suggested.top, w, new_scale);
+                            (w, h)
                         })
                         .unwrap_or((320, 44));
                     let _ = SetWindowPos(
@@ -2524,10 +2556,8 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                                 ch,
                                 work,
                             );
-                            let lx = (nx as f32 / scale).round() as i32;
-                            let ly = (ny as f32 / scale).round() as i32;
-                            s.pill_logical_pos = [lx, ly];
-                            s.model.config.general.pill_position = [lx, ly];
+                            s.set_pill_place(nx, ny, cw, scale);
+                            s.model.config.general.pill_position = s.pill_logical_pos;
                             move_pill_to = Some((nx, ny));
                             return;
                         }
@@ -3245,6 +3275,41 @@ mod tests {
         let back = rect(pill_hwnd);
         assert_eq!((back.left, back.top), (corner.left, corner.top));
 
+        // Recording widens the bar in the corner: it stays flush right, and after Stop it is
+        // back exactly in the corner; then expand → collapse leaves it there.
+        hud.model_mut().record_status = crate::model::RecordUiStatus::Recording {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 42_000,
+        };
+        hud.invalidate_all();
+        let rec = rect(pill_hwnd);
+        assert!(
+            rec.right - rec.left > back.right - back.left,
+            "wider while recording"
+        );
+        assert_eq!(
+            (rec.right, rec.top),
+            (back.right, back.top),
+            "flush right while recording"
+        );
+        hud.model_mut().record_status = crate::model::RecordUiStatus::Idle;
+        hud.invalidate_all();
+        let idle = rect(pill_hwnd);
+        assert_eq!(
+            (idle.left, idle.top, idle.right),
+            (back.left, back.top, back.right),
+            "back in the corner after Stop"
+        );
+        hud.show_control_center();
+        hud.collapse_to_pill();
+        let again = rect(pill_hwnd);
+        assert_eq!(
+            (again.left, again.top),
+            (idle.left, idle.top),
+            "expand then collapse keeps the bar's place"
+        );
+
         // From the tray, the collapsed form comes back as the bar.
         hud.hide_to_tray();
         hud.toggle_or_raise_pill();
@@ -3332,6 +3397,69 @@ mod tests {
         );
         // A bar wider than the work area still starts at the left edge.
         assert_eq!(default_pill_origin(2000, 44, work, 12).0, 0);
+    }
+
+    #[test]
+    fn a_bar_in_the_right_half_keeps_its_right_edge_as_it_grows_and_shrinks() {
+        let work = (0, 0, 1920, 1032);
+        let (idle_w, rec_w, h) = (580, 744, 44);
+        let corner = default_pill_origin(idle_w, h, work, 12);
+        let right = corner.0 + idle_w;
+
+        // Wider while recording: still flush with the same right edge, same height.
+        let grown = anchored_pill_origin(corner, idle_w, rec_w, h, work);
+        assert_eq!(grown, (right - rec_w, corner.1));
+        // Back to idle: exactly where it was placed.
+        assert_eq!(
+            anchored_pill_origin(corner, idle_w, idle_w, h, work),
+            corner
+        );
+        // Placed while wide, shown narrow: the right edge still holds.
+        assert_eq!(
+            anchored_pill_origin(grown, rec_w, idle_w, h, work),
+            corner,
+            "stored while recording"
+        );
+        // Flush against the right edge: never pushed past it.
+        let flush = (1920 - idle_w, 300);
+        assert_eq!(
+            anchored_pill_origin(flush, idle_w, rec_w, h, work),
+            (1920 - rec_w, 300)
+        );
+        // Wider than the work area: starts at the left edge.
+        assert_eq!(anchored_pill_origin(corner, idle_w, 2500, h, work).0, 0);
+
+        // On a monitor to the right, halves are measured within that work area.
+        let right_mon = (1920, 0, 3840, 1040);
+        let at = (3840 - idle_w - 18, 600);
+        assert_eq!(
+            anchored_pill_origin(at, idle_w, rec_w, h, right_mon),
+            (3840 - 18 - rec_w, 600)
+        );
+    }
+
+    #[test]
+    fn a_bar_in_the_left_half_keeps_its_left_edge_and_stays_on_screen() {
+        let work = (0, 0, 1920, 1032);
+        let (idle_w, rec_w, h) = (580, 744, 44);
+        assert_eq!(
+            anchored_pill_origin((100, 40), idle_w, rec_w, h, work),
+            (100, 40)
+        );
+        assert_eq!(
+            anchored_pill_origin((100, 40), rec_w, idle_w, h, work),
+            (100, 40)
+        );
+        // A stored place partly off screen (e.g. a smaller monitor now) is clamped.
+        assert_eq!(
+            anchored_pill_origin((-50, 2000), idle_w, idle_w, h, work),
+            (0, 1032 - h)
+        );
+        let right_mon = (1920, 0, 3840, 1040);
+        assert_eq!(
+            anchored_pill_origin((1950, 20), idle_w, rec_w, h, right_mon),
+            (1950, 20)
+        );
     }
 
     #[test]
@@ -3476,7 +3604,8 @@ mod tests {
         let mut rc = RECT::default();
         unsafe { GetWindowRect(pill, &mut rc) }.expect("GetWindowRect");
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
-        // As if the bar was flush with the right edge and then grew: half of it hangs off.
+        // As if the bar was put where half of it hangs off the right edge (the bar's place is
+        // where it was put; its window follows that place).
         unsafe {
             SetWindowPos(
                 pill,
@@ -3489,6 +3618,10 @@ mod tests {
             )
             .expect("SetWindowPos");
         }
+        hud.storage.with_mut(|s| {
+            let scale = s.pill.scale;
+            s.set_pill_place(work.2 - w / 2, work.1 + 20, w, scale);
+        });
 
         sync_pill_size(&hud.storage);
 

@@ -322,6 +322,7 @@ define_strings! {
     PILL_RECORD_SAVED_OPEN = "Mở thư mục" | "Open folder" | "打开文件夹" | "フォルダーを開く" | "폴더 열기";
     TIP_RECORD_ACTIVE = "Đang quay cửa sổ — bấm để mở bảng quay" | "Recording window — click to open recording controls" | "正在录制窗口 — 点击打开录制面板" | "ウィンドウを録画中 — クリックで録画パネルを開く" | "창 녹화 중 — 클릭하여 녹화 패널 열기";
     TIP_RECORD_PAUSED = "Đang tạm dừng vì phát hiện nội dung riêng tư" | "Paused automatically for a private window title" | "检测到私密窗口标题，已自动暂停录制" | "非公開のウィンドウタイトルを検出したため自動一時停止中" | "비공개 창 제목이 감지되어 자동으로 일시 중지됨";
+    TIP_RECORD_USER_PAUSED = "Đang tạm dừng — bấm để mở bảng quay" | "Recording paused — click to open recording controls" | "录制已暂停 — 点击打开录制面板" | "録画を一時停止中 — クリックで録画パネルを開く" | "녹화 일시 중지됨 — 클릭하여 녹화 패널 열기";
     TIP_RECORD_FINALIZING = "Đang hoàn tất và lưu file MP4" | "Finalizing and saving the MP4 file" | "正在完成并保存 MP4 文件" | "MP4 ファイルを仕上げて保存中" | "MP4 파일을 마무리하고 저장하는 중";
     RECORD_PAUSE = "Tạm dừng" | "Pause" | "暂停" | "一時停止" | "일시 중지";
     RECORD_RESUME = "Tiếp tục" | "Resume" | "继续" | "再開" | "계속";

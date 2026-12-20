@@ -2685,7 +2685,11 @@ impl ShareStageRuntime {
     }
 
     fn sync_tray_tooltip(&mut self) {
-        let status = format_tray_status(self.stage.state(), self.record_machine.state());
+        let status = format_tray_status(
+            self.stage.state(),
+            self.record_machine.state(),
+            self.record_machine.is_user_paused(),
+        );
         if status != self.last_tray_status {
             self.last_tray_status = status.clone();
             if let Some(tray) = &self.tray {
@@ -3239,7 +3243,11 @@ impl ShareStageRuntime {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        let blink_on = record_blink_on(user_paused, now_ms);
+        // Only a live user pause blinks; a privacy pause shows no timer blink, so no repaints.
+        let blink_on = record_blink_on(
+            user_paused && matches!(self.record_machine.state(), RecordState::Recording { .. }),
+            now_ms,
+        );
         let model = self.hud.model_mut();
         let mut changed = record_ui_needs_repaint(&model.record_status, &next);
         model.record_status = next;
@@ -4354,7 +4362,18 @@ fn clear_record_switch_failed_notice(model: &mut UiModel) {
     }
 }
 
-fn format_tray_status(stage: &StageState, record: &RecordState) -> String {
+/// The tray's recording suffix: a user-paused recording reads as paused, like the bar.
+fn tray_record_text(record: &RecordState, user_paused: bool) -> Option<&'static strings::Text> {
+    match record {
+        RecordState::Idle => None,
+        RecordState::Recording { .. } if user_paused => Some(&strings::PILL_RECORD_PAUSED),
+        RecordState::Recording { .. } => Some(&strings::SWITCHER_BADGE_RECORDING),
+        RecordState::AutoPausedPrivacy { .. } => Some(&strings::PILL_RECORD_PAUSED),
+        RecordState::Finalizing { .. } => Some(&strings::PILL_RECORD_FINALIZING),
+    }
+}
+
+fn format_tray_status(stage: &StageState, record: &RecordState, user_paused: bool) -> String {
     let stage_status = match stage {
         StageState::Standby => strings::PRESENT_STATUS_STANDBY.get(),
         StageState::Live(LiveLayout::Single(_)) => strings::PRESENT_STATUS_LIVE_SINGLE.get(),
@@ -4370,13 +4389,7 @@ fn format_tray_status(stage: &StageState, record: &RecordState) -> String {
         StageState::Curtain { .. } => strings::PRESENT_STATUS_CURTAIN.get(),
         StageState::AutoShielded { .. } => strings::PRESENT_STATUS_AUTO_SHIELDED.get(),
     };
-    let record_suffix = match record {
-        RecordState::Idle => None,
-        RecordState::Recording { .. } => Some(strings::SWITCHER_BADGE_RECORDING.get()),
-        RecordState::AutoPausedPrivacy { .. } => Some(strings::PILL_RECORD_PAUSED.get()),
-        RecordState::Finalizing { .. } => Some(strings::PILL_RECORD_FINALIZING.get()),
-    };
-    match record_suffix {
+    match tray_record_text(record, user_paused).map(strings::Text::get) {
         Some(rec) => format!("{stage_status} · {rec}"),
         None => stage_status.to_string(),
     }
@@ -4589,6 +4602,24 @@ mod tests {
                 .collect(),
             ..core_domain::PrivacyConfig::default()
         }
+    }
+
+    #[test]
+    fn tray_shows_paused_for_a_user_paused_recording_only() {
+        let recording = RecordState::Recording {
+            target: record_target(1, "Deck"),
+            output_path: PathBuf::from("x.mp4"),
+        };
+        let paused = tray_record_text(&recording, true).unwrap();
+        assert!(std::ptr::eq(paused, &strings::PILL_RECORD_PAUSED));
+        let live = tray_record_text(&recording, false).unwrap();
+        assert!(std::ptr::eq(live, &strings::SWITCHER_BADGE_RECORDING));
+        assert!(tray_record_text(&RecordState::Idle, true).is_none());
+        // One global read, compared against the same text in some language.
+        let status = format_tray_status(&StageState::Standby, &recording, true);
+        assert!(strings::Lang::ALL
+            .iter()
+            .any(|l| status.ends_with(&strings::PILL_RECORD_PAUSED.in_lang(*l))));
     }
 
     fn record_target(hwnd: u64, title: &str) -> RecordTarget {

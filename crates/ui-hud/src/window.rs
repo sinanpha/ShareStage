@@ -400,11 +400,8 @@ impl HudShared {
                 }
             }
             SurfaceKind::PipFlyout => {
-                let status = match model.recording_preview() {
-                    Some(
-                        RecordingPreview::Live { title, .. }
-                        | RecordingPreview::PrivacyPaused { title },
-                    ) => strings::pill_recording_label(&title),
+                let status = match model.recording_status_text() {
+                    Some(text) => text,
                     None => match (model.hdmi_enabled, model.teams_enabled) {
                         (true, true) => strings::PIP_OUTPUT_BOTH.get(),
                         (true, false) => strings::PIP_OUTPUT_HDMI.get(),

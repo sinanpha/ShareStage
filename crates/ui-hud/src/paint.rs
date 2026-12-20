@@ -19,7 +19,7 @@ use crate::layout::{
 use crate::model::{
     ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
 };
-use crate::preview::{placeholder_text, PreviewState, RecordingPreview};
+use crate::preview::{placeholder_text, PreviewState};
 use crate::strings;
 use crate::text::{
     draw_glyph_centered, draw_text_baseline, draw_text_centered, fit_text, text_width, wrap_text,
@@ -259,9 +259,6 @@ fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
     (strings::SWITCHER_HINT_IDLE.get().to_string(), cx.pal.text3)
 }
 
-/// The `Record` half of the switcher's mode tabs: its name, or the recording's state in its place
-/// (elapsed time while recording or auto-paused, "saving" while finalizing), so the state stays
-/// visible from the `Present` tab too.
 /// Whether the user pause's blink is in its off phase (the elapsed text is skipped).
 fn timer_blinked_off(model: &UiModel) -> bool {
     model.record_user_paused
@@ -278,6 +275,9 @@ fn timer_ink(model: &UiModel, cx: &PaintCtx<'_>) -> Rgba {
     }
 }
 
+/// The `Record` half of the switcher's mode tabs: its name, or the recording's state in its place
+/// (elapsed time while recording or auto-paused, "saving" while finalizing), so the state stays
+/// visible from the `Present` tab too.
 fn record_tab_label(status: &RecordUiStatus) -> String {
     match status {
         RecordUiStatus::Recording { elapsed_ms, .. }
@@ -382,7 +382,7 @@ fn record_hint_mark(model: &UiModel, cx: &PaintCtx<'_>) -> Option<LeadingMark> {
             },
         });
     }
-    record_status_mark(&model.record_status, cx, 4.0 * cx.scale)
+    record_status_mark(model, cx, 4.0 * cx.scale)
 }
 
 /// What a Record-tab row's button does: stop the recording on its own row; with chain mode on
@@ -2689,13 +2689,8 @@ pub fn paint_floating_pill(
 /// The bar chip's text and colour: the recorded window while a recording is running or
 /// paused for privacy (whatever is on stage), otherwise the stage state.
 fn pill_status_label(model: &UiModel, compact: bool, pal: &Palette) -> (String, Rgba) {
-    if let Some(preview) = model.recording_preview() {
-        let (RecordingPreview::Live { title, .. } | RecordingPreview::PrivacyPaused { title }) =
-            preview.clone();
-        if model.record_user_paused && matches!(preview, RecordingPreview::Live { .. }) {
-            return (strings::pill_record_paused_label(&title), pal.text);
-        }
-        return (strings::pill_recording_label(&title), pal.text);
+    if let Some(text) = model.recording_status_text() {
+        return (text, pal.text);
     }
     match &model.stage_state {
         StageState::Standby => (strings::PILL_PICK_WINDOW.get().to_string(), pal.text2),
@@ -3446,15 +3441,37 @@ fn draw_pin_toggle(
     );
 }
 
+/// The badge on the recorded window's row: red "recording", or the amber "paused" badge while
+/// privacy has paused it or the user has.
+fn record_row_badge(model: &UiModel) -> (&'static strings::Text, Rgba, Rgba) {
+    match &model.record_status {
+        RecordUiStatus::AutoPausedPrivacy { .. } => (
+            &strings::SWITCHER_BADGE_RECORD_PAUSED,
+            STATUS_FROZEN,
+            [0, 0, 0, 255],
+        ),
+        RecordUiStatus::Recording { .. } if model.record_user_paused => (
+            &strings::SWITCHER_BADGE_RECORD_PAUSED,
+            STATUS_FROZEN,
+            [0, 0, 0, 255],
+        ),
+        _ => (&strings::SWITCHER_BADGE_RECORDING, RECORD_RED, WHITE),
+    }
+}
+
 /// The mark that leads the recording state wherever the switcher shows it (the `Record` tab half
 /// and the Record hint line): a red dot while recording, the amber privacy shield while
 /// auto-paused, nothing otherwise.
-fn record_status_mark(
-    status: &RecordUiStatus,
-    cx: &PaintCtx<'_>,
-    dot_radius: f32,
-) -> Option<LeadingMark> {
-    match status {
+fn record_status_mark(model: &UiModel, cx: &PaintCtx<'_>, dot_radius: f32) -> Option<LeadingMark> {
+    match &model.record_status {
+        RecordUiStatus::Recording { .. } if model.record_user_paused => Some(LeadingMark::Dot {
+            radius: dot_radius,
+            color: if cx.is_dark {
+                STATUS_FROZEN
+            } else {
+                CAUTION_AMBER_LIGHT
+            },
+        }),
         RecordUiStatus::Recording { .. } => Some(LeadingMark::Dot {
             radius: dot_radius,
             color: if cx.is_dark {
@@ -3540,7 +3557,7 @@ fn draw_mode_tabs(
             cx.pal.text2
         };
         let mark = if target == Target::SwitcherTabRecord {
-            record_status_mark(&model.record_status, cx, 3.5 * cx.scale)
+            record_status_mark(model, cx, 3.5 * cx.scale)
         } else {
             None
         };
@@ -3551,7 +3568,7 @@ fn draw_mode_tabs(
         };
         // While the user pause blinks the timer off, the mark stays and the digits go.
         let ink = if target == Target::SwitcherTabRecord && timer_blinked_off(model) {
-            [0, 0, 0, 0]
+            timer_ink(model, cx)
         } else {
             ink
         };
@@ -3913,14 +3930,10 @@ fn paint_quick_switcher_inner(
                             None
                         }
                     }
-                    SwitcherMode::Record if is_rec_row => match &model.record_status {
-                        RecordUiStatus::AutoPausedPrivacy { .. } => Some((
-                            strings::SWITCHER_BADGE_RECORD_PAUSED.get(),
-                            STATUS_FROZEN,
-                            [0, 0, 0, 255],
-                        )),
-                        _ => Some((strings::SWITCHER_BADGE_RECORDING.get(), RECORD_RED, WHITE)),
-                    },
+                    SwitcherMode::Record if is_rec_row => {
+                        let (text, bg, fg) = record_row_badge(model);
+                        Some((text.get(), bg, fg))
+                    }
                     SwitcherMode::Record => None,
                 };
 
@@ -5601,5 +5614,39 @@ mod tests {
         m.record_user_paused = false;
         let cx = PaintCtx::new(&theme, &m, 1.0);
         assert_eq!(switcher_record_hint(&m, &cx).1, theme.palette.text);
+    }
+
+    #[test]
+    fn status_dot_turns_amber_while_user_paused() {
+        for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
+            let mut m = paused_deck();
+            let amber = if theme.is_dark {
+                STATUS_FROZEN
+            } else {
+                CAUTION_AMBER_LIGHT
+            };
+            let dot = |m: &UiModel| {
+                let cx = PaintCtx::new(&theme, m, 1.0);
+                match record_status_mark(m, &cx, 4.0) {
+                    Some(LeadingMark::Dot { color, .. }) => color,
+                    _ => panic!("expected a dot"),
+                }
+            };
+            assert_eq!(dot(&m), amber);
+            m.record_user_paused = false;
+            assert_ne!(dot(&m), amber);
+        }
+    }
+
+    #[test]
+    fn record_row_badge_is_paused_amber_for_user_pause() {
+        let mut m = paused_deck();
+        let (t, bg, _) = record_row_badge(&m);
+        assert!(std::ptr::eq(t, &strings::SWITCHER_BADGE_RECORD_PAUSED));
+        assert_eq!(bg, STATUS_FROZEN);
+        m.record_user_paused = false;
+        let (t, bg, _) = record_row_badge(&m);
+        assert!(std::ptr::eq(t, &strings::SWITCHER_BADGE_RECORDING));
+        assert_eq!(bg, RECORD_RED);
     }
 }

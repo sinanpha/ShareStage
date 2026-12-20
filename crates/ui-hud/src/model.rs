@@ -542,6 +542,9 @@ impl UiModel {
             Target::PillCurtain => (strings::TIP_COVER.get(), keys.toggle_curtain.as_str()),
             Target::PillRecordChip => {
                 let tip = match &self.record_status {
+                    RecordUiStatus::Recording { .. } if self.record_user_paused => {
+                        strings::TIP_RECORD_USER_PAUSED.get()
+                    }
                     RecordUiStatus::AutoPausedPrivacy { .. } => strings::TIP_RECORD_PAUSED.get(),
                     RecordUiStatus::Finalizing => strings::TIP_RECORD_FINALIZING.get(),
                     RecordUiStatus::Recording { .. }
@@ -745,6 +748,20 @@ impl UiModel {
             }
             _ => None,
         }
+    }
+
+    /// The bar/flyout status text for a recording ("Đang quay: x", or "Tạm dừng: x" while the
+    /// user has paused a live recording); `None` when nothing is recorded. One source for every
+    /// surface so they cannot drift.
+    pub fn recording_status_text(&self) -> Option<String> {
+        Some(match self.recording_preview()? {
+            RecordingPreview::Live { title, .. } if self.record_user_paused => {
+                strings::pill_record_paused_label(&title)
+            }
+            RecordingPreview::Live { title, .. } | RecordingPreview::PrivacyPaused { title } => {
+                strings::pill_recording_label(&title)
+            }
+        })
     }
 
     /// Whether the Record tab shows its recording thumbnail. DWM draws the thumbnail above
@@ -4829,5 +4846,27 @@ mod tests {
         assert!(strings::Lang::ALL
             .iter()
             .any(|l| resume_tip == strings::TIP_RECORD_RESUME.in_lang(*l)));
+    }
+
+    #[test]
+    fn recording_status_text_and_chip_tip_follow_the_user_pause() {
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        let live = m.recording_status_text().expect("text");
+        assert!(strings::Lang::ALL.iter().any(|l| live
+            == strings::PILL_RECORDING_TEMPLATE
+                .in_lang(*l)
+                .replace("{title}", "Excel")));
+        m.record_user_paused = true;
+        let paused = m.recording_status_text().expect("text");
+        assert!(strings::Lang::ALL.iter().any(|l| paused
+            == strings::PILL_RECORD_PAUSED_TEMPLATE
+                .in_lang(*l)
+                .replace("{title}", "Excel")));
+        m.hover = Some(Target::PillRecordChip);
+        let tip = m.pill_tooltip().expect("tip");
+        assert!(strings::Lang::ALL
+            .iter()
+            .any(|l| tip == strings::TIP_RECORD_USER_PAUSED.in_lang(*l)));
     }
 }

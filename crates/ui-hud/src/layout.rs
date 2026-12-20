@@ -2464,13 +2464,22 @@ mod tests {
             title: "Excel".into(),
             elapsed_ms: 1_000,
         };
-        let (w, h, rects) = compute_switcher_layout(&m, 1.0);
-        assert_no_overlaps(&rects, w, h, "record header with pause");
-        let stop = rect_of(&rects, Target::SwitcherHeaderStopRecord);
-        let pause = rect_of(&rects, Target::SwitcherHeaderPauseRecord);
-        let mic = rect_of(&rects, Target::SwitcherToggleMic);
-        assert!((pause.width - SWITCHER_PAUSE_HEADER_W).abs() <= 1.0);
-        assert!(stop.x + stop.width <= pause.x);
-        assert!(pause.x + pause.width <= mic.x);
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let (w, h, rects) = compute_switcher_layout(&m, scale);
+            assert_no_overlaps(&rects, w, h, &format!("record header with pause @{scale}"));
+            let stop = rect_of(&rects, Target::SwitcherHeaderStopRecord);
+            let pause = rect_of(&rects, Target::SwitcherHeaderPauseRecord);
+            let mic = rect_of(&rects, Target::SwitcherToggleMic);
+            assert!(
+                (pause.width - SWITCHER_PAUSE_HEADER_W * scale).abs() <= 1.0,
+                "pause width at {scale}: {}",
+                pause.width
+            );
+            assert!(
+                stop.x + stop.width <= pause.x,
+                "stop left of pause @{scale}"
+            );
+            assert!(pause.x + pause.width <= mic.x, "pause left of mic @{scale}");
+        }
     }
 }

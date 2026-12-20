@@ -266,12 +266,12 @@ fn timer_blinked_off(model: &UiModel) -> bool {
         && matches!(model.record_status, RecordUiStatus::Recording { .. })
 }
 
-/// The record chip's timer ink: transparent in the blink's off phase so the layout holds.
-fn timer_ink(model: &UiModel, cx: &PaintCtx<'_>) -> Rgba {
+/// A recording timer's ink: `normal`, or transparent in the blink's off phase so the layout holds.
+fn timer_ink(model: &UiModel, normal: Rgba) -> Rgba {
     if timer_blinked_off(model) {
         [0, 0, 0, 0]
     } else {
-        cx.pal.text
+        normal
     }
 }
 
@@ -2921,7 +2921,7 @@ fn paint_pill_controls(
                         color: red_fg,
                     },
                     &elapsed,
-                    timer_ink(model, cx),
+                    timer_ink(model, cx.pal.text),
                 );
             }
             RecordUiStatus::AutoPausedPrivacy { elapsed_ms, .. } => {
@@ -3567,8 +3567,8 @@ fn draw_mode_tabs(
             record_tab_label(&model.record_status)
         };
         // While the user pause blinks the timer off, the mark stays and the digits go.
-        let ink = if target == Target::SwitcherTabRecord && timer_blinked_off(model) {
-            timer_ink(model, cx)
+        let ink = if target == Target::SwitcherTabRecord {
+            timer_ink(model, ink)
         } else {
             ink
         };
@@ -5566,6 +5566,33 @@ mod tests {
             m.record_blink_on = false;
             let (b, _) = paint_bar(&m, &theme);
             assert_eq!(region(&a, chip), region(&b, chip));
+        }
+    }
+
+    #[test]
+    fn record_tab_timer_blinks_off_on_the_off_phase() {
+        for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
+            let mut m = paused_deck();
+            m.switcher_mode = SwitcherMode::Record;
+            let (sw, sh, rects) = compute_switcher_layout(&m, 1.0);
+            let tab = find_rect(&rects, Target::SwitcherTabRecord).unwrap();
+            let paint = |m: &UiModel| {
+                let mut pm = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut pm.as_mut(), m, &rects, &theme, false, 1.0, None);
+                region(&pm, tab)
+            };
+            m.record_blink_on = true;
+            let on = paint(&m);
+            m.record_blink_on = false;
+            let off = paint(&m);
+            assert_ne!(on, off, "the tab's timer blinks off");
+            // Not paused: the blink phase changes nothing.
+            m.record_user_paused = false;
+            m.record_blink_on = true;
+            let a = paint(&m);
+            m.record_blink_on = false;
+            let b = paint(&m);
+            assert_eq!(a, b);
         }
     }
 

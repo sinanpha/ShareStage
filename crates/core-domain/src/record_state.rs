@@ -1225,7 +1225,7 @@ mod tests {
         machine.handle(title_event(h, "main.rs"), &engine, true);
         let e = machine.handle(RecordEvent::SafeTitleResumed, &engine, true);
         assert!(matches!(machine.state(), RecordState::Recording { .. }));
-        assert!(!e.contains(&gate(true)));
+        assert!(e.is_empty());
         assert!(machine.is_user_paused());
         assert!(!machine.gate_should_accept());
     }
@@ -1280,8 +1280,10 @@ mod tests {
             true,
         );
         assert!(matches!(machine.state(), RecordState::Recording { .. }));
-        assert!(!e.contains(&gate(true)));
-        assert!(e.contains(&RecordEffect::SwitchRecorderTarget { hwnd: WindowId(3) }));
+        assert_eq!(
+            e,
+            vec![RecordEffect::SwitchRecorderTarget { hwnd: WindowId(3) }]
+        );
         assert!(!machine.gate_should_accept());
 
         let e = machine.handle(
@@ -1327,5 +1329,84 @@ mod tests {
         let e = machine.handle(RecordEvent::SetUserPaused(true), &engine, true);
         assert!(e.is_empty());
         assert!(!machine.is_user_paused());
+    }
+
+    fn gmail_start_event(hwnd: WindowId) -> RecordEvent {
+        RecordEvent::Start {
+            hwnd,
+            process_name: "chrome.exe".to_string(),
+            title: "Inbox - Gmail".to_string(),
+            output_path: PathBuf::from("out.mp4"),
+        }
+    }
+
+    /// Recording "Inbox - Gmail" with no rules, user-paused, then a rule blocks it.
+    fn privacy_and_user_paused(machine: &mut RecordMachine) {
+        let (open_engine, _) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        machine.handle(gmail_start_event(WindowId(1)), &open_engine, true);
+        machine.handle(RecordEvent::SetUserPaused(true), &open_engine, true);
+        machine.handle(RecordEvent::PrivacyRulesUpdated, &test_engine(), true);
+        assert!(matches!(
+            machine.state(),
+            RecordState::AutoPausedPrivacy { .. }
+        ));
+        assert!(machine.is_user_paused());
+    }
+
+    #[test]
+    fn stop_while_privacy_and_user_paused_clears_the_pause() {
+        let engine = test_engine();
+        let mut machine = RecordMachine::new();
+        privacy_and_user_paused(&mut machine);
+
+        let e = machine.handle(RecordEvent::Stop, &engine, true);
+        assert_eq!(e, vec![RecordEffect::StopRecorder]);
+        assert!(matches!(machine.state(), RecordState::Finalizing { .. }));
+        assert!(!machine.is_user_paused());
+    }
+
+    #[test]
+    fn window_gone_while_privacy_and_user_paused_clears_the_pause() {
+        let engine = test_engine();
+        for gone in [
+            RecordEvent::WindowClosed(WindowId(1)),
+            RecordEvent::HideWindow(WindowId(1)),
+        ] {
+            let mut machine = RecordMachine::new();
+            privacy_and_user_paused(&mut machine);
+
+            let e = machine.handle(gone, &engine, true);
+            assert_eq!(e, vec![RecordEffect::StopRecorder]);
+            assert!(matches!(machine.state(), RecordState::Finalizing { .. }));
+            assert!(!machine.is_user_paused());
+        }
+    }
+
+    #[test]
+    fn privacy_rules_update_keeps_the_user_pause_and_never_opens_the_gate() {
+        let (open_engine, _) = PrivacyRuleEngine::from_config(&PrivacyConfig::default());
+        let mut machine = RecordMachine::new();
+        machine.handle(gmail_start_event(WindowId(1)), &open_engine, true);
+        machine.handle(RecordEvent::SetUserPaused(true), &open_engine, true);
+
+        // Rules that still allow the window: nothing changes.
+        let e = machine.handle(RecordEvent::PrivacyRulesUpdated, &open_engine, true);
+        assert!(e.is_empty());
+        assert!(matches!(machine.state(), RecordState::Recording { .. }));
+        assert!(machine.is_user_paused());
+
+        // Rules that block it: privacy pause on top of the user pause.
+        let e = machine.handle(RecordEvent::PrivacyRulesUpdated, &test_engine(), true);
+        assert_eq!(e, vec![gate(false)]);
+        assert!(machine.is_user_paused());
+
+        // Rules relaxed again and the title deemed safe: still the user's pause.
+        let e = machine.handle(RecordEvent::PrivacyRulesUpdated, &open_engine, true);
+        assert!(e.is_empty());
+        let e = machine.handle(RecordEvent::SafeTitleResumed, &open_engine, true);
+        assert!(e.is_empty());
+        assert!(matches!(machine.state(), RecordState::Recording { .. }));
+        assert!(machine.is_user_paused());
+        assert!(!machine.gate_should_accept());
     }
 }

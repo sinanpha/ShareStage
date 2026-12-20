@@ -4447,6 +4447,8 @@ mod tests {
             Target::SwitcherToggleMic,
             Target::SwitcherToggleChain,
             Target::SwitcherHeaderStopRecord,
+            Target::SwitcherHeaderPauseRecord,
+            Target::PillRecordPause,
         ] {
             assert!(m.activate_target(t).is_empty());
             assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));

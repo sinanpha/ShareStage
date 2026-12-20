@@ -4774,6 +4774,21 @@ mod tests {
         // Any non-Recording state keeps it closed regardless.
         assert!(!desired_gate(&RecordState::Idle, false, c));
         assert!(!desired_gate(&RecordState::Idle, true, c));
+        let RecordState::Recording {
+            target,
+            output_path,
+        } = st.clone()
+        else {
+            panic!("started_book should be recording");
+        };
+        let privacy = RecordState::AutoPausedPrivacy {
+            target,
+            rule_id: core_domain::RuleId::TitleRegex(0),
+            rule_label: "Mail".into(),
+            output_path,
+        };
+        assert!(!desired_gate(&privacy, false, c));
+        assert!(!desired_gate(&privacy, true, c));
     }
 
     #[test]

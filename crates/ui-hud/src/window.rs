@@ -523,8 +523,21 @@ impl HudShared {
         let prev_pip = self.model.pip_hovered;
         let prev_hover = self.model.hover;
         let prev_switcher_mode = self.model.switcher_mode;
+        let prev_opacity_drag = self.model.pill_opacity_drag;
+        let is_move = matches!(ev, UiEvent::MouseMove(..));
         let rects = self.layout_rects_for_hwnd(kind);
         let cmds = self.model.handle(ev, &rects);
+        // A move inside the same target changes nothing on screen: skip the repaint, which
+        // otherwise ran for every pixel the mouse crossed.
+        if is_move
+            && cmds.is_empty()
+            && self.model.hover == prev_hover
+            && self.model.pip_hovered == prev_pip
+            && self.model.pill_opacity_drag == prev_opacity_drag
+            && self.model.switcher_mode == prev_switcher_mode
+        {
+            return;
+        }
         post.apply_commands(&cmds);
         self.pending_commands.extend(cmds);
 
@@ -4003,6 +4016,50 @@ mod tests {
         // Bare modifiers and unmodified non-function keys must be ignored.
         assert!(format_recorded_chord_with_alt(VK_MENU.0, false, true, false).is_none());
         assert!(format_recorded_chord_with_alt(b'A' as u16, false, false, false).is_none());
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn mouse_moves_inside_one_target_do_not_repaint() {
+        use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
+
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        hud.show_pill();
+        let pill = unsafe { &*hud.storage.inner.get() }.pill.hwnd;
+        let rects =
+            unsafe { &*hud.storage.inner.get() }.layout_rects_for_hwnd(SurfaceKind::FloatingPill);
+        let a = rects
+            .iter()
+            .find(|r| r.target == Target::PillSettings)
+            .expect("settings button")
+            .rect;
+        let b = rects
+            .iter()
+            .find(|r| r.target == Target::PillPin)
+            .expect("pin button")
+            .rect;
+        let lp = |x: f32, y: f32| {
+            LPARAM((((y as i32) & 0xFFFF) << 16) as isize | ((x as i32) & 0xFFFF) as isize)
+        };
+        let move_to = |x: f32, y: f32| unsafe {
+            let _ = ValidateRect(Some(pill), None);
+            SendMessageW(pill, WM_MOUSEMOVE, None, Some(lp(x, y)));
+            GetUpdateRect(pill, None, false).as_bool()
+        };
+
+        assert!(
+            move_to(a.x + 3.0, a.y + 3.0),
+            "entering a button repaints its hover"
+        );
+        assert_eq!(hud.model().hover, Some(Target::PillSettings));
+        assert!(
+            !move_to(a.x + 6.0, a.y + 5.0),
+            "moving within the same button changes nothing on screen"
+        );
+        assert!(move_to(b.x + 3.0, b.y + 3.0), "a new button repaints");
+        assert_eq!(hud.model().hover, Some(Target::PillPin));
     }
 
     #[cfg(feature = "win-integration")]

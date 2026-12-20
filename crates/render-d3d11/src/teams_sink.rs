@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW, DWMWA_CLOAKED,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ValidateRect, HMONITOR, MONITORINFO,
@@ -22,13 +22,15 @@ use windows::Win32::UI::HiDpi::{
     GetThreadDpiAwarenessContext, DPI_AWARENESS_PER_MONITOR_AWARE, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, IsIconic, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA,
-    HWND_BOTTOM, HWND_TOP, MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNOACTIVATE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND, WS_OVERLAPPEDWINDOW,
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, GetClientRect, GetForegroundWindow,
+    GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, IsIconic,
+    IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, GWL_EXSTYLE,
+    GW_HWNDFIRST, GW_HWNDNEXT, HWND_BOTTOM, HWND_TOP, MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
 };
 
 const TEAMS_CLASS_NAME: &str = "ShareStageTeamsStageSink";
@@ -289,9 +291,15 @@ fn style_title_bar_mica(hwnd: HWND) {
     }
 }
 
+/// Sends the stage to the bottom, as close to a real minimize as capture allows: when it was
+/// the active window, the window now on top becomes active, as a minimize would do. A buried
+/// stage that stayed active made the taskbar treat the next click on its button as "minimize"
+/// (the stage stayed hidden), so it took a second click to bring it back.
 fn tuck_behind_hwnd(hwnd: HWND) {
-    // SAFETY: `HWND_BOTTOM` with `SWP_NOACTIVATE` tucks behind active apps while staying non-iconic.
+    // SAFETY: plain Win32 calls on windows of this desktop; `hwnd` is owned by this sink.
     unsafe {
+        let was_active = GetForegroundWindow() == hwnd;
+        // `HWND_BOTTOM` with `SWP_NOACTIVATE` tucks behind active apps while staying non-iconic.
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_BOTTOM),
@@ -301,6 +309,46 @@ fn tuck_behind_hwnd(hwnd: HWND) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
+        if was_active {
+            let next = top_app_window_other_than(hwnd).unwrap_or_else(|| GetShellWindow());
+            if !next.is_invalid() {
+                let _ = SetForegroundWindow(next);
+            }
+        }
+    }
+}
+
+/// The highest visible app window in the Z-order other than `skip` (no tool windows,
+/// minimized or cloaked windows): the one a minimize would activate.
+fn top_app_window_other_than(skip: HWND) -> Option<HWND> {
+    // SAFETY: read-only Win32 queries walking the top-level Z-order.
+    unsafe {
+        let mut cur = GetWindow(skip, GW_HWNDFIRST).ok();
+        let mut steps = 0;
+        while let Some(w) = cur.filter(|w| !w.is_invalid()) {
+            steps += 1;
+            if steps > 512 {
+                break;
+            }
+            let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+            let mut cloaked: u32 = 0;
+            let _ = DwmGetWindowAttribute(
+                w,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+            if w != skip
+                && IsWindowVisible(w).as_bool()
+                && !IsIconic(w).as_bool()
+                && (ex & WS_EX_TOOLWINDOW.0) == 0
+                && cloaked == 0
+            {
+                return Some(w);
+            }
+            cur = GetWindow(w, GW_HWNDNEXT).ok();
+        }
+        None
     }
 }
 
@@ -602,6 +650,23 @@ mod tests {
             );
             assert!(!IsIconic(hwnd).as_bool());
             assert!(IsWindowVisible(hwnd).as_bool());
+
+            // Minimizing the active stage hands activation on, as a real minimize does, so the
+            // taskbar's next click on its button brings it back instead of "minimizing" again.
+            let _ = SetForegroundWindow(hwnd);
+            if GetForegroundWindow() == hwnd {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SYSCOMMAND,
+                    Some(WPARAM(SC_MINIMIZE as usize)),
+                    Some(LPARAM(0)),
+                );
+                assert_ne!(
+                    GetForegroundWindow(),
+                    hwnd,
+                    "the buried stage is no longer active"
+                );
+            }
         }
 
         sink.tuck_behind();
@@ -739,7 +804,7 @@ mod tests {
 
     #[test]
     fn the_title_bar_is_dark_acrylic() {
-        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWM_SYSTEMBACKDROP_TYPE};
+        use windows::Win32::Graphics::Dwm::DWM_SYSTEMBACKDROP_TYPE;
         let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
         let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0, TEST_TITLE)
             .expect("TeamsStageSink::create should succeed");

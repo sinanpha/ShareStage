@@ -1532,6 +1532,17 @@ impl UiModel {
     }
 
     /// Called by every path that hides the switcher window: the confirm card never outlives it.
+    /// The Meet window was closed (by any route): a pending "close the Meet window?" question
+    /// is moot, and answering it would open the window again.
+    pub fn on_teams_closed(&mut self) {
+        if matches!(self.dialog, DialogState::CloseTeamsConfirm) {
+            self.dialog = DialogState::None;
+            self.keyboard_focus = None;
+            self.hover = None;
+            self.pressed = None;
+        }
+    }
+
     pub fn on_switcher_hidden(&mut self) {
         self.record_confirm = None;
     }
@@ -2319,6 +2330,30 @@ mod tests {
         );
         assert!(!m.is_busy());
         assert_eq!(done_cmds, vec![UiCommand::ReloadRealState]);
+    }
+
+    #[test]
+    fn closing_the_meet_window_drops_its_pending_question_only() {
+        let mut m = UiModel::new_for_test();
+        m.dialog = DialogState::CloseTeamsConfirm;
+        m.keyboard_focus = Some(Target::DialogPrimary);
+        m.on_teams_closed();
+        assert!(matches!(m.dialog, DialogState::None));
+        assert_eq!(m.keyboard_focus, None);
+        // Answering it now could only open the window again: nothing is left to answer.
+        assert!(m.activate_target(Target::DialogPrimary).is_empty());
+
+        let unlock = DialogState::UnlockConfirm {
+            hwnd: WindowId(7),
+            rule_id: RuleId::Process(0),
+            app_name: "Zalo".into(),
+            rule_label: "Zalo".into(),
+            resume_shield: false,
+            for_recording: false,
+        };
+        m.dialog = unlock.clone();
+        m.on_teams_closed();
+        assert_eq!(m.dialog, unlock, "other questions stay");
     }
 
     #[test]

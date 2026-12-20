@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE,
     SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
     WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND,
-    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
 };
 
 const TEAMS_CLASS_NAME: &str = "ShareStageTeamsStageSink";
@@ -385,10 +385,12 @@ fn top_app_window_other_than(skip: HWND) -> Option<HWND> {
                 (&raw mut cloaked).cast::<c_void>(),
                 size_of::<u32>() as u32,
             );
+            // Tool windows and windows that never take activation (such as ShareStage's own
+            // bar) are skipped, as a minimize skips them.
             if w != skip
                 && IsWindowVisible(w).as_bool()
                 && !IsIconic(w).as_bool()
-                && (ex & WS_EX_TOOLWINDOW.0) == 0
+                && (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) == 0
                 && cloaked == 0
             {
                 return Some(w);
@@ -940,6 +942,45 @@ mod tests {
         }
         drop(sink);
         crate::sinks::assert_no_d3d11_debug_warnings(&ctx);
+    }
+
+    #[test]
+    fn handing_activation_on_skips_windows_that_never_take_it() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+        };
+        // A topmost no-activate window on top of everything, like ShareStage's own bar.
+        let bar = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                w!("STATIC"),
+                w!("bar"),
+                WS_POPUP | WS_VISIBLE,
+                10,
+                10,
+                120,
+                40,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("bar window");
+        let ctx = D3d11Context::new(true).expect("D3d11Context::new(true) should succeed");
+        let sink = TeamsStageSink::create(&ctx, 1280, 720, 0, 0, TEST_TITLE)
+            .expect("TeamsStageSink::create should succeed");
+        let stage = HWND(sink.hwnd() as *mut c_void);
+
+        let next = top_app_window_other_than(stage);
+        assert_ne!(next, Some(bar), "the bar never takes activation");
+        assert_ne!(next, Some(stage));
+
+        drop(sink);
+        unsafe {
+            let _ = DestroyWindow(bar);
+        }
     }
 
     #[test]

@@ -27,21 +27,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
     GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
-    GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDPREV, HICON, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOP,
-    HWND_TOPMOST, ICON_BIG, ICON_SMALL, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MA_NOACTIVATE,
-    MINMAXINFO, NCCALCSIZE_PARAMS, SIZE_MAXIMIZED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS,
-    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowLongW, SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDPREV, HICON,
+    HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MA_NOACTIVATE, MINMAXINFO, NCCALCSIZE_PARAMS,
+    SC_MINIMIZE, SIZE_MAXIMIZED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED,
     WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
     WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
     WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE,
-    WM_SYSCHAR, WM_SYSKEYDOWN, WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
+    WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
@@ -948,8 +949,7 @@ impl HudWindowSet {
         let icons = self
             .storage
             .with_mut(|s| {
-                s.icon_guests
-                    .retain(|&g| unsafe { IsWindow(Some(g)).as_bool() });
+                s.icon_guests.retain(|&g| is_own_window(g));
                 if !s.icon_guests.contains(&hwnd) {
                     s.icon_guests.push(hwnd);
                 }
@@ -1344,6 +1344,16 @@ fn client_size_f32(hwnd: HWND) -> (f32, f32) {
 
 /// `true` when the Control Center can be seen. A minimized window still counts as visible
 /// to `IsWindowVisible`, which kept the PiP preview rendering and repainting it every tick.
+/// `true` when the expanded window is on screen in its own form, not cut down to a dialog
+/// shown alone.
+fn cc_expanded_on_screen(storage: &Rc<HudStorage>) -> bool {
+    let (cc, alone) = unsafe {
+        let s = &*storage.inner.get();
+        (s.cc.hwnd, s.cc_dialog_alone.is_some())
+    };
+    !alone && cc_on_screen(cc)
+}
+
 fn cc_on_screen(hwnd: HWND) -> bool {
     !hwnd.is_invalid() && unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
 }
@@ -1578,6 +1588,8 @@ fn collapse_to_pill(storage: &Rc<HudStorage>) {
 
 /// "—": minimizes whichever form is shown to the taskbar.
 fn minimize_main(storage: &Rc<HudStorage>) {
+    // A dialog shown alone is set aside (as "Cancel") with the bar, not minimized in its place.
+    cancel_dialog_alone(storage);
     let (cc, pill, pip) = storage
         .with_mut(|s| {
             s.model.pip_hovered = false;
@@ -1603,7 +1615,7 @@ fn main_shown_hwnd(storage: &Rc<HudStorage>) -> Option<HWND> {
         let s = &*storage.inner.get();
         (s.cc.hwnd, s.pill.hwnd)
     };
-    if cc_on_screen(cc) {
+    if cc_expanded_on_screen(storage) {
         Some(cc)
     } else if !pill.is_invalid()
         && unsafe { IsWindowVisible(pill).as_bool() && !IsIconic(pill).as_bool() }
@@ -1762,6 +1774,8 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
         });
         out
     };
+    // The switcher dismissed any dialog: one shown alone goes away with it.
+    end_dialog_alone_if_closed(storage);
     if !pip_hwnd.is_invalid() && unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
         unsafe {
             let _ = ShowWindow(pip_hwnd, SW_HIDE);
@@ -2412,6 +2426,17 @@ fn sync_pip_thumb(storage: &Rc<HudStorage>) {
     }
 }
 
+/// `true` for a live window of this process: a destroyed window's handle can come back as
+/// another app's window, which must not get ShareStage's icon.
+fn is_own_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid == std::process::id()
+}
+
 fn reload_control_center_icons(storage: &Rc<HudStorage>) {
     let (hwnd, pill, scale, guests) = {
         let s = unsafe { &*storage.inner.get() };
@@ -2428,7 +2453,7 @@ fn reload_control_center_icons(storage: &Rc<HudStorage>) {
             // Both forms carry the taskbar button, so both need the icon (and so do the
             // windows with a button of their own).
             for target in [hwnd, pill].into_iter().chain(guests.iter().copied()) {
-                if target.is_invalid() || !unsafe { IsWindow(Some(target)).as_bool() } {
+                if !is_own_window(target) {
                     continue;
                 }
                 unsafe {
@@ -2628,8 +2653,8 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
         expand_to_cc(storage);
     }
     if post.toggle_expanded {
-        let cc = unsafe { (*storage.inner.get()).cc.hwnd };
-        if cc_on_screen(cc) {
+        // From a dialog shown alone, the gear opens the full window (the dialog carries on there).
+        if cc_expanded_on_screen(storage) {
             collapse_to_pill(storage);
         } else {
             expand_to_cc(storage);
@@ -3164,6 +3189,17 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             apply_post_actions(&storage, post);
             DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_SYSCOMMAND
+            if kind == SurfaceKind::ControlCenter
+                && (wp.0 & 0xFFF0) == SC_MINIMIZE as usize
+                && storage
+                    .with_mut(|s| s.cc_dialog_alone.is_some())
+                    .unwrap_or(false) =>
+        {
+            // A question waiting for an answer is not minimized out of sight (taskbar click,
+            // Win+Down): it stays until answered.
+            LRESULT(0)
         }
         WM_CLOSE
             if kind == SurfaceKind::ControlCenter
@@ -4311,10 +4347,73 @@ mod tests {
         assert!(!unsafe { IsWindowVisible(cc).as_bool() });
         assert_eq!(rect_of(cc), full_rc);
 
-        // With the full window on screen, the dialog shows there, as before.
-        hud.show_control_center();
-        let expanded_rc = rect_of(cc);
+        // Win+Down or a taskbar click does not minimize the question out of sight.
         hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
+        hud.show_dialog(meet.hwnd.0 as isize);
+        unsafe {
+            SendMessageW(
+                cc,
+                WM_SYSCOMMAND,
+                Some(WPARAM(SC_MINIMIZE as usize)),
+                Some(LPARAM(0)),
+            );
+        }
+        assert!(!unsafe { IsIconic(cc).as_bool() });
+        assert!(unsafe { IsWindowVisible(cc).as_bool() });
+
+        // Opening the switcher dismisses it, and its window goes away at once.
+        hud.open_switcher();
+        assert!(matches!(hud.model().dialog, DialogState::None));
+        assert!(!unsafe { IsWindowVisible(cc).as_bool() });
+        assert_eq!(rect_of(cc), full_rc);
+        hud.close_switcher();
+
+        // The bar's buttons act on the bar, not on the lone dialog.
+        let click_bar = |hud: &HudWindowSet, target: Target| {
+            let pill = unsafe { &*hud.storage.inner.get() }.pill.hwnd;
+            let r = unsafe { &*hud.storage.inner.get() }
+                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
+                .into_iter()
+                .find(|r| r.target == target)
+                .expect("bar button")
+                .rect;
+            let at = client_lp(r.x + r.width * 0.5, r.y + r.height * 0.5);
+            unsafe {
+                SendMessageW(pill, WM_MOUSEMOVE, None, Some(at));
+                SendMessageW(pill, WM_LBUTTONDOWN, None, Some(at));
+                SendMessageW(pill, WM_LBUTTONUP, None, Some(at));
+            }
+        };
+        // "—" sets the question aside (Cancel) and minimizes the bar.
+        hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
+        hud.show_dialog(meet.hwnd.0 as isize);
+        click_bar(&hud, Target::PillCollapse);
+        assert!(matches!(hud.model().dialog, DialogState::None));
+        assert!(!unsafe { IsWindowVisible(cc).as_bool() });
+        assert_eq!(rect_of(cc), full_rc);
+        hud.show_pill();
+        let pill = unsafe { &*hud.storage.inner.get() }.pill.hwnd;
+        unsafe {
+            let _ = ShowWindow(pill, SW_RESTORE);
+        }
+
+        // The gear opens the full window, where the question carries on.
+        hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
+        hud.show_dialog(meet.hwnd.0 as isize);
+        click_bar(&hud, Target::PillSettings);
+        assert!(hud.is_expanded(), "the gear expands");
+        assert!(unsafe { IsWindowVisible(cc).as_bool() });
+        assert!(matches!(hud.model().dialog, DialogState::CloseTeamsConfirm));
+        assert!(!hud.model().dialog_fills_window);
+        let rc = rect_of(cc);
+        assert_eq!(
+            (rc.right - rc.left, rc.bottom - rc.top),
+            (full_rc.right - full_rc.left, full_rc.bottom - full_rc.top),
+            "the full window's own size"
+        );
+
+        // With the full window on screen, the dialog shows there, as before.
+        let expanded_rc = rect_of(cc);
         hud.show_dialog(meet.hwnd.0 as isize);
         assert!(!hud.model().dialog_fills_window);
         assert_eq!(rect_of(cc), expanded_rc);

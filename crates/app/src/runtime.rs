@@ -1875,6 +1875,7 @@ impl ShareStageRuntime {
         }
         self.clear_teams_native_tracking();
         self.hud.model_mut().teams_enabled = false;
+        self.hud.model_mut().on_teams_closed();
     }
 
     fn present_active_sinks(&mut self, immediate: bool) {

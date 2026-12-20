@@ -156,6 +156,8 @@ pub struct UiModel {
     pub tab: ControlCenterTab,
     pub nav_manual_collapsed: bool,
     pub dialog: DialogState,
+    /// The dialog is shown on its own: its window is just the card, with nothing under it.
+    pub dialog_fills_window: bool,
     pub recorder: HotkeyRecorderState,
     pub config: AppConfig,
     pub stage_state: StageState,
@@ -406,6 +408,7 @@ impl UiModel {
             tab: ControlCenterTab::Present,
             nav_manual_collapsed: false,
             dialog: DialogState::None,
+            dialog_fills_window: false,
             recorder: HotkeyRecorderState::default(),
             config,
             stage_state: StageState::Standby,

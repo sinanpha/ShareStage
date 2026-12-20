@@ -48,7 +48,8 @@ use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
 use crate::layout::{
     compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
     compute_pip_layout, compute_preview_flyout_layout, compute_switcher_layout,
-    control_center_logical_width, fit_preview_flyout, hit_test, LayoutRect, TITLEBAR_HEIGHT,
+    control_center_logical_width, fit_preview_flyout, hit_test, LayoutRect, DIALOG_ALONE_SIZE,
+    TITLEBAR_HEIGHT,
 };
 use crate::menu::{
     app_hinstance, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
@@ -166,6 +167,9 @@ struct HudShared {
     /// The window is in its expanded form (the bar plus settings); remembered while it is
     /// hidden in the tray so the tray icon brings back the same form.
     expanded: bool,
+    /// The expanded window is showing a dialog alone (see [`show_dialog_alone`]): the place
+    /// and size it had before, to restore when the dialog closes.
+    cc_dialog_alone: Option<RECT>,
     app_icons: Vec<HICON>,
     suppress_syschar: bool,
     /// Wanted `WDA_EXCLUDEFROMCAPTURE` state; hidden windows pick it up when next shown.
@@ -632,6 +636,7 @@ impl HudWindowSet {
                 pill_logical_w: 0,
                 pill_drag: None,
                 expanded: false,
+                cc_dialog_alone: None,
                 app_icons: Vec::new(),
                 suppress_syschar: false,
                 capture_excluded: false,
@@ -922,6 +927,13 @@ impl HudWindowSet {
         expand_to_cc(&self.storage);
     }
 
+    /// Shows the open dialog: in the expanded window when that is on screen, otherwise alone,
+    /// in a window just the card's size centred over `anchor` (the window that asked), so
+    /// answering it leaves nothing to collapse afterwards.
+    pub fn show_dialog(&mut self, anchor: isize) {
+        show_dialog_alone(&self.storage, HWND(anchor as *mut c_void));
+    }
+
     /// Collapses the full window back into the floating bar, where the window was.
     pub fn collapse_to_pill(&mut self) {
         collapse_to_pill(&self.storage);
@@ -1042,7 +1054,9 @@ impl HudWindowSet {
     pub fn is_pip_visible(&self) -> bool {
         let s = unsafe { &*self.storage.inner.get() };
         let pip_open = !s.pip.hwnd.is_invalid() && unsafe { IsWindowVisible(s.pip.hwnd).as_bool() };
-        let cc_present = s.model.tab == ControlCenterTab::Present && cc_on_screen(s.cc.hwnd);
+        let cc_present = s.model.tab == ControlCenterTab::Present
+            && s.cc_dialog_alone.is_none()
+            && cc_on_screen(s.cc.hwnd);
         pip_open || cc_present
     }
 
@@ -1057,7 +1071,8 @@ impl HudWindowSet {
                 s.pip_rgba = rgba;
                 cc_h = s.cc.hwnd;
                 pip_h = s.pip.hwnd;
-                present = s.model.tab == ControlCenterTab::Present;
+                // A dialog shown alone has no preview under it.
+                present = s.model.tab == ControlCenterTab::Present && s.cc_dialog_alone.is_none();
                 repaint = pip_frame_needs_repaint(s.pip_thumb_state);
             });
             (cc_h, pip_h, present, repaint)
@@ -1074,6 +1089,7 @@ impl HudWindowSet {
 
     /// Invalidates all HUD surfaces so the next `WM_PAINT` redraws from the latest `UiModel`.
     pub fn invalidate_all(&self) {
+        end_dialog_alone_if_closed(&self.storage);
         let (hwnds, need_pill_resize, show_flyout) = {
             let s = unsafe { &mut *self.storage.inner.get() };
             let (cw, ch) = client_size_f32(s.cc.hwnd);
@@ -1363,6 +1379,8 @@ fn expand_to_cc(storage: &Rc<HudStorage>) {
     if cc.is_invalid() {
         return;
     }
+    // A dialog shown alone carries on in the full window, at the window's own place.
+    end_dialog_alone(storage, false);
     sync_cc_width(storage);
     let bar_shown = !pill.is_invalid() && unsafe { IsWindowVisible(pill).as_bool() };
     let mut pos: Option<(i32, i32)> = None;
@@ -1401,10 +1419,118 @@ fn expand_to_cc(storage: &Rc<HudStorage>) {
     show_cc_window(cc);
 }
 
+/// Shows the open dialog alone: the expanded window, cut down to the card and centred over
+/// `anchor`, with nothing under the card. When the expanded window is already on screen, the
+/// dialog shows there instead.
+fn show_dialog_alone(storage: &Rc<HudStorage>, anchor: HWND) {
+    let (cc, alone) = unsafe {
+        let s = &*storage.inner.get();
+        (s.cc.hwnd, s.cc_dialog_alone.is_some())
+    };
+    if cc.is_invalid() {
+        return;
+    }
+    if alone || cc_on_screen(cc) {
+        show_cc_window(cc);
+        return;
+    }
+    let mut saved = RECT::default();
+    unsafe {
+        if IsIconic(cc).as_bool() {
+            let _ = ShowWindow(cc, SW_RESTORE);
+            let _ = ShowWindow(cc, SW_HIDE);
+        }
+        if GetWindowRect(cc, &mut saved).is_err() {
+            return;
+        }
+    }
+    let mut around = RECT::default();
+    let anchored = !anchor.is_invalid()
+        && unsafe { IsWindowVisible(anchor).as_bool() }
+        && unsafe { GetWindowRect(anchor, &mut around) }.is_ok();
+    if !anchored {
+        around = saved;
+    }
+    let centre = POINT {
+        x: (around.left + around.right) / 2,
+        y: (around.top + around.bottom) / 2,
+    };
+    let (work, scale) = monitor_work_and_scale_at(centre);
+    let w = (DIALOG_ALONE_SIZE.0 * scale).round() as i32;
+    let h = (DIALOG_ALONE_SIZE.1 * scale).round() as i32;
+    let (x, y) = clamp_rect_origin(centre.x - w / 2, centre.y - h / 2, w, h, work);
+    storage.with_mut(|s| {
+        s.cc_dialog_alone = Some(saved);
+        s.model.dialog_fills_window = true;
+        s.model.hover = None;
+        s.model.pressed = None;
+    });
+    unsafe {
+        let _ = SetWindowPos(cc, Some(HWND_TOP), x, y, w, h, SWP_NOACTIVATE);
+    }
+    show_cc_window(cc);
+}
+
+/// Leaves the dialog-alone form: the window gets back its place and size (hidden first when
+/// `hide`). Returns `false` when the dialog was not shown alone.
+fn end_dialog_alone(storage: &Rc<HudStorage>, hide: bool) -> bool {
+    let (cc, saved) = storage
+        .with_mut(|s| {
+            let saved = s.cc_dialog_alone.take();
+            if saved.is_some() {
+                s.model.dialog_fills_window = false;
+            }
+            (s.cc.hwnd, saved)
+        })
+        .unwrap_or_default();
+    let Some(rc) = saved else {
+        return false;
+    };
+    if !cc.is_invalid() {
+        unsafe {
+            if hide {
+                let _ = ShowWindow(cc, SW_HIDE);
+            }
+            let _ = SetWindowPos(
+                cc,
+                None,
+                rc.left,
+                rc.top,
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = InvalidateRect(Some(cc), None, false);
+        }
+    }
+    true
+}
+
+/// Once the dialog shown alone is answered, its window goes away.
+fn end_dialog_alone_if_closed(storage: &Rc<HudStorage>) {
+    let closed = unsafe {
+        let s = &*storage.inner.get();
+        s.cc_dialog_alone.is_some() && matches!(s.model.dialog, DialogState::None)
+    };
+    if closed {
+        end_dialog_alone(storage, true);
+    }
+}
+
+/// Dismisses the dialog shown alone as "Cancel" would.
+fn cancel_dialog_alone(storage: &Rc<HudStorage>) {
+    let alone = unsafe { (*storage.inner.get()).cc_dialog_alone.is_some() };
+    if alone {
+        storage.with_mut(|s| s.model.dialog = DialogState::None);
+        end_dialog_alone(storage, true);
+    }
+}
+
 /// Collapses the full window back into the bar, which returns to the place it had before
 /// expanding (derived from `pill_logical_pos`, which is not touched: the expanded window may
 /// have been pushed up/left to fit the work area).
 fn collapse_to_pill(storage: &Rc<HudStorage>) {
+    cancel_dialog_alone(storage);
     let cc = unsafe { (*storage.inner.get()).cc.hwnd };
     storage.with_mut(|s| s.expanded = false);
     if !cc.is_invalid() {
@@ -1459,6 +1585,7 @@ fn main_shown(storage: &Rc<HudStorage>) -> bool {
 
 /// Hides the bar and the expanded window to the tray (the expanded form is remembered).
 fn hide_main(storage: &Rc<HudStorage>) {
+    cancel_dialog_alone(storage);
     hide_pill_window(storage);
     let cc = unsafe { (*storage.inner.get()).cc.hwnd };
     if !cc.is_invalid() && unsafe { IsWindowVisible(cc).as_bool() } {
@@ -1666,12 +1793,13 @@ fn close_switcher_window(storage: &Rc<HudStorage>) {
 /// Keeps the expanded window exactly as wide as its header (the bar row grows when, say,
 /// a Resume or recording button appears).
 fn sync_cc_width(storage: &Rc<HudStorage>) {
-    let (hwnd, target_w) = {
+    let (hwnd, target_w, alone) = {
         let s = unsafe { &*storage.inner.get() };
         let w = (control_center_logical_width(&s.model) * s.cc.scale).round() as i32;
-        (s.cc.hwnd, w)
+        (s.cc.hwnd, w, s.cc_dialog_alone.is_some())
     };
-    if hwnd.is_invalid() || unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
+    if alone || hwnd.is_invalid() || unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() }
+    {
         return;
     }
     let mut rc = RECT::default();
@@ -2418,6 +2546,7 @@ fn show_choice_menu(storage: &Rc<HudStorage>, target: Target) {
 }
 
 fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
+    end_dialog_alone_if_closed(storage);
     if let Some(hwnd) = post.track_leave {
         let mut tme = TRACKMOUSEEVENT {
             cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -2732,6 +2861,21 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_NCHITTEST if kind == SurfaceKind::ControlCenter => {
+            let (sx, sy) = lparam_xy(lp);
+            let mut pt = POINT { x: sx, y: sy };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            // A dialog shown alone is not resized; outside its buttons it drags.
+            let alone_hit = storage
+                .with_mut(|s| {
+                    s.cc_dialog_alone.is_some().then(|| {
+                        let rects = s.layout_rects_for_hwnd(SurfaceKind::ControlCenter);
+                        hit_test(&rects, pt.x as f32, pt.y as f32).is_none()
+                    })
+                })
+                .flatten();
+            if let Some(on_card) = alone_hit {
+                return LRESULT(if on_card { HTCAPTION } else { HTCLIENT } as isize);
+            }
             let def = DefWindowProcW(hwnd, msg, wp, lp);
             if def.0 != HTCLIENT as isize {
                 return def;
@@ -2754,6 +2898,15 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 })
                 .unwrap_or(false);
             LRESULT(if is_caption { HTCAPTION } else { HTCLIENT } as isize)
+        }
+        WM_GETMINMAXINFO
+            if kind == SurfaceKind::ControlCenter
+                && storage
+                    .with_mut(|s| s.cc_dialog_alone.is_some())
+                    .unwrap_or(false) =>
+        {
+            // The dialog shown alone is the card's size, below the full window's minimum.
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_GETMINMAXINFO if kind == SurfaceKind::ControlCenter => {
             let (scale, logical_w) = storage
@@ -2975,6 +3128,16 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             apply_post_actions(&storage, post);
             DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_CLOSE
+            if kind == SurfaceKind::ControlCenter
+                && storage
+                    .with_mut(|s| s.cc_dialog_alone.is_some())
+                    .unwrap_or(false) =>
+        {
+            // Closing the dialog's window answers "Cancel".
+            cancel_dialog_alone(&storage);
+            LRESULT(0)
         }
         WM_CLOSE if kind == SurfaceKind::ControlCenter => {
             let mut post = PostActions::default();
@@ -4016,6 +4179,109 @@ mod tests {
         // Bare modifiers and unmodified non-function keys must be ignored.
         assert!(format_recorded_chord_with_alt(VK_MENU.0, false, true, false).is_none());
         assert!(format_recorded_chord_with_alt(b'A' as u16, false, false, false).is_none());
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn a_dialog_with_the_window_hidden_shows_alone_and_goes_away_when_answered() {
+        use crate::thumbnail::tests::{dpi_aware_thread, solid_window};
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE;
+
+        dpi_aware_thread();
+        let rect_of = |h: HWND| {
+            let mut rc = RECT::default();
+            unsafe { GetWindowRect(h, &mut rc) }.expect("GetWindowRect");
+            rc
+        };
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let cc = hud.main_hwnd();
+        hud.show_pill();
+        let full_rc = rect_of(cc);
+        let meet = solid_window(COLORREF(0x202020), 200, 150, 900, 600, WINDOW_EX_STYLE(0));
+
+        hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
+        hud.show_dialog(meet.hwnd.0 as isize);
+        hud.invalidate_all();
+
+        let scale = dpi_scale_for_hwnd(cc);
+        let alone = rect_of(cc);
+        assert!(unsafe { IsWindowVisible(cc).as_bool() });
+        assert!(!hud.is_expanded(), "the bar stays the bar");
+        assert!(hud.model().dialog_fills_window);
+        assert_eq!(alone.right - alone.left, (460.0 * scale).round() as i32);
+        assert_eq!(alone.bottom - alone.top, (220.0 * scale).round() as i32);
+        let (mid_x, mid_y) = (
+            (alone.left + alone.right) / 2,
+            (alone.top + alone.bottom) / 2,
+        );
+        assert!(
+            (mid_x - 650).abs() <= 2 && (mid_y - 450).abs() <= 2,
+            "centred on Meet"
+        );
+        assert!(!hud.is_pip_visible(), "no preview under a lone dialog");
+
+        // Its buttons are clickable, the rest of the card drags it.
+        let rects =
+            unsafe { &*hud.storage.inner.get() }.layout_rects_for_hwnd(SurfaceKind::ControlCenter);
+        let cancel = rects
+            .iter()
+            .find(|r| r.target == Target::DialogCancel)
+            .expect("Cancel")
+            .rect;
+        let screen_lp = |x: i32, y: i32| LPARAM((((y & 0xFFFF) << 16) | (x & 0xFFFF)) as isize);
+        let hit = |x: i32, y: i32| unsafe {
+            SendMessageW(cc, WM_NCHITTEST, None, Some(screen_lp(x, y))).0
+        };
+        let (cx, cy) = (
+            alone.left + (cancel.x + cancel.width * 0.5) as i32,
+            alone.top + (cancel.y + cancel.height * 0.5) as i32,
+        );
+        assert_eq!(hit(cx, cy), HTCLIENT as isize);
+        assert_eq!(hit(alone.left + 20, alone.top + 20), HTCAPTION as isize);
+        assert_eq!(
+            hit(alone.left + 1, alone.top + 80),
+            HTCAPTION as isize,
+            "no resizing"
+        );
+
+        // Cancel answers it: the window goes away and gets back its own place and size.
+        let client_lp = |x: f32, y: f32| {
+            LPARAM((((y as i32) & 0xFFFF) << 16) as isize | ((x as i32) & 0xFFFF) as isize)
+        };
+        let at = client_lp(
+            cancel.x + cancel.width * 0.5,
+            cancel.y + cancel.height * 0.5,
+        );
+        unsafe {
+            SendMessageW(cc, WM_MOUSEMOVE, None, Some(at));
+            SendMessageW(cc, WM_LBUTTONDOWN, None, Some(at));
+            SendMessageW(cc, WM_LBUTTONUP, None, Some(at));
+        }
+        assert!(matches!(hud.model().dialog, DialogState::None));
+        assert!(!hud.model().dialog_fills_window);
+        assert!(!unsafe { IsWindowVisible(cc).as_bool() });
+        assert_eq!(rect_of(cc), full_rc);
+
+        // Asked again, then closed from the taskbar (WM_CLOSE): that is "Cancel" too.
+        hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
+        hud.show_dialog(meet.hwnd.0 as isize);
+        unsafe {
+            SendMessageW(cc, WM_CLOSE, None, None);
+        }
+        assert!(matches!(hud.model().dialog, DialogState::None));
+        assert!(!unsafe { IsWindowVisible(cc).as_bool() });
+        assert_eq!(rect_of(cc), full_rc);
+
+        // With the full window on screen, the dialog shows there, as before.
+        hud.show_control_center();
+        let expanded_rc = rect_of(cc);
+        hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
+        hud.show_dialog(meet.hwnd.0 as isize);
+        assert!(!hud.model().dialog_fills_window);
+        assert_eq!(rect_of(cc), expanded_rc);
     }
 
     #[cfg(feature = "win-integration")]

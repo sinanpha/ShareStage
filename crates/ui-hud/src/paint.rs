@@ -11,10 +11,10 @@ use crate::gfx::{
     stroke_rounded_rect_inset,
 };
 use crate::layout::{
-    compute_control_center_layout, compute_pip_layout, compute_switcher_layout, nav_logical_width,
-    record_confirm_card_rect, LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X,
-    PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W, SWITCHER_HINT_ROW_H, SWITCHER_OUTPUT_ROW_H,
-    SWITCHER_SAVED_LINE_MID, TITLEBAR_HEIGHT,
+    compute_control_center_layout, compute_pip_layout, compute_switcher_layout, dialog_card_rect,
+    nav_logical_width, record_confirm_card_rect, LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W,
+    PILL_COMPACT_GRIP_X, PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W, SWITCHER_HINT_ROW_H,
+    SWITCHER_OUTPUT_ROW_H, SWITCHER_SAVED_LINE_MID, TITLEBAR_HEIGHT,
 };
 use crate::model::{
     ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
@@ -1445,6 +1445,13 @@ pub fn paint_control_center(
     let w = pm.width() as f32;
     let h = pm.height() as f32;
 
+    if !matches!(model.dialog, DialogState::None) && model.dialog_fills_window {
+        // The dialog alone: its window is the card, and nothing is under it.
+        let cx = PaintCtx::new(theme, model, scale);
+        paint_content_dialog(pm, &cx, model, rects, w / scale, h / scale, true);
+        draw_focus_ring(pm, &cx, rects);
+        return;
+    }
     if !matches!(model.dialog, DialogState::None) {
         let mut under = model.clone();
         under.dialog = DialogState::None;
@@ -1465,7 +1472,7 @@ pub fn paint_control_center(
             theme.palette.smoke,
         );
         let cx = PaintCtx::new(theme, model, scale);
-        paint_content_dialog(pm, &cx, model, rects, w / scale, h / scale);
+        paint_content_dialog(pm, &cx, model, rects, w / scale, h / scale, false);
         draw_focus_ring(pm, &cx, rects);
         return;
     }
@@ -2554,6 +2561,7 @@ fn paint_content_dialog(
     rects: &[LayoutRect],
     logical_w: f32,
     logical_h: f32,
+    fills_window: bool,
 ) {
     let (title, body, primary_label) = match &model.dialog {
         DialogState::None => return,
@@ -2586,10 +2594,8 @@ fn paint_content_dialog(
         ),
     };
 
-    let dlg_w = (logical_w - DIALOG_PADDING * 2.0).clamp(280.0, 460.0);
-    let dlg_h = 220.0_f32.min((logical_h - DIALOG_PADDING * 2.0).max(160.0));
-    let dlg_x = ((logical_w - dlg_w) * 0.5).max(0.0);
-    let dlg_y = ((logical_h - dlg_h) * 0.5).max(0.0);
+    let card = dialog_card_rect(logical_w, logical_h, fills_window);
+    let (dlg_x, dlg_y, dlg_w, dlg_h) = (card.x, card.y, card.width, card.height);
 
     let dlg_r = cx.snap(dlg_x, dlg_y, dlg_w, dlg_h);
     let foot_r = cx.snap(
@@ -2598,7 +2604,12 @@ fn paint_content_dialog(
         dlg_w,
         DIALOG_FOOTER_HEIGHT,
     );
-    let rad = RADIUS_OVERLAY * cx.scale;
+    // On its own window, the window's corners (rounded by the system) are the card's.
+    let rad = if fills_window {
+        0.0
+    } else {
+        RADIUS_OVERLAY * cx.scale
+    };
 
     fill_rounded_rect(pm, dlg_r, rad, cx.pal.dialog);
     fill_rounded_rect(pm, foot_r, rad, cx.pal.dialog_footer);
@@ -3333,7 +3344,7 @@ pub fn paint_quick_switcher(
             theme.palette.smoke,
         );
         let cx = PaintCtx::new(theme, model, scale);
-        paint_content_dialog(pm, &cx, model, rects, w / scale, h / scale);
+        paint_content_dialog(pm, &cx, model, rects, w / scale, h / scale, false);
         draw_focus_ring(pm, &cx, rects);
         return;
     }

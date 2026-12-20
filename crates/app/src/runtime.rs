@@ -1004,7 +1004,13 @@ impl ShareStageRuntime {
             .model_mut()
             .handle(UiEvent::TeamsStageCloseRequested { is_live }, &[]);
         if is_live && matches!(self.hud.model().dialog, DialogState::CloseTeamsConfirm) {
-            self.hud.show_control_center();
+            // Just the question, over the Meet window: no full window to collapse afterwards.
+            let anchor = self
+                .gpu
+                .as_ref()
+                .and_then(|g| g.teams_sink.as_ref())
+                .map_or(0, |t| t.hwnd());
+            self.hud.show_dialog(anchor);
             self.hud.invalidate_all();
         }
         if !cmds.is_empty() {

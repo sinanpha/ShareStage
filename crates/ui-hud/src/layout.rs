@@ -182,11 +182,38 @@ impl<'a> ContentCtx<'a> {
     }
 }
 
-fn layout_dialog_buttons(logical_w: f32, logical_h: f32, scale: f32) -> Vec<LayoutRect> {
-    let dlg_w = (logical_w - DIALOG_PADDING * 2.0).clamp(280.0, 460.0);
-    let dlg_h = 220.0_f32.min((logical_h - DIALOG_PADDING * 2.0).max(160.0));
-    let dlg_x = ((logical_w - dlg_w) * 0.5).max(0.0);
-    let dlg_y = ((logical_h - dlg_h) * 0.5).max(0.0);
+/// The dialog card's size (logical px) when it is shown on its own window.
+pub const DIALOG_ALONE_SIZE: (f32, f32) = (460.0, 220.0);
+
+/// The dialog card (logical px) in a `logical_w × logical_h` window: centred over the window's
+/// content, or the whole window when the dialog is shown on its own.
+pub fn dialog_card_rect(logical_w: f32, logical_h: f32, fills_window: bool) -> RectF {
+    if fills_window {
+        return RectF {
+            x: 0.0,
+            y: 0.0,
+            width: logical_w,
+            height: logical_h,
+        };
+    }
+    let width = (logical_w - DIALOG_PADDING * 2.0).clamp(280.0, 460.0);
+    let height = 220.0_f32.min((logical_h - DIALOG_PADDING * 2.0).max(160.0));
+    RectF {
+        x: ((logical_w - width) * 0.5).max(0.0),
+        y: ((logical_h - height) * 0.5).max(0.0),
+        width,
+        height,
+    }
+}
+
+fn layout_dialog_buttons(
+    logical_w: f32,
+    logical_h: f32,
+    fills_window: bool,
+    scale: f32,
+) -> Vec<LayoutRect> {
+    let card = dialog_card_rect(logical_w, logical_h, fills_window);
+    let (dlg_x, dlg_y, dlg_w, dlg_h) = (card.x, card.y, card.width, card.height);
     let footer_y = dlg_y + dlg_h - DIALOG_FOOTER_HEIGHT;
     let btn_y = footer_y + (DIALOG_FOOTER_HEIGHT - BUTTON_HEIGHT) * 0.5;
     let btn_gap = 8.0;
@@ -334,7 +361,7 @@ pub fn compute_control_center_layout(
     let logical_h = h / scale;
 
     if !matches!(model.dialog, DialogState::None) {
-        return layout_dialog_buttons(logical_w, logical_h, scale);
+        return layout_dialog_buttons(logical_w, logical_h, model.dialog_fills_window, scale);
     }
 
     let mut out = Vec::with_capacity(32);
@@ -1202,7 +1229,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     });
 
     if !matches!(model.dialog, DialogState::None) {
-        let dlg_rects = layout_dialog_buttons(logical_w, logical_h, scale);
+        let dlg_rects = layout_dialog_buttons(logical_w, logical_h, false, scale);
         return (
             (logical_w * scale).round(),
             (logical_h * scale).round(),

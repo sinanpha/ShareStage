@@ -13,10 +13,10 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetWindowLongW, GetWindowPlacement,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowPlacement,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE,
-    SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
+    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+    SW_RESTORE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 
 struct OwnedHandle(HANDLE);
@@ -132,6 +132,43 @@ fn rect_dimensions(rc: RECT) -> (u32, u32) {
     (width, height)
 }
 
+/// `DWM_CLOAKED_APP`: the window's own process (or a tool acting on it) cloaked it.
+const DWM_CLOAKED_APP: u32 = 0x1;
+
+/// The window's `DWMWA_CLOAKED` value; 0 when not cloaked or unreadable.
+fn read_cloaked(hwnd: HWND) -> u32 {
+    let mut cloaked: u32 = 0;
+    let ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    }
+    .is_ok();
+    if ok {
+        cloaked
+    } else {
+        0
+    }
+}
+
+/// Whether a window with this cloak state belongs in the list.
+///
+/// Windows cloaks windows on other virtual desktops and hidden system frames
+/// (`DWM_CLOAKED_SHELL` / `DWM_CLOAKED_INHERITED`): those stay out. Tab tools such as OffTab
+/// group several app windows under one frame and app-cloak the tabs in the background
+/// (`DWM_CLOAKED_APP` only); those are real documents the user can pick, so an app-cloaked
+/// window stays in when it looks like a normal top-level window (a caption, no owner).
+fn cloak_admits(cloaked: u32, style: u32, has_owner: bool) -> bool {
+    match cloaked {
+        0 => true,
+        DWM_CLOAKED_APP => (style & WS_CAPTION.0) == WS_CAPTION.0 && !has_owner,
+        _ => false,
+    }
+}
+
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if lparam.0 == 0 {
         return BOOL(0);
@@ -149,16 +186,10 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
         return BOOL(1);
     }
 
-    let mut cloaked: u32 = 0;
-    if DwmGetWindowAttribute(
-        hwnd,
-        DWMWA_CLOAKED,
-        (&raw mut cloaked).cast(),
-        size_of::<u32>() as u32,
-    )
-    .is_ok()
-        && cloaked != 0
-    {
+    let cloaked = read_cloaked(hwnd);
+    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+    let has_owner = GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
+    if !cloak_admits(cloaked, style, has_owner) {
         return BOOL(1);
     }
 
@@ -221,7 +252,7 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     BOOL(1)
 }
 
-/// Enumerates visible, non-cloaked, non-tool top-level windows excluding any `WindowId` in `excluded`.
+/// Enumerates visible, non-tool top-level windows (not cloaked, or a tab tool's background tab) excluding any `WindowId` in `excluded`.
 pub fn enumerate_shareable_windows(excluded: &[WindowId]) -> Vec<WindowInfo> {
     let mut ctx = EnumContext {
         excluded,
@@ -340,6 +371,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cloak_admits_background_tabs_but_not_shell_cloaked_windows() {
+        let titled = WS_CAPTION.0 | 0x0004_0000;
+        assert!(
+            cloak_admits(0, 0, false),
+            "uncloaked windows are judged elsewhere"
+        );
+        assert!(
+            cloak_admits(DWM_CLOAKED_APP, titled, false),
+            "a tab tool's background tab"
+        );
+        assert!(
+            !cloak_admits(DWM_CLOAKED_APP, 0, false),
+            "an app-cloaked frameless helper"
+        );
+        assert!(
+            !cloak_admits(DWM_CLOAKED_APP, titled, true),
+            "an app-cloaked owned popup"
+        );
+        assert!(!cloak_admits(0x2, titled, false), "another virtual desktop");
+        assert!(!cloak_admits(0x4, titled, false), "inherited cloak");
+        assert!(
+            !cloak_admits(0x1 | 0x2, titled, false),
+            "app and shell together"
+        );
+    }
+
+    #[test]
     fn null_window_id_is_handled_safely() {
         assert_eq!(get_window_title(WindowId(0)), None);
         assert!(!is_window_minimized(WindowId(0)));
@@ -357,6 +415,31 @@ mod tests {
     fn get_window_pid_resolves_current_process_for_synthetic_window() {
         let win = crate::hooks::test_support::SyntheticWindow::new("Pid Test");
         assert_eq!(get_window_pid(win.window_id()), Some(std::process::id()));
+    }
+
+    /// A tab tool (OffTab) app-cloaks the tabs in the background; they stay pickable.
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn enumerate_lists_an_app_cloaked_background_tab() {
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+        let win = crate::hooks::test_support::SyntheticWindow::new("Background Tab Test");
+        unsafe {
+            let _ = ShowWindow(win.hwnd(), SW_SHOWNOACTIVATE);
+            let cloak = BOOL(1);
+            DwmSetWindowAttribute(
+                win.hwnd(),
+                DWMWA_CLOAK,
+                (&raw const cloak).cast(),
+                size_of::<BOOL>() as u32,
+            )
+            .expect("cloak the window");
+        }
+        assert_eq!(read_cloaked(win.hwnd()), DWM_CLOAKED_APP);
+        let listed = enumerate_shareable_windows(&[]);
+        assert!(
+            listed.iter().any(|w| w.id == win.window_id()),
+            "the app-cloaked window is listed"
+        );
     }
 
     #[cfg(feature = "win-integration")]

@@ -36,7 +36,7 @@ impl ThumbSlot {
             self.unregister();
             return None;
         };
-        if !unsafe { IsWindow(Some(source)) }.as_bool() || is_cloaked(source) {
+        if !unsafe { IsWindow(Some(source)) }.as_bool() || is_cloaked_by_shell(source) {
             self.unregister();
             return Some(PreviewState::Unavailable);
         }
@@ -143,7 +143,11 @@ impl Drop for ThumbSlot {
     }
 }
 
-fn is_cloaked(hwnd: HWND) -> bool {
+/// Whether Windows itself hides `hwnd` (another virtual desktop, a suspended app frame).
+/// A window cloaked only by its app — a tab tool's background tab (`DWM_CLOAKED_APP`) — still
+/// has its content, and DWM draws a thumbnail of it.
+fn is_cloaked_by_shell(hwnd: HWND) -> bool {
+    const DWM_CLOAKED_APP: u32 = 0x1;
     let mut cloaked: u32 = 0;
     let _ = unsafe {
         DwmGetWindowAttribute(
@@ -153,7 +157,7 @@ fn is_cloaked(hwnd: HWND) -> bool {
             std::mem::size_of::<u32>() as u32,
         )
     };
-    cloaked != 0
+    cloaked != 0 && cloaked != DWM_CLOAKED_APP
 }
 
 /// Real-window helpers, also used by the HUD window tests.

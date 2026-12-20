@@ -2448,7 +2448,8 @@ impl ShareStageRuntime {
         self.hud.invalidate_all();
     }
 
-    fn request_window_list_refresh(&self) {
+    /// ShareStage's own windows (HUD, output sinks, controller): never offered for sharing.
+    fn own_window_ids(&self) -> HashSet<WindowId> {
         let mut excluded: HashSet<WindowId> = self.hud.all_hwnds().into_iter().collect();
         if let Some(gpu) = &self.gpu {
             if let Some(hdmi) = &gpu.hdmi_sink {
@@ -2459,13 +2460,22 @@ impl ShareStageRuntime {
             }
         }
         excluded.insert(WindowId(self.controller.hwnd_raw() as usize as u64));
-        let excluded_hwnds: Vec<WindowId> = excluded.into_iter().collect();
+        excluded
+    }
+
+    fn request_window_list_refresh(&self) {
+        let excluded_hwnds: Vec<WindowId> = self.own_window_ids().into_iter().collect();
         if let Some(worker) = &self.worker {
             let _ = worker.try_send(WorkerCommand::RefreshWindowList { excluded_hwnds });
         }
     }
 
     fn apply_refreshed_window_list(&mut self, entries: Vec<core_domain::WindowInfo>) {
+        // The list was made on the worker from the windows that were ShareStage's own when it
+        // was asked for: an output window opened since (the Meet window) is dropped here, so
+        // it can never be picked and show itself.
+        let own = self.own_window_ids();
+        let entries = without_own_windows(entries, &own);
         let (primary_hwnd, secondary_hwnd) = active_primary_secondary_hwnds(self.stage.state());
         let grants = self.stage.grants();
         let mut picker_entries = Vec::with_capacity(entries.len());
@@ -3758,6 +3768,17 @@ fn filter_tracked_win_hook_event(state: &StageState, ev: WinHookEvent) -> Option
     }
 }
 
+/// `entries` without ShareStage's own windows.
+fn without_own_windows(
+    entries: Vec<core_domain::WindowInfo>,
+    own: &HashSet<WindowId>,
+) -> Vec<core_domain::WindowInfo> {
+    entries
+        .into_iter()
+        .filter(|info| !own.contains(&info.id))
+        .collect()
+}
+
 fn stage_event_log_meta(event: &StageEvent) -> Option<(&'static str, WindowId, String, String)> {
     match event {
         StageEvent::SelectPrimary {
@@ -5018,6 +5039,23 @@ mod tests {
         assert_eq!(backoff.next_delay(), Some(Duration::from_millis(1000)));
         assert_eq!(backoff.next_delay(), None);
         assert_eq!(backoff.attempts_used(), 5);
+    }
+
+    #[test]
+    fn a_window_list_never_offers_sharestage_own_windows() {
+        let info = |id: u64| core_domain::WindowInfo {
+            id: WindowId(id),
+            title: String::new(),
+            process_name: String::new(),
+            class_name: String::new(),
+            width: 800,
+            height: 600,
+            is_minimized: false,
+        };
+        let own: HashSet<WindowId> = [WindowId(2)].into_iter().collect();
+        let kept = without_own_windows(vec![info(1), info(2), info(3)], &own);
+        let ids: Vec<u64> = kept.iter().map(|w| w.id.0).collect();
+        assert_eq!(ids, vec![1, 3]);
     }
 
     #[test]

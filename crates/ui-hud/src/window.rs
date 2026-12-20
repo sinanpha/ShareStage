@@ -171,6 +171,9 @@ struct HudShared {
     /// and size it had before, to restore when the dialog closes.
     cc_dialog_alone: Option<RECT>,
     app_icons: Vec<HICON>,
+    /// Other ShareStage windows with a taskbar button of their own (the Meet window), which
+    /// carry the same icons and get them again whenever the icons are made anew.
+    icon_guests: Vec<HWND>,
     suppress_syschar: bool,
     /// Wanted `WDA_EXCLUDEFROMCAPTURE` state; hidden windows pick it up when next shown.
     capture_excluded: bool,
@@ -638,6 +641,7 @@ impl HudWindowSet {
                 expanded: false,
                 cc_dialog_alone: None,
                 app_icons: Vec::new(),
+                icon_guests: Vec::new(),
                 suppress_syschar: false,
                 capture_excluded: false,
                 opacity_preview: false,
@@ -932,6 +936,37 @@ impl HudWindowSet {
     /// answering it leaves nothing to collapse afterwards.
     pub fn show_dialog(&mut self, anchor: isize) {
         show_dialog_alone(&self.storage, HWND(anchor as *mut c_void));
+    }
+
+    /// Gives `hwnd` (another ShareStage window with its own taskbar button) the app icon, and
+    /// keeps it up to date with it.
+    pub fn share_app_icon(&mut self, hwnd: isize) {
+        let hwnd = HWND(hwnd as *mut c_void);
+        if hwnd.is_invalid() {
+            return;
+        }
+        let icons = self
+            .storage
+            .with_mut(|s| {
+                s.icon_guests
+                    .retain(|&g| unsafe { IsWindow(Some(g)).as_bool() });
+                if !s.icon_guests.contains(&hwnd) {
+                    s.icon_guests.push(hwnd);
+                }
+                s.app_icons.clone()
+            })
+            .unwrap_or_default();
+        // `app_icons` is `[small, big]` (see `reload_control_center_icons`).
+        for (which, icon) in [ICON_SMALL, ICON_BIG].into_iter().zip(icons) {
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(which as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+            }
+        }
     }
 
     /// Collapses the full window back into the floating bar, where the window was.
@@ -2378,9 +2413,9 @@ fn sync_pip_thumb(storage: &Rc<HudStorage>) {
 }
 
 fn reload_control_center_icons(storage: &Rc<HudStorage>) {
-    let (hwnd, pill, scale) = {
+    let (hwnd, pill, scale, guests) = {
         let s = unsafe { &*storage.inner.get() };
-        (s.cc.hwnd, s.pill.hwnd, s.cc.scale)
+        (s.cc.hwnd, s.pill.hwnd, s.cc.scale, s.icon_guests.clone())
     };
     if hwnd.is_invalid() {
         return;
@@ -2390,9 +2425,10 @@ fn reload_control_center_icons(storage: &Rc<HudStorage>) {
     for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
         let sz = unsafe { GetSystemMetricsForDpi(metric, dpi) }.max(16) as u32;
         if let Some(icon) = create_sharestage_hicon(sz) {
-            // Both forms carry the taskbar button, so both need the icon.
-            for target in [hwnd, pill] {
-                if target.is_invalid() {
+            // Both forms carry the taskbar button, so both need the icon (and so do the
+            // windows with a button of their own).
+            for target in [hwnd, pill].into_iter().chain(guests.iter().copied()) {
+                if target.is_invalid() || !unsafe { IsWindow(Some(target)).as_bool() } {
                     continue;
                 }
                 unsafe {
@@ -4282,6 +4318,34 @@ mod tests {
         hud.show_dialog(meet.hwnd.0 as isize);
         assert!(!hud.model().dialog_fills_window);
         assert_eq!(rect_of(cc), expanded_rc);
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn a_window_sharing_the_app_icon_shows_it() {
+        use crate::thumbnail::tests::solid_window;
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::UI::WindowsAndMessaging::{WINDOW_EX_STYLE, WM_GETICON};
+
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let stage = solid_window(COLORREF(0x202020), 100, 100, 320, 180, WINDOW_EX_STYLE(0));
+        let icon = |which: u32| unsafe {
+            SendMessageW(stage.hwnd, WM_GETICON, Some(WPARAM(which as usize)), None).0
+        };
+        assert_eq!(icon(ICON_BIG), 0);
+
+        hud.share_app_icon(stage.hwnd.0 as isize);
+        assert_ne!(icon(ICON_BIG), 0, "big icon");
+        assert_ne!(icon(ICON_SMALL), 0, "small icon");
+
+        // Icons made anew (DPI or theme change) reach it too, never a destroyed one.
+        let before = icon(ICON_BIG);
+        reload_control_center_icons(&hud.storage);
+        let after = icon(ICON_BIG);
+        assert_ne!(after, 0);
+        assert_ne!(after, before);
     }
 
     #[cfg(feature = "win-integration")]

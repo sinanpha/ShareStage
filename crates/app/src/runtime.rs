@@ -1846,6 +1846,8 @@ impl ShareStageRuntime {
             strings::TEAMS_STAGE_WINDOW_TITLE.get(),
         )?;
         register_sink_hwnd(&self.sink_hwnds, sink.hwnd());
+        // Its own taskbar button shows the ShareStage icon too.
+        self.hud.share_app_icon(sink.hwnd());
         gpu.teams_sink = Some(sink);
         if parse_fixed_teams_resolution(&self.config.general.teams_stage_resolution).is_none() {
             self.last_teams_native_size = Some((req_w, req_h));

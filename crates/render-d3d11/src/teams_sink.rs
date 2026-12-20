@@ -28,12 +28,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowTextW, ShowWindow, SystemParametersInfoW, CREATESTRUCTW, GWLP_USERDATA, GWL_EXSTYLE,
     GW_HWNDFIRST, GW_HWNDNEXT, HWND_BOTTOM, HWND_TOP, MINMAXINFO, SC_MINIMIZE, SPI_GETWORKAREA,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE,
-    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
     WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SYSCOMMAND,
     WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
 };
 
 const TEAMS_CLASS_NAME: &str = "ShareStageTeamsStageSink";
+/// The stage window's own AppUserModelID: the taskbar (and docks that group the same way)
+/// gives it a button of its own instead of grouping it with the bar under ShareStage, where a
+/// click on a two-window button only opens the thumbnails and a second click shows the stage.
+pub const STAGE_APP_ID: &str = "ShareStage.Stage";
 const MIN_STAGE_WIDTH: i32 = 320;
 const MIN_STAGE_HEIGHT: i32 = 180;
 const MAX_STAGE_TRACK_WIDTH: i32 = 4096;
@@ -110,6 +114,7 @@ impl TeamsStageSink {
 
         let mut guard = WindowCreateGuard(Some(hwnd));
         style_title_bar_mica(hwnd);
+        set_window_app_id(hwnd, Some(STAGE_APP_ID));
         // Shown without taking the foreground and tucked behind the user's windows: Meet and
         // Teams still list and capture it, but it does not cover what the user works in.
         unsafe {
@@ -295,6 +300,48 @@ fn style_title_bar_mica(hwnd: HWND) {
 /// the active window, the window now on top becomes active, as a minimize would do. A buried
 /// stage that stayed active made the taskbar treat the next click on its button as "minimize"
 /// (the stage stayed hidden), so it took a second click to bring it back.
+/// Sets (or, with `None`, clears) `hwnd`'s AppUserModelID, which decides the taskbar button
+/// it is grouped under. It must be cleared again before the window is destroyed.
+fn set_window_app_id(hwnd: HWND, id: Option<&str>) {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreForWindow,
+    };
+
+    // SAFETY: `hwnd` is a live window of this thread; the store is used and released here.
+    let result = unsafe {
+        SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd).and_then(|store| {
+            let value = id.map(PROPVARIANT::from).unwrap_or_default();
+            store.SetValue(&PKEY_AppUserModel_ID, &value)?;
+            store.Commit()
+        })
+    };
+    if let Err(err) = result {
+        tracing::warn!(error = %err, "teams_sink_app_id_failed");
+    }
+}
+
+/// The AppUserModelID set on `hwnd`, if any.
+#[cfg(all(test, feature = "win-integration"))]
+fn window_app_id(hwnd: HWND) -> Option<String> {
+    use windows::core::BSTR;
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreForWindow,
+    };
+
+    // SAFETY: read-only query on a live window.
+    unsafe {
+        let store = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd).ok()?;
+        let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        if value.is_empty() {
+            return None;
+        }
+        BSTR::try_from(&value).ok().map(|b| b.to_string())
+    }
+}
+
 fn tuck_behind_hwnd(hwnd: HWND) {
     // SAFETY: plain Win32 calls on windows of this desktop; `hwnd` is owned by this sink.
     unsafe {
@@ -477,6 +524,10 @@ unsafe extern "system" fn teams_wnd_proc(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_DESTROY => {
+            set_window_app_id(hwnd, None);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_NCDESTROY => {
             let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut TeamsWndState;
             if !ptr.is_null() {
@@ -640,6 +691,13 @@ mod tests {
             let len = GetWindowTextW(hwnd, &mut title_buf);
             let title = String::from_utf16_lossy(&title_buf[..len as usize]);
             assert_eq!(title, "ShareStage · Trình chiếu");
+
+            // Its own taskbar button, not grouped with the bar: one window, one click.
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            );
+            assert_eq!(window_app_id(hwnd).as_deref(), Some(STAGE_APP_ID));
 
             // Clicking Minimize sends WM_SYSCOMMAND(SC_MINIMIZE) -> must tuck_behind without minimizing
             let _ = SendMessageW(

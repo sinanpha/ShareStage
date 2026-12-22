@@ -180,7 +180,7 @@ Turn on **Meet** in ShareStage and share the *ShareStage · Presenting* window i
 <details>
 <summary><b>How do I present on a projector without showing my desktop, notifications or chats?</b></summary>
 
-Use Windows' **Extend** display mode (`Win+P → Extend`) and turn on **HDMI** in ShareStage. The projector shows only the window you picked, full screen. Your laptop screen stays yours.
+Turn on **HDMI** in ShareStage. If Windows mirrors your screen or leaves the projector off, ShareStage switches it to **Extend** for you. The projector shows only the window you picked, full screen. Your laptop screen stays yours.
 </details>
 
 <details>

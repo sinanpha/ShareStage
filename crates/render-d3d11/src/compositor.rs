@@ -1089,6 +1089,7 @@ mod tests {
             texture: shrink_tex,
             width: 80,
             height: 90,
+            large_change: false,
         };
         comp.render_to_target(
             &ctx,

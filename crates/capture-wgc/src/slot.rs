@@ -7,6 +7,8 @@ pub struct CapturedFrame {
     pub texture: ID3D11Texture2D,
     pub width: u32,
     pub height: u32,
+    /// Whether a good part of the window changed, as in a video, and not just a caret or a button.
+    pub large_change: bool,
 }
 
 // SAFETY: `ID3D11Texture2D` is a free-threaded Direct3D 11 resource whose COM reference counting

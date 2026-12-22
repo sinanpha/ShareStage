@@ -1,6 +1,10 @@
 use core_domain::MonitorInfo;
 use std::mem::size_of;
 use windows::core::BOOL;
+use windows::Win32::Devices::Display::{
+    GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_PATH_INFO, QDC_ALL_PATHS, SDC_APPLY, SDC_TOPOLOGY_EXTEND,
+};
 use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
@@ -89,6 +93,53 @@ pub fn pick_hdmi_monitor<'a>(
         }
     }
     monitors.iter().find(|m| !m.is_primary)
+}
+
+/// How many displays are plugged in, also those Windows mirrors (Duplicate) or leaves off
+/// (PC screen only), which `enumerate_monitors` does not list.
+pub fn connected_display_count() -> usize {
+    let (mut path_count, mut mode_count) = (0u32, 0u32);
+    // SAFETY: the buffers are as long as the counts passed with them.
+    let paths = unsafe {
+        if GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut path_count, &mut mode_count).is_err() {
+            return 0;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        if QueryDisplayConfig(
+            QDC_ALL_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+        .is_err()
+        {
+            return 0;
+        }
+        paths.truncate(path_count as usize);
+        paths
+    };
+    let mut targets: Vec<_> = paths
+        .iter()
+        .map(|p| &p.targetInfo)
+        .filter(|t| t.targetAvailable.as_bool())
+        .map(|t| (t.adapterId.HighPart, t.adapterId.LowPart, t.id))
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+    targets.len()
+}
+
+/// Switches Windows to Extend, as Win+P does. Takes up to a few seconds: not for the UI thread.
+pub fn extend_displays() -> bool {
+    // SAFETY: a topology switch takes no path or mode arrays.
+    let status = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    if status != 0 {
+        tracing::warn!(status, "extend_displays_failed");
+    }
+    status == 0
 }
 
 #[cfg(test)]

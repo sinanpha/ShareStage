@@ -185,7 +185,7 @@ Bật **Meet** trong ShareStage rồi chia sẻ cửa sổ *ShareStage · Trình
 <details>
 <summary><b>Làm sao chiếu lên máy chiếu mà không lộ desktop, thông báo hay tin nhắn?</b></summary>
 
-Dùng chế độ **Mở rộng** của Windows (`Win+P → Mở rộng / Extend`) và bật **HDMI** trong ShareStage. Máy chiếu chỉ hiện cửa sổ bạn chọn, toàn màn hình. Màn hình laptop vẫn là của riêng bạn.
+Bật **HDMI** trong ShareStage. Nếu Windows đang nhân đôi màn hình hoặc tắt máy chiếu, ShareStage tự chuyển sang chế độ **Mở rộng (Extend)** cho bạn. Máy chiếu chỉ hiện cửa sổ bạn chọn, toàn màn hình. Màn hình laptop vẫn là của riêng bạn.
 </details>
 
 <details>

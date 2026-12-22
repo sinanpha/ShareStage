@@ -51,6 +51,8 @@ pub struct ParkedWindow {
     /// Un-maximized place, in the workspace coordinates `WINDOWPLACEMENT` uses.
     normal: RECT,
     topmost: bool,
+    /// The top-left it was last parked at.
+    corner: (i32, i32),
 }
 
 /// Parks the minimized window `id` without activating it. `spot` is where it was before. Returns
@@ -71,11 +73,12 @@ pub fn park_minimized_window(id: WindowId, spot: WindowSpot) -> Option<ParkedWin
     } else {
         to_workspace(spot.rect)
     };
-    let parked = ParkedWindow {
+    let mut parked = ParkedWindow {
         id,
         spot,
         normal,
         topmost,
+        corner: (0, 0),
     };
     if parked.park() {
         return Some(parked);
@@ -89,7 +92,7 @@ impl ParkedWindow {
     }
 
     /// The corner the window belongs at, or `None` when no corner is free.
-    fn corner(&self) -> Option<RECT> {
+    fn free_corner(&self) -> Option<RECT> {
         let size = (
             self.spot.rect.right - self.spot.rect.left,
             self.spot.rect.bottom - self.spot.rect.top,
@@ -113,28 +116,19 @@ impl ParkedWindow {
     /// Whether the window went somewhere else by itself: Word returns to its place a moment after
     /// it is moved out of view.
     pub fn has_left(&self) -> bool {
-        match (window_spot(self.id), self.corner()) {
-            (Some(now), Some(corner)) => (now.rect.left, now.rect.top) != (corner.left, corner.top),
-            _ => false,
-        }
-    }
-
-    /// Leaves the window where it is now, no longer held above the others.
-    pub fn let_go(&self) {
-        if let Some(hwnd) = usable(self.id) {
-            self.restore_z(hwnd);
-        }
+        window_spot(self.id).is_some_and(|now| (now.rect.left, now.rect.top) != self.corner)
     }
 
     /// Puts the window at its corner, un-minimizing it if needed: also for one the user minimized
     /// again, or after the displays changed. Returns whether it is there.
-    pub fn park(&self) -> bool {
+    pub fn park(&mut self) -> bool {
         let Some(hwnd) = usable(self.id) else {
             return false;
         };
-        let Some(target) = self.corner() else {
+        let Some(target) = self.free_corner() else {
             return false;
         };
+        self.corner = (target.left, target.top);
         // Not maximized: Windows does not draw the part of a maximized window outside its screen.
         let placement = WINDOWPLACEMENT {
             showCmd: SW_SHOWNOACTIVATE.0 as u32,
@@ -418,7 +412,7 @@ mod tests {
             // Maximizing it above may have focused it; parking must not.
             let focused = || unsafe { GetForegroundWindow() } == hwnd;
             let had_focus = focused();
-            let Some(parked) = park_minimized_window(id, before) else {
+            let Some(mut parked) = park_minimized_window(id, before) else {
                 // No free corner on this machine's displays.
                 break;
             };

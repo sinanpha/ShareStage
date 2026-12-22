@@ -185,7 +185,7 @@ ShareStage에서 **Meet**을 켜고, 회의에서 *ShareStage · 발표* 창을 
 <details>
 <summary><b>바탕 화면, 알림, 채팅을 보여 주지 않고 프로젝터로 발표하려면?</b></summary>
 
-Windows의 **확장** 디스플레이 모드(`Win+P → 확장`)를 쓰고 ShareStage에서 **HDMI**를 켜세요. 프로젝터에는 선택한 창만 전체 화면으로 나오고, 노트북 화면은 온전히 내 것으로 남습니다.
+ShareStage에서 **HDMI**를 켜세요. Windows가 화면을 복제 중이거나 프로젝터가 꺼져 있으면 ShareStage가 알아서 **확장** 모드로 전환합니다. 프로젝터에는 선택한 창만 전체 화면으로 나오고, 노트북 화면은 온전히 내 것으로 남습니다.
 </details>
 
 <details>

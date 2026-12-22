@@ -16,7 +16,9 @@ pub use cursor_guard::{evaluate_cursor_visibility, window_under_cursor_root, Sma
 pub use folder_dialog::pick_folder_dialog;
 pub use hooks::{TrackedHwndFilter, WinEventHooks, WinHookEvent};
 pub use icon::extract_window_icon_rgba;
-pub use monitors::{enumerate_monitors, pick_hdmi_monitor};
+pub use monitors::{
+    connected_display_count, enumerate_monitors, extend_displays, pick_hdmi_monitor,
+};
 pub use single_instance::{
     apply_exclude_from_capture, set_exclude_from_capture, SingleInstanceGuard,
 };

@@ -10,7 +10,7 @@ use windows::core::{h, AgileReference, IInspectable, Interface, Ref, HRESULT};
 use windows::Foundation::Metadata::ApiInformation;
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -427,6 +427,9 @@ fn build_frame_arrived_handler(
             let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
             Ok(texture)
         });
+        let large_change = changed_area(&frame).is_none_or(|changed| {
+            is_large_change(changed, content_size.Width, content_size.Height)
+        });
         let _ = frame.Close();
 
         let texture = match extracted {
@@ -458,12 +461,33 @@ fn build_frame_arrived_handler(
                 texture,
                 width,
                 height,
+                large_change,
             },
         ) {
             post_slot_message(notify_hwnd, frame_msg, slot_idx, 0);
         }
         Ok(())
     })
+}
+
+/// Pixels of `frame` that changed since the one before, or `None` where Windows does not tell
+/// (before Windows 11 24H2).
+fn changed_area(frame: &Direct3D11CaptureFrame) -> Option<i64> {
+    let regions = frame.DirtyRegions().ok()?;
+    // A few regions tell enough; a page full of small ones is not worth reading to the end.
+    Some(
+        regions
+            .into_iter()
+            .take(16)
+            .map(|r| i64::from(r.Width) * i64::from(r.Height))
+            .sum(),
+    )
+}
+
+/// At least 1.5% of the window. Word's fading caret changes 0.04%, a button lighting up under
+/// the mouse 0.3 to 0.9%, a small video in a page 3% and more.
+fn is_large_change(changed: i64, width: i32, height: i32) -> bool {
+    changed * 200 >= i64::from(width) * i64::from(height) * 3
 }
 
 fn publish_if_live<T>(
@@ -1034,5 +1058,16 @@ mod tests {
         manager.stop_slot(SlotId::A);
         assert!(!gate.is_accepting());
         assert!(slot.take_latest().is_none());
+    }
+
+    #[test]
+    fn a_caret_or_a_button_is_no_large_change() {
+        // As measured: Word's fading caret, a button under the mouse, a 320x180 video in a page.
+        let (w, h) = (2880, 1580);
+        let all = i64::from(w) * i64::from(h);
+        assert!(!is_large_change(all * 4 / 10_000, w, h));
+        assert!(!is_large_change(all * 92 / 10_000, w, h));
+        assert!(is_large_change(all * 3 / 100, w, h));
+        assert!(is_large_change(all, w, h));
     }
 }

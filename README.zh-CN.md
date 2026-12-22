@@ -185,7 +185,7 @@ pattern = "(?i)(gmail|验证码|工资|机密)"
 <details>
 <summary><b>如何在投影仪上演示而不暴露桌面、通知或聊天？</b></summary>
 
-使用 Windows 的**扩展**显示模式（`Win+P → 扩展`），并在 ShareStage 中打开 **HDMI**。投影仪只会全屏显示你选择的窗口，笔记本屏幕仍然只属于你。
+在 ShareStage 中打开 **HDMI**。如果 Windows 正在复制屏幕或关闭了投影仪，ShareStage 会自动切换到**扩展**模式。投影仪只会全屏显示你选择的窗口，笔记本屏幕仍然只属于你。
 </details>
 
 <details>

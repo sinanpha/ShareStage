@@ -18,7 +18,7 @@ use render_d3d11::{
     clamp_stage_resolution, focus_next_app_window, CurtainStyle, D3d11Context, HdmiSink,
     PipDownsampler, RenderError, RenderMode, RenderPlan, StageCompositor, TeamsStageSink,
 };
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -32,11 +32,12 @@ use ui_hud::{
     WM_APP_TRAY_REQUEUED,
 };
 use win_platform::{
-    apply_exclude_from_capture, enumerate_monitors, get_window_pid, get_window_title,
-    is_app_window, is_window_minimized, move_window_between_monitors, park_minimized_window,
-    pick_folder_dialog, pick_hdmi_monitor, restore_window, restore_window_no_activate, window_spot,
-    CursorFence, ParkedWindow, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow,
-    WinEventHooks, WinHookEvent, WindowSpot,
+    apply_exclude_from_capture, connected_display_count, enumerate_monitors, extend_displays,
+    get_window_pid, get_window_title, is_app_window, is_window_minimized,
+    move_window_between_monitors, park_minimized_window, pick_folder_dialog, pick_hdmi_monitor,
+    restore_window, restore_window_no_activate, window_spot, CursorFence, ParkedWindow,
+    SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow, WinEventHooks, WinHookEvent,
+    WindowSpot,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -405,8 +406,8 @@ pub struct ShareStageRuntime {
     parked_sources: Vec<ParkedWindow>,
     /// Where each source window last was on screen.
     source_spots: Vec<(WindowId, WindowSpot)>,
-    /// When each source window last gave a new picture, to tell a playing video.
-    source_frames: Vec<(WindowId, VecDeque<Instant>)>,
+    /// How steadily each source window's picture changes, to tell a playing video.
+    source_motion: Vec<(WindowId, Motion)>,
     /// Minimized sources that were playing: the ones worth parking.
     playing_minimized: Vec<WindowId>,
     /// Sources that do not stay parked, such as Word.
@@ -415,6 +416,9 @@ pub struct ShareStageRuntime {
     /// Since when `last_foreground` is minimized or closed, as of the last tick.
     foreground_gone_since: Option<Instant>,
     cursor_fence: CursorFence,
+    /// HDMI was asked for while Windows showed no separate second display: since when Windows is
+    /// being switched to Extend.
+    extending_since: Option<Instant>,
     last_teams_native_size: Option<(u32, u32)>,
     last_teams_native_hwnd: Option<WindowId>,
     last_teams_native_resize_at: Option<Instant>,
@@ -532,12 +536,13 @@ impl ShareStageRuntime {
             last_nonlive_title_poll: None,
             parked_sources: Vec::new(),
             source_spots: Vec::new(),
-            source_frames: Vec::new(),
+            source_motion: Vec::new(),
             playing_minimized: Vec::new(),
             unparkable: Vec::new(),
             last_foreground: None,
             foreground_gone_since: None,
             cursor_fence: CursorFence::default(),
+            extending_since: None,
             last_teams_native_size: None,
             last_teams_native_hwnd: None,
             last_teams_native_resize_at: None,
@@ -893,14 +898,18 @@ impl ShareStageRuntime {
         let mut got_new_frame = false;
         if let Some(frame_a) = gpu.wgc.frame_slot(SlotId::A).take_latest() {
             if let Some(hwnd) = a_live {
-                note_frame(&mut self.source_frames, hwnd, now);
+                if frame_a.large_change {
+                    note_motion(&mut self.source_motion, hwnd, now);
+                }
                 gpu.latest_frames[0] = Some(frame_a);
                 got_new_frame = true;
             }
         }
         if let Some(frame_b) = gpu.wgc.frame_slot(SlotId::B).take_latest() {
             if let Some(hwnd) = b_live {
-                note_frame(&mut self.source_frames, hwnd, now);
+                if frame_b.large_change {
+                    note_motion(&mut self.source_motion, hwnd, now);
+                }
                 gpu.latest_frames[1] = Some(frame_b);
                 got_new_frame = true;
             }
@@ -1153,8 +1162,9 @@ impl ShareStageRuntime {
                 }
                 Some(_) => {}
             }
-        } else if self.config.general.auto_attach_hdmi {
+        } else if self.config.general.auto_attach_hdmi || self.extending_since.is_some() {
             if let Some(mon) = target_monitor {
+                self.extending_since = None;
                 tracing::info!(
                     device = %mon.device_name,
                     width = mon.width,
@@ -1166,7 +1176,7 @@ impl ShareStageRuntime {
         }
 
         // The corners a parked source may use changed with the displays.
-        self.parked_sources.retain(|parked| {
+        self.parked_sources.retain_mut(|parked| {
             let still_parked = parked.park();
             if !still_parked {
                 parked.put_away();
@@ -1278,6 +1288,7 @@ impl ShareStageRuntime {
 
         self.sync_parked_sources();
         self.sync_cursor_fence();
+        self.check_extend_timeout(now);
         self.check_auto_resume_after_shield(now);
         self.tick_recording(now);
         self.refresh_pip_preview();
@@ -1611,9 +1622,9 @@ impl ShareStageRuntime {
         }
         if let Some(hwnd) = minimized {
             let playing = self
-                .source_frames
+                .source_motion
                 .iter()
-                .any(|(id, times)| *id == hwnd && was_playing(times, Instant::now()));
+                .any(|(id, motion)| *id == hwnd && motion.was_playing(Instant::now()));
             self.playing_minimized.retain(|id| *id != hwnd);
             if playing {
                 self.playing_minimized.push(hwnd);
@@ -1665,19 +1676,46 @@ impl ShareStageRuntime {
             pick_hdmi_monitor(&self.monitors, &self.config.general.preferred_hdmi_device).cloned()
         {
             self.attach_hdmi_to_monitor(&mon);
+        } else if self.extending_since.is_some() {
+            self.hud.model_mut().hdmi_enabled = false;
+        } else if connected_display_count() >= 2 {
+            // Mirrored or switched off in Windows. The display change that follows attaches HDMI.
+            tracing::info!("hdmi_switching_windows_to_extend");
+            self.extending_since = Some(Instant::now());
+            std::thread::spawn(extend_displays);
+            self.show_output_notice(strings::NOTICE_EXTENDING.get());
         } else {
-            // Nothing to show HDMI on: say so instead of silently leaving the button off.
-            tracing::info!(
-                monitor_count = self.monitors.len(),
-                "hdmi_no_second_display"
-            );
-            let notice = strings::NOTICE_NO_SECOND_DISPLAY.get().to_string();
-            let model = self.hud.model_mut();
-            model.hdmi_enabled = false;
-            model.output_notice = Some(notice.clone());
-            model.status_banner = Some(notice);
+            self.show_no_second_display();
         }
         self.hud.invalidate_all();
+    }
+
+    /// Nothing to show HDMI on: say so instead of silently leaving the button off.
+    fn show_no_second_display(&mut self) {
+        tracing::info!(
+            monitor_count = self.monitors.len(),
+            "hdmi_no_second_display"
+        );
+        self.show_output_notice(strings::NOTICE_NO_SECOND_DISPLAY.get());
+    }
+
+    fn show_output_notice(&mut self, notice: &str) {
+        let model = self.hud.model_mut();
+        model.hdmi_enabled = false;
+        model.output_notice = Some(notice.to_string());
+        model.status_banner = Some(notice.to_string());
+    }
+
+    /// Gives up on a switch to Extend that brought no second display.
+    fn check_extend_timeout(&mut self, now: Instant) {
+        let timed_out = self
+            .extending_since
+            .is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(10));
+        if timed_out {
+            self.extending_since = None;
+            self.show_no_second_display();
+            self.hud.invalidate_all();
+        }
     }
 
     fn attach_hdmi_to_monitor(&mut self, monitor: &MonitorInfo) {
@@ -1707,7 +1745,13 @@ impl ShareStageRuntime {
         let model = self.hud.model_mut();
         model.hdmi_enabled = true;
         model.output_notice = None;
-        if model.status_banner.as_deref() == Some(strings::NOTICE_NO_SECOND_DISPLAY.get()) {
+        if [
+            &strings::NOTICE_NO_SECOND_DISPLAY,
+            &strings::NOTICE_EXTENDING,
+        ]
+        .iter()
+        .any(|n| model.status_banner.as_deref() == Some(n.get()))
+        {
             model.status_banner = None;
         }
         if !self.try_present_active_sinks(true) {
@@ -1792,7 +1836,6 @@ impl ShareStageRuntime {
         }
         if !self.parked_sources.is_empty() {
             let has_output = self.has_output();
-            let foreground = self.last_foreground;
             let unparkable = &mut self.unparkable;
             self.parked_sources.retain(|parked| {
                 if !has_output || !sources.contains(&parked.id()) {
@@ -1802,19 +1845,15 @@ impl ShareStageRuntime {
                 if !parked.has_left() {
                     return true;
                 }
-                if foreground == Some(parked.id()) {
-                    // The user moved it, for example with Win+Up.
-                    parked.let_go();
-                } else {
-                    tracing::info!("minimized_source_does_not_stay_parked");
-                    unparkable.push(parked.id());
-                    parked.put_away();
-                }
+                // It went back by itself. Not the user: activating it takes it off this list first.
+                tracing::info!("minimized_source_does_not_stay_parked");
+                unparkable.push(parked.id());
+                parked.put_away();
                 false
             });
         }
         self.source_spots.retain(|(id, _)| sources.contains(id));
-        self.source_frames.retain(|(id, _)| sources.contains(id));
+        self.source_motion.retain(|(id, _)| sources.contains(id));
         self.playing_minimized.retain(|id| sources.contains(id));
         self.unparkable.retain(|id| sources.contains(id));
         for hwnd in sources {
@@ -3998,44 +4037,58 @@ fn windows_picked_next(previous_gone: bool, gone_since: Option<Instant>, now: In
         && gone_since.is_none_or(|t| now.saturating_duration_since(t) < Duration::from_millis(300))
 }
 
-const PLAYING_PART: Duration = Duration::from_millis(250);
-const PLAYING_PARTS: usize = 6;
+/// Large picture changes of one window, counted in quarter seconds over the last second and a half.
+#[derive(Debug, Clone, Copy)]
+struct Motion {
+    /// Start of the newest part, which is `parts[0]`.
+    newest: Instant,
+    last: Instant,
+    parts: [u8; Self::PARTS],
+}
 
-fn note_frame(frames: &mut Vec<(WindowId, VecDeque<Instant>)>, hwnd: WindowId, now: Instant) {
-    let i = frames
-        .iter()
-        .position(|(id, _)| *id == hwnd)
-        .unwrap_or_else(|| {
-            frames.push((hwnd, VecDeque::new()));
-            frames.len() - 1
-        });
-    let times = &mut frames[i].1;
-    times.push_back(now);
-    while times
-        .front()
-        .is_some_and(|t| now.saturating_duration_since(*t) > PLAYING_PART * PLAYING_PARTS as u32)
-    {
-        times.pop_front();
+impl Motion {
+    const PART: Duration = Duration::from_millis(250);
+    const PARTS: usize = 6;
+
+    fn new(now: Instant) -> Self {
+        Self {
+            newest: now,
+            last: now,
+            parts: [0; Self::PARTS],
+        }
+    }
+
+    fn note(&mut self, now: Instant) {
+        let passed =
+            now.saturating_duration_since(self.newest).as_millis() / Self::PART.as_millis();
+        if passed >= Self::PARTS as u128 {
+            *self = Self::new(now);
+        } else if passed > 0 {
+            let passed = passed as usize;
+            self.parts.rotate_right(passed);
+            self.parts[..passed].fill(0);
+            self.newest += Self::PART * passed as u32;
+        }
+        self.parts[0] = self.parts[0].saturating_add(1);
+        self.last = now;
+    }
+
+    /// Whether the picture changed steadily until just now, as a video's does. A click or a short
+    /// scroll does not count. The newest part may only have begun.
+    fn was_playing(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last) <= 2 * Self::PART
+            && self.parts[1..].iter().all(|n| *n >= 2)
     }
 }
 
-/// Whether the pictures at `times` came steadily until just now, as a video's do. A blinking
-/// caret, a click or a short scroll does not count.
-fn was_playing(times: &VecDeque<Instant>, now: Instant) -> bool {
-    let Some(&last) = times.back() else {
-        return false;
-    };
-    if now.saturating_duration_since(last) > 2 * PLAYING_PART {
-        return false;
+fn note_motion(motions: &mut Vec<(WindowId, Motion)>, hwnd: WindowId, now: Instant) {
+    if let Some((_, motion)) = motions.iter_mut().find(|(id, _)| *id == hwnd) {
+        motion.note(now);
+    } else {
+        let mut motion = Motion::new(now);
+        motion.note(now);
+        motions.push((hwnd, motion));
     }
-    let mut parts = [0u32; PLAYING_PARTS];
-    for t in times {
-        let age = last.saturating_duration_since(*t).as_millis() / PLAYING_PART.as_millis();
-        if let Some(part) = parts.get_mut(age as usize) {
-            *part += 1;
-        }
-    }
-    parts.iter().filter(|n| **n >= 2).count() >= PLAYING_PARTS - 1
 }
 
 /// The presented windows whose last frame is held because they were minimized.
@@ -6237,21 +6290,30 @@ mod tests {
     fn only_a_steady_picture_counts_as_playing() {
         let start = Instant::now();
         let playing = |at_ms: &[u64], now_ms: u64| {
-            let mut frames = Vec::new();
+            let mut motions = Vec::new();
             for ms in at_ms {
-                note_frame(&mut frames, WindowId(1), start + Duration::from_millis(*ms));
+                note_motion(
+                    &mut motions,
+                    WindowId(1),
+                    start + Duration::from_millis(*ms),
+                );
             }
-            let times = frames.pop().map(|(_, t)| t).unwrap_or_default();
-            was_playing(&times, start + Duration::from_millis(now_ms))
+            let now = start + Duration::from_millis(now_ms);
+            motions.first().is_some_and(|(_, m)| m.was_playing(now))
         };
         let video: Vec<u64> = (0..75).map(|i| i * 41).collect();
         assert!(playing(&video, 3100));
+        // Whatever moment within a part it is minimized at.
+        assert!((40..75).all(|n| playing(&video[..n], n as u64 * 41)));
         assert!(!playing(&video, 4000), "paused a second ago");
+        assert!(!playing(&video[..20], 820), "only just started");
         assert!(!playing(&[], 0));
-        let caret: Vec<u64> = (0..8).map(|i| i * 500).collect();
-        assert!(!playing(&caret, 3500), "a blinking caret");
-        let hover: Vec<u64> = (0..20).map(|i| 3000 + i * 16).collect();
-        assert!(!playing(&hover, 3330), "the minimize button lighting up");
+        let slides: Vec<u64> = (0..8).map(|i| i * 500).collect();
+        assert!(!playing(&slides, 3500), "a change now and then");
+        let scroll: Vec<u64> = (0..40).map(|i| 3000 + i * 16).collect();
+        assert!(!playing(&scroll, 3650), "a short scroll");
+        let paused_then_scrolled: Vec<u64> = video.iter().copied().chain([9000, 9016]).collect();
+        assert!(!playing(&paused_then_scrolled, 9020));
     }
 
     #[test]

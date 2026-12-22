@@ -39,3 +39,28 @@
   (`cursor_fence.rs`), and a window the user switches to is brought over from the projector.
   Neither applies while the stage is not kept on top, nor (for the mouse) when the projector
   stands between two other displays.
+
+## Telling a video by its changed area
+
+Counting frames alone took Word for a video: its caret fades, 5 to 6 frames per blink. Windows
+(11 24H2 and later) also tells which part of the window changed. Measured on this machine:
+
+| Window | Changed per frame |
+|---|---|
+| Word, caret fading | 0.04% |
+| Word, a button under the mouse | 0.24 to 0.92% |
+| 320x180 canvas in a 978x789 window | 30% |
+
+Only frames that change at least 1.5% count, at least two in each of the last five full quarter
+seconds. Where Windows does not tell the area, every frame counts, and a source that does not stay
+parked is still minimized for real. It is never taken for one the user went back to: activating a
+parked source brings it back before that check.
+
+Parked videos kept 37 to 39 frames in 1.5 s in Chrome, Edge, Firefox and VLC (0 while minimized),
+and each window came back to exactly where it was, maximized or not.
+
+## HDMI switches Windows to Extend
+
+When HDMI is turned on and Windows lists no second display while two are plugged in (Duplicate or
+PC screen only), ShareStage switches to Extend and attaches when the display appears, or says that
+there is no second display after 10 s. It stays in Extend when HDMI is turned off.

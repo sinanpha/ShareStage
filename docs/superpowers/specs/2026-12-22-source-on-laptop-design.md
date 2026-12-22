@@ -10,6 +10,9 @@
 - Tắt HDMI: cửa sổ ở lại máy tính.
 - Báo một dòng "Đã chuyển cửa sổ về máy tính để bạn thao tác".
 
+- Cửa sổ vừa mở lại từ thu nhỏ còn nằm ngoài mọi màn hình trong chốc lát: không coi là đang ở máy chiếu, đợi nó hiện ra rồi mới xét (trong giây đầu).
+- Đóng thanh nổi từ dock, thanh tác vụ hay Alt+F4: ẩn xuống khay như nút X, app vẫn mở lại được.
+
 ## Không làm
 - Cửa sổ **toàn màn hình** (trình chiếu PowerPoint, F11) giữ nguyên chỗ: chuyển về sẽ che mất Presenter View trên máy tính.
 - Không chuyển cửa sổ không được chọn để chiếu. Không cướp tiêu điểm bàn phím.

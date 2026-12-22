@@ -3211,7 +3211,18 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             cancel_dialog_alone(&storage);
             LRESULT(0)
         }
-        WM_CLOSE if kind == SurfaceKind::ControlCenter => {
+        WM_CLOSE if kind == SurfaceKind::QuickSwitcher => {
+            storage.with_mut(|s| s.pending_commands.push(UiCommand::CloseSwitcher));
+            let post = PostActions {
+                close_switcher: true,
+                ..PostActions::default()
+            };
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        // The bar too: closed from the taskbar or a dock it goes to the tray, like its X button.
+        // Destroying it would leave the app running with nothing to show.
+        WM_CLOSE if matches!(kind, SurfaceKind::ControlCenter | SurfaceKind::FloatingPill) => {
             let mut post = PostActions::default();
             storage.with_mut(|s| {
                 s.dispatch_ui_event(
@@ -3223,6 +3234,7 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             apply_post_actions(&storage, post);
             LRESULT(0)
         }
+        WM_CLOSE => LRESULT(0),
         // The preview flyout is layered and mouse-transparent, so it should never get input;
         // if it does, it must not touch the switcher's hover or focus.
         WM_MOUSEMOVE
@@ -4614,6 +4626,48 @@ mod tests {
         );
         assert!(rc.left >= work.0);
         assert_eq!(rc.top, work.1 + 20, "only the overflowing direction moves");
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn closing_a_window_from_outside_never_destroys_it() {
+        // The taskbar, a dock or Alt+F4 send WM_CLOSE. Destroying the bar left the app running
+        // with nothing to show, also when it was started again.
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let hwnds = |hud: &HudWindowSet| unsafe {
+            let s = &*hud.storage.inner.get();
+            [
+                s.pill.hwnd,
+                s.pip.hwnd,
+                s.preview.hwnd,
+                s.switcher.hwnd,
+                s.cc.hwnd,
+            ]
+        };
+        let [pill, .., switcher, _] = hwnds(&hud);
+        hud.show_pill();
+        hud.open_switcher();
+        hud.drain_commands();
+        unsafe { SendMessageW(switcher, WM_CLOSE, None, None) };
+        assert!(!unsafe { IsWindowVisible(switcher).as_bool() });
+        hud.drain_commands();
+
+        unsafe { SendMessageW(pill, WM_CLOSE, None, None) };
+        assert_eq!(
+            hud.drain_commands(),
+            vec![UiCommand::CloseWindow],
+            "to the tray, like the X button"
+        );
+        for hwnd in hwnds(&hud) {
+            unsafe {
+                SendMessageW(hwnd, WM_CLOSE, None, None);
+                assert!(IsWindow(Some(hwnd)).as_bool());
+            }
+        }
+        hud.show_pill();
+        assert!(unsafe { IsWindowVisible(pill).as_bool() });
     }
 
     #[cfg(feature = "win-integration")]

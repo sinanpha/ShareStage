@@ -9,7 +9,7 @@ use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, MonitorFromPoint, MonitorFromRect, HDC, HMONITOR,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetPropW, GetWindowLongW, GetWindowPlacement, GetWindowRect, IsHungAppWindow,
@@ -36,7 +36,8 @@ pub struct WindowSpot {
     maximized: bool,
 }
 
-/// The current spot of `id`, or `None` while it is minimized or gone.
+/// The current spot of `id`, or `None` while it is minimized, being reopened (still off every
+/// display) or gone.
 pub fn window_spot(id: WindowId) -> Option<WindowSpot> {
     let hwnd = window_id_to_hwnd(id)?;
     let mut rect = RECT::default();
@@ -46,6 +47,9 @@ pub fn window_spot(id: WindowId) -> Option<WindowSpot> {
             return None;
         }
         GetWindowRect(hwnd, &mut rect).ok()?;
+        if MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).is_invalid() {
+            return None;
+        }
         Some(WindowSpot {
             rect,
             maximized: IsZoomed(hwnd).as_bool(),

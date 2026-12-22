@@ -120,7 +120,8 @@ pub fn move_window_between_monitors(id: WindowId, from: &MonitorInfo, to: &Monit
             || !IsWindow(Some(hwnd)).as_bool()
             || IsIconic(hwnd).as_bool()
             || IsHungAppWindow(hwnd).as_bool()
-            || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != from
+            // Not the nearest one: a window being reopened is still far off every display.
+            || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) != from
         {
             return false;
         }
@@ -309,6 +310,23 @@ mod tests {
         assert!(on(&first));
         // Already there: nothing to do.
         assert!(!move_window_between_monitors(id, &second, &first));
+
+        // One being reopened: Windows keeps a minimized window far to the left of every display,
+        // and it is still there when it becomes the active one. That is not on the projector.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                -32000,
+                -32000,
+                500,
+                400,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .unwrap();
+        }
+        assert!(!move_window_between_monitors(id, &second, &first));
+        assert!(!move_window_between_monitors(id, &first, &second));
 
         // A maximized one stays maximized, and its restored place moves with it.
         unsafe {

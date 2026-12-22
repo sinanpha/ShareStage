@@ -415,6 +415,8 @@ pub struct ShareStageRuntime {
     last_foreground: Option<WindowId>,
     /// Since when `last_foreground` is minimized or closed, as of the last tick.
     foreground_gone_since: Option<Instant>,
+    /// When `last_foreground` became active, for the first second.
+    foreground_new_since: Option<Instant>,
     cursor_fence: CursorFence,
     /// HDMI is on but its display is not there yet.
     hdmi_wait: Option<HdmiWait>,
@@ -540,6 +542,7 @@ impl ShareStageRuntime {
             unparkable: Vec::new(),
             last_foreground: None,
             foreground_gone_since: None,
+            foreground_new_since: None,
             cursor_fence: CursorFence::default(),
             hdmi_wait: None,
             last_teams_native_size: None,
@@ -958,6 +961,7 @@ impl ShareStageRuntime {
                     let previous = self.last_foreground.replace(hwnd);
                     self.handle_parked_source_activated(hwnd, previous);
                     self.foreground_gone_since = None;
+                    self.foreground_new_since = Some(Instant::now());
                     self.keep_active_window_off_projector();
                     self.sync_cursor_fence();
                     self.force_update_cursor_guard();
@@ -1290,6 +1294,13 @@ impl ShareStageRuntime {
         }
 
         self.sync_parked_sources();
+        // A window reopened from minimized becomes active before it is back on its display.
+        if let Some(since) = self.foreground_new_since {
+            self.keep_active_window_off_projector();
+            if now.saturating_duration_since(since) > Duration::from_secs(1) {
+                self.foreground_new_since = None;
+            }
+        }
         self.sync_cursor_fence();
         self.check_hdmi_wait(now);
         self.check_auto_resume_after_shield(now);
@@ -1894,7 +1905,7 @@ impl ShareStageRuntime {
             && get_window_pid(hwnd) != Some(std::process::id())
             && move_window_between_monitors(hwnd, &projector, main)
         {
-            tracing::info!("active_window_moved_off_projector");
+            tracing::info!(hwnd = hwnd.0, "active_window_moved_off_projector");
         }
     }
 

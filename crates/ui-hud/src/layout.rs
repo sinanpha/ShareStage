@@ -135,7 +135,21 @@ pub const RECORD_CONFIRM_W: f32 = 460.0;
 pub const RECORD_CONFIRM_H: f32 = 156.0;
 pub const RECORD_CONFIRM_PAD: f32 = 24.0;
 pub const RECORD_CONFIRM_FOOTER_H: f32 = 64.0;
-const SWITCHER_LOGICAL_W: f32 = 760.0;
+const SWITCHER_LOGICAL_W: f32 = 704.0;
+/// Row height of the switcher's window list, and of its group headers.
+pub const SWITCHER_ROW_H: f32 = 44.0;
+pub const SWITCHER_GROUP_H: f32 = 28.0;
+const SWITCHER_LOCKED_HEADER_H: f32 = 40.0;
+/// The list is as tall as its windows, between these two; past the second it scrolls.
+const SWITCHER_LIST_MIN_H: f32 = 132.0;
+const SWITCHER_LIST_MAX_H: f32 = 430.0;
+/// Side margin of the list's rows (their content then lines up with the search box).
+const SWITCHER_ROW_X: f32 = 8.0;
+/// A row's icon buttons: the square drawn, and the wider strip that takes the click (the
+/// strips touch, so the row stays hovered while the pointer crosses from one to the next).
+pub const SWITCHER_ROW_BTN: f32 = 32.0;
+const SWITCHER_ROW_BTN_HIT_W: f32 = 36.0;
+pub const SWITCHER_FOOTER_H: f32 = 36.0;
 /// Width of each button (`[Change]` and `[Open]`) on the Recording folder Settings card.
 pub const SETTINGS_RECORD_BTN_W: f32 = 84.0;
 
@@ -367,7 +381,7 @@ pub fn compute_control_center_layout(
     let mut out = Vec::with_capacity(32);
 
     // 1. Header: exactly the floating bar's control row.
-    out.extend(pill_row(model, scale, false).1);
+    out.extend(pill_row(model, scale, false, 0.0).1);
 
     // 2. Text-only navigation column.
     let nav_w = nav_logical_width(model, logical_w);
@@ -825,7 +839,7 @@ pub fn compute_control_center_layout(
 /// Computes `(width_px, height_px, rects)` for the compact Floating Control Pill at DPI `scale`.
 pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
     let scale = normalize_scale(scale);
-    let (row_end, rects) = pill_row(model, scale, true);
+    let (row_end, rects) = pill_row(model, scale, true, 0.0);
     let logical_w = row_end + 2.0;
     (
         (logical_w * scale).round(),
@@ -837,13 +851,18 @@ pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<Layout
 /// Logical width of the expanded window: the full control row (labelled Freeze and Cover,
 /// the long window name), wider than the compact bar it opens from.
 pub fn control_center_logical_width(model: &UiModel) -> f32 {
-    pill_row(model, 1.0, false).0 + 2.0
+    pill_row(model, 1.0, false, 0.0).0 + 2.0
 }
 
 /// One control row: `compact` for the floating bar (icon-only Freeze and Cover, small window
 /// buttons), full for the Control Center header. Returns the logical x where a next button
-/// would start, and the rects.
-fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>) {
+/// would start, and the rects. The window chooser is `extra_source_w` wider than usual.
+fn pill_row(
+    model: &UiModel,
+    scale: f32,
+    compact: bool,
+    extra_source_w: f32,
+) -> (f32, Vec<LayoutRect>) {
     struct Row {
         btn_y: f32,
         btn_h: f32,
@@ -861,7 +880,7 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
         icon: f32,
         icon_gap: f32,
     }
-    let r = if compact {
+    let mut r = if compact {
         Row {
             btn_y: 4.0,
             btn_h: 28.0,
@@ -898,6 +917,8 @@ fn pill_row(model: &UiModel, scale: f32, compact: bool) -> (f32, Vec<LayoutRect>
             icon_gap: 4.0,
         }
     };
+
+    r.source_w += extra_source_w;
 
     let mut rects = Vec::with_capacity(9);
     // The drag grip comes first: no button there, so pressing it moves the window.
@@ -1006,23 +1027,226 @@ pub fn pill_opacity_slider_rect(content_x: f32, content_w: f32, y: f32) -> RectF
     }
 }
 
+/// One line of the switcher's scrolling list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitcherItem {
+    /// Heading of the windows that are not pinned (only between the two groups).
+    OpenHeading,
+    /// A window that can be shown: index into `filtered_safe_windows`.
+    Safe(usize),
+    /// "No matching windows".
+    Empty,
+    /// Heading of the private windows, with its show/hide button.
+    LockedHeading,
+    /// A private window: index into `filtered_blocked_windows`.
+    Locked(usize),
+}
+
+/// The heading that stays above the scrolling list: the group its first visible row is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitcherHeading {
+    Pinned,
+    Open,
+    Locked,
+}
+
+/// Where everything in the switcher goes (logical units), shared by its layout and its paint.
+/// The bar's own row sits at one end; between it and the footer only the list scrolls.
+#[derive(Debug, Clone)]
+pub struct SwitcherPlan {
+    pub logical_w: f32,
+    pub logical_h: f32,
+    /// Top of the bar's row.
+    pub bar_y: f32,
+    /// Top of the tabs row.
+    pub header_y: f32,
+    pub search_y: f32,
+    /// Top of the heading that stays above the list.
+    pub heading_y: f32,
+    /// The list's viewport.
+    pub list_y: f32,
+    pub list_h: f32,
+    pub content_h: f32,
+    /// How far the list is scrolled, within `0..=max_scroll()`.
+    pub scroll: f32,
+    /// Top and height of each line from the top of the content.
+    pub items: Vec<(SwitcherItem, f32, f32)>,
+    /// Top of the footer.
+    pub footer_y: f32,
+    pub heading: SwitcherHeading,
+}
+
+impl SwitcherPlan {
+    pub fn max_scroll(&self) -> f32 {
+        (self.content_h - self.list_h).max(0.0)
+    }
+
+    /// The scroll position that shows `target`'s line whole, moving as little as possible.
+    /// `None` when `target` is not in the list.
+    pub fn scroll_to_show(&self, target: Target) -> Option<f32> {
+        let wanted = match target {
+            Target::SwitcherUnlockBlocked(j) => SwitcherItem::Locked(j),
+            Target::SwitcherToggleBlocked => SwitcherItem::LockedHeading,
+            t => SwitcherItem::Safe(t.switcher_row()?),
+        };
+        let (_, y, h) = *self.items.iter().find(|(item, ..)| *item == wanted)?;
+        Some(
+            self.scroll
+                .min(y)
+                .max(y + h - self.list_h)
+                .clamp(0.0, self.max_scroll()),
+        )
+    }
+}
+
+/// Left edges (logical) of a row's buttons, right to left, and the action button's width.
+#[derive(Debug, Clone, Copy)]
+pub struct SwitcherRowParts {
+    pub row_x: f32,
+    pub row_right: f32,
+    pub hide_x: f32,
+    pub pin_x: f32,
+    pub action_x: f32,
+    pub action_w: f32,
+}
+
+pub fn switcher_row_parts(mode: SwitcherMode, logical_w: f32) -> SwitcherRowParts {
+    let row_right = logical_w - SWITCHER_ROW_X;
+    let (action_w, action_hit) = match mode {
+        SwitcherMode::Present => (SWITCHER_ROW_BTN, SWITCHER_ROW_BTN_HIT_W + 2.0),
+        SwitcherMode::Record => (SWITCHER_RECORD_ROW_BTN_W, SWITCHER_RECORD_ROW_BTN_W + 10.0),
+    };
+    let action_x = row_right - action_hit;
+    let pin_x = action_x - SWITCHER_ROW_BTN_HIT_W;
+    SwitcherRowParts {
+        row_x: SWITCHER_ROW_X,
+        row_right,
+        hide_x: pin_x - SWITCHER_ROW_BTN_HIT_W,
+        pin_x,
+        action_x,
+        action_w,
+    }
+}
+
+/// Works out the switcher's geometry for `model`.
+pub fn switcher_plan(model: &UiModel) -> SwitcherPlan {
+    let logical_w = SWITCHER_LOGICAL_W.max(pill_row(model, 1.0, true, 0.0).0 + 2.0);
+    let safe_count = model.filtered_safe_windows().len();
+    let pinned = model.visible_pinned_count();
+    let locked = model.filtered_blocked_windows().len();
+
+    let mut items = Vec::with_capacity(safe_count + locked + 2);
+    let mut y = 0.0;
+    let mut push = |item: SwitcherItem, h: f32| {
+        items.push((item, y, h));
+        y += h;
+    };
+    if safe_count == 0 {
+        push(SwitcherItem::Empty, SWITCHER_ROW_H);
+    }
+    for i in 0..safe_count {
+        if i == pinned && pinned > 0 {
+            push(SwitcherItem::OpenHeading, SWITCHER_GROUP_H);
+        }
+        push(SwitcherItem::Safe(i), SWITCHER_ROW_H);
+    }
+    if locked > 0 {
+        push(SwitcherItem::LockedHeading, SWITCHER_LOCKED_HEADER_H);
+        if model.locked_rows_shown() {
+            for j in 0..locked {
+                push(SwitcherItem::Locked(j), SWITCHER_ROW_H);
+            }
+        }
+    }
+    let content_h = y;
+
+    // The list is sized by every listed window, not by what the search leaves: the window
+    // keeps still while typing.
+    let all = model.switcher_group_counts();
+    let mut full_h = all.safe.max(1) as f32 * SWITCHER_ROW_H;
+    if all.pinned > 0 && all.pinned < all.safe {
+        full_h += SWITCHER_GROUP_H;
+    }
+    if all.locked > 0 {
+        full_h += SWITCHER_LOCKED_HEADER_H;
+        if model.show_blocked_in_switcher() {
+            full_h += all.locked as f32 * SWITCHER_ROW_H;
+        }
+    }
+    let hint_row_h =
+        if model.switcher_mode == SwitcherMode::Record && model.recording_preview().is_some() {
+            SWITCHER_RECORD_PREVIEW_ROW_H
+        } else {
+            SWITCHER_HINT_ROW_H
+        };
+    let above_list =
+        12.0 + SWITCHER_OUTPUT_ROW_H + hint_row_h + 10.0 + 36.0 + 8.0 + SWITCHER_GROUP_H;
+    let around_list = PILL_COMPACT_HEIGHT + above_list + 8.0 + SWITCHER_FOOTER_H;
+    let mut list_h = full_h.clamp(SWITCHER_LIST_MIN_H, SWITCHER_LIST_MAX_H);
+    if let Some(max_h) = model.switcher_max_h {
+        list_h = list_h.min(max_h - around_list).max(SWITCHER_LIST_MIN_H);
+    }
+
+    let logical_h = around_list + list_h;
+    let (bar_y, body_y) = if model.switcher_bar_bottom {
+        (logical_h - PILL_COMPACT_HEIGHT, 0.0)
+    } else {
+        (0.0, PILL_COMPACT_HEIGHT)
+    };
+    let header_y = body_y + 12.0;
+    let search_y = header_y + SWITCHER_OUTPUT_ROW_H + hint_row_h + 10.0;
+    let heading_y = search_y + 36.0 + 8.0;
+    let list_y = heading_y + SWITCHER_GROUP_H;
+    let scroll = if model.switcher_scroll.is_finite() {
+        model
+            .switcher_scroll
+            .clamp(0.0, (content_h - list_h).max(0.0))
+    } else {
+        0.0
+    };
+    let first = if pinned > 0 {
+        SwitcherHeading::Pinned
+    } else {
+        SwitcherHeading::Open
+    };
+    let heading = items
+        .iter()
+        .take_while(|(_, y, _)| *y < scroll + 0.5)
+        .filter(|(_, y, _)| *y > 0.0)
+        .filter_map(|(item, ..)| match item {
+            SwitcherItem::OpenHeading => Some(SwitcherHeading::Open),
+            SwitcherItem::LockedHeading => Some(SwitcherHeading::Locked),
+            _ => None,
+        })
+        .last()
+        .unwrap_or(first);
+    SwitcherPlan {
+        logical_w,
+        logical_h,
+        bar_y,
+        header_y,
+        search_y,
+        heading_y,
+        list_y,
+        list_h,
+        content_h,
+        scroll,
+        items,
+        footer_y: list_y + list_h + 8.0,
+        heading,
+    }
+}
+
 /// Computes `(width_px, height_px, rects)` for the Spotlight Quick Switcher at DPI `scale`.
+/// Lines scrolled out of view keep a rect with no height at the list's edge: they cannot be
+/// clicked, but Tab still reaches them (and scrolls them in).
 pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
     let scale = normalize_scale(scale);
-    let logical_w = SWITCHER_LOGICAL_W;
+    let plan = switcher_plan(model);
+    let (logical_w, logical_h) = (plan.logical_w, plan.logical_h);
     let pad = 16.0;
-
-    let safe = model.filtered_safe_windows();
-    let blocked = model.filtered_blocked_windows();
-    let safe_count = safe.len().min(9);
-    let blocked_visible = if model.show_blocked_in_switcher() {
-        blocked.len().min(6)
-    } else {
-        0
-    };
-
-    let mut rects = Vec::with_capacity(4 + safe_count * 4 + blocked_visible);
-    let mut y = 12.0;
+    let mut rects = Vec::with_capacity(20 + plan.items.len() * 4);
+    let y = plan.header_y;
 
     // Top row: mode-specific status/actions on left and right; pushed after the window list so
     // Tab from the search box still goes to the windows first.
@@ -1108,7 +1332,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     // the status (not on the confirm card) so the row never jumps when a card opens.
     let record_thumb =
         model.switcher_mode == SwitcherMode::Record && model.recording_preview().is_some();
-    let hint_row_h = if record_thumb {
+    if record_thumb {
         rects.push(LayoutRect {
             target: Target::SwitcherRecordPreview,
             rect: snap_rect(
@@ -1120,107 +1344,95 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
             ),
             focusable: false,
         });
-        SWITCHER_RECORD_PREVIEW_ROW_H
-    } else {
-        SWITCHER_HINT_ROW_H
-    };
-    y += SWITCHER_OUTPUT_ROW_H + hint_row_h + 10.0;
+    }
 
     // Then the search box across the full width.
     rects.push(LayoutRect {
         target: Target::SwitcherSearchInput,
-        rect: snap_rect(pad, y, logical_w - pad * 2.0, 36.0, scale),
+        rect: snap_rect(pad, plan.search_y, logical_w - pad * 2.0, 36.0, scale),
         focusable: true,
     });
-    y += 36.0 + 12.0;
 
-    if safe_count == 0 {
-        y += 44.0;
-    } else {
-        let action_w = match model.switcher_mode {
-            SwitcherMode::Present => 48.0,
-            SwitcherMode::Record => SWITCHER_RECORD_ROW_BTN_W,
-        };
-        let action_x = logical_w - pad - action_w;
-        let pin_w = BUTTON_HEIGHT;
-        let pin_x = action_x - 8.0 - pin_w;
-        let hide_w = 48.0;
-        let hide_x = pin_x - 8.0 - hide_w;
-        let row_w = hide_x - pad - 8.0;
-        let divider_after = model.pinned_divider_after();
-        for i in 0..safe_count {
-            rects.push(LayoutRect {
-                target: Target::SwitcherSelectSafe(i),
-                rect: snap_rect(pad, y, row_w, 40.0, scale),
-                // In the Record tab the row is not a button: the row's own Record/Stop button is.
-                focusable: model.switcher_mode != SwitcherMode::Record,
-            });
-            rects.push(LayoutRect {
-                target: Target::SwitcherQuickHide(i),
-                rect: snap_rect(hide_x, y + 4.0, hide_w, BUTTON_HEIGHT, scale),
-                focusable: true,
-            });
-            rects.push(LayoutRect {
-                target: Target::SwitcherTogglePin(i),
-                rect: snap_rect(pin_x, y + 4.0, pin_w, BUTTON_HEIGHT, scale),
-                focusable: true,
-            });
-            let row_action = match model.switcher_mode {
-                SwitcherMode::Present => Target::SwitcherSplitSafe(i),
-                SwitcherMode::Record => Target::SwitcherRecordSafe(i),
-            };
-            rects.push(LayoutRect {
-                target: row_action,
-                rect: snap_rect(action_x, y + 4.0, action_w, BUTTON_HEIGHT, scale),
-                focusable: true,
-            });
-            y += 44.0;
-            // Divider band between the pinned group and the rest.
-            if divider_after == Some(i + 1) {
-                y += 9.0;
-            }
-        }
-    }
-
-    if !blocked.is_empty() {
-        y += 8.0;
-        let toggle_w = 88.0;
-        rects.push(LayoutRect {
-            target: Target::SwitcherToggleBlocked,
-            rect: snap_rect(logical_w - pad - toggle_w, y + 3.0, toggle_w, 30.0, scale),
-            focusable: true,
-        });
-        y += 40.0;
-
-        if model.show_blocked_in_switcher() {
-            let unlock_x = logical_w - pad - BUTTON_MIN_WIDTH;
-            for j in 0..blocked_visible {
-                rects.push(LayoutRect {
-                    target: Target::SwitcherUnlockBlocked(j),
-                    rect: snap_rect(unlock_x, y + 4.0, BUTTON_MIN_WIDTH, BUTTON_HEIGHT, scale),
-                    focusable: true,
-                });
-                y += 44.0;
-            }
-        }
-    }
-
-    y += 8.0 + 36.0;
-    let min_h = if matches!(model.dialog, DialogState::None) {
-        240.0
-    } else {
-        280.0
+    let view = snap_rect(0.0, plan.list_y, logical_w, plan.list_h, scale);
+    // `y` from the top of the content; cut to the part of the list on screen.
+    let in_list = |x: f32, y: f32, w: f32, h: f32| {
+        let mut r = snap_rect(x, plan.list_y + y - plan.scroll, w, h, scale);
+        let bottom = (r.y + r.height).clamp(view.y, view.y + view.height);
+        r.y = r.y.clamp(view.y, view.y + view.height);
+        r.height = bottom - r.y;
+        r
     };
-    let logical_h = y.max(min_h);
+    let parts = switcher_row_parts(model.switcher_mode, logical_w);
+    for &(item, y, h) in &plan.items {
+        match item {
+            SwitcherItem::OpenHeading | SwitcherItem::Empty => {}
+            SwitcherItem::Safe(i) => {
+                let row_action = match model.switcher_mode {
+                    SwitcherMode::Present => Target::SwitcherSplitSafe(i),
+                    SwitcherMode::Record => Target::SwitcherRecordSafe(i),
+                };
+                for (target, x, right) in [
+                    (Target::SwitcherSelectSafe(i), parts.row_x, parts.hide_x),
+                    (Target::SwitcherQuickHide(i), parts.hide_x, parts.pin_x),
+                    (Target::SwitcherTogglePin(i), parts.pin_x, parts.action_x),
+                    (row_action, parts.action_x, parts.row_right),
+                ] {
+                    rects.push(LayoutRect {
+                        target,
+                        rect: in_list(x, y, right - x, h),
+                        // In the Record tab the row is not a button: the row's own Record/Stop
+                        // button is.
+                        focusable: model.switcher_mode != SwitcherMode::Record
+                            || !matches!(target, Target::SwitcherSelectSafe(_)),
+                    });
+                }
+            }
+            SwitcherItem::LockedHeading => {
+                // While searching, the matches are listed whatever the button says.
+                if !model.is_searching_switcher() {
+                    let toggle_w = 88.0;
+                    rects.push(LayoutRect {
+                        target: Target::SwitcherToggleBlocked,
+                        rect: in_list(logical_w - pad - toggle_w, y + 6.0, toggle_w, 28.0),
+                        focusable: true,
+                    });
+                }
+            }
+            SwitcherItem::Locked(j) => rects.push(LayoutRect {
+                target: Target::SwitcherUnlockBlocked(j),
+                rect: in_list(
+                    logical_w - pad - BUTTON_MIN_WIDTH,
+                    y + (h - BUTTON_HEIGHT) * 0.5,
+                    BUTTON_MIN_WIDTH,
+                    BUTTON_HEIGHT,
+                ),
+                focusable: true,
+            }),
+        }
+    }
 
     rects.extend(header_controls);
+
+    // The bar's own row, stretched to the window's width (the window chooser takes the slack).
+    let (bar_end, bar_rects) = pill_row(model, scale, true, 0.0);
+    let slack = logical_w - 2.0 - bar_end;
+    let bar_rects = if slack > 0.0 {
+        pill_row(model, scale, true, slack).1
+    } else {
+        bar_rects
+    };
+    let bar_top = (plan.bar_y * scale).round();
+    rects.extend(bar_rects.into_iter().map(|mut r| {
+        r.rect.y += bar_top;
+        r
+    }));
 
     // Footer: the shortcut that opens the switcher, as a button that goes to change it.
     rects.push(LayoutRect {
         target: Target::SwitcherChangeShortcut,
         rect: snap_rect(
             logical_w - pad - SWITCHER_SHORTCUT_W,
-            logical_h - 36.0 + 4.0,
+            plan.footer_y + 4.0,
             SWITCHER_SHORTCUT_W,
             28.0,
             scale,
@@ -1243,7 +1455,7 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
         for r in &mut rects {
             r.focusable = false;
         }
-        let card = record_confirm_card_rect(logical_h);
+        let card = record_confirm_card_rect(logical_w, logical_h);
         // The card body first, so a click on its text or background is "inside the card"
         // (no answer, no cancel); the buttons come after it and win the hit test.
         rects.push(LayoutRect {
@@ -1275,10 +1487,10 @@ pub fn compute_switcher_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<La
     )
 }
 
-/// The Record tab's confirm card (logical units), centred in a switcher `logical_h` tall.
-pub fn record_confirm_card_rect(logical_h: f32) -> RectF {
+/// The Record tab's confirm card (logical units), centred in a `logical_w` × `logical_h` switcher.
+pub fn record_confirm_card_rect(logical_w: f32, logical_h: f32) -> RectF {
     RectF {
-        x: ((SWITCHER_LOGICAL_W - RECORD_CONFIRM_W) * 0.5).max(0.0),
+        x: ((logical_w - RECORD_CONFIRM_W) * 0.5).max(0.0),
         y: ((logical_h - RECORD_CONFIRM_H) * 0.5).max(0.0),
         width: RECORD_CONFIRM_W,
         height: RECORD_CONFIRM_H,
@@ -1672,7 +1884,6 @@ mod tests {
             let split = rect_of(&rects, Target::SwitcherSplitSafe(0));
             assert!(row.x + row.width <= pin.x);
             assert!(pin.x + pin.width <= split.x);
-            assert!((pin.width - pin.height).abs() < 1.0);
             let order: Vec<Target> = rects
                 .iter()
                 .filter(|r| r.focusable)
@@ -1688,34 +1899,159 @@ mod tests {
         }
     }
 
+    fn crowded(n: u64) -> UiModel {
+        let mut m = UiModel::new_for_test();
+        let mut entry = m.windows[0].clone();
+        entry.is_active_primary = false;
+        m.windows = (0..n)
+            .map(|i| {
+                entry.info.id = WindowId(1000 + i);
+                entry.info.title = format!("Window {i}");
+                entry.info.process_name = format!("app{i}.exe");
+                entry.clone()
+            })
+            .collect();
+        m
+    }
+
     #[test]
-    fn switcher_divider_only_between_pinned_and_unpinned() {
+    fn a_heading_parts_the_pinned_rows_from_the_rest() {
         for scale in [1.0f32, 2.0] {
             let gap = |m: &UiModel| {
-                let (_, h, rects) = compute_switcher_layout(m, scale);
+                let (_, _, rects) = compute_switcher_layout(m, scale);
                 let r0 = rect_of(&rects, Target::SwitcherSelectSafe(0));
                 let r1 = rect_of(&rects, Target::SwitcherSelectSafe(1));
-                (r1.y - (r0.y + r0.height), h)
+                (r1.y - (r0.y + r0.height)) / scale
             };
-            let close = |a: f32, b: f32| (a - b).abs() < 1.5;
-
             let none = UiModel::new_for_test();
-            let (g_none, h_none) = gap(&none);
-            assert!(close(g_none, 4.0 * scale), "no pins gap {g_none}");
+            assert!(gap(&none).abs() < 1.0);
+            assert_eq!(switcher_plan(&none).heading, SwitcherHeading::Open);
 
             let mut mixed = UiModel::new_for_test();
             mixed.toggle_pin(WindowId(102));
             assert_eq!(mixed.visible_pinned_count(), 1);
-            let (g_mixed, h_mixed) = gap(&mixed);
-            assert!(close(g_mixed, 13.0 * scale), "mixed gap {g_mixed}");
-            assert!(close(h_mixed - h_none, 9.0 * scale));
+            assert!((gap(&mixed) - SWITCHER_GROUP_H).abs() < 1.0);
+            assert_eq!(switcher_plan(&mixed).heading, SwitcherHeading::Pinned);
 
             let mut all = UiModel::new_for_test();
             all.toggle_pin(WindowId(101));
             all.toggle_pin(WindowId(102));
-            let (g_all, h_all) = gap(&all);
-            assert!(close(g_all, 4.0 * scale), "all pinned gap {g_all}");
-            assert!(close(h_all, h_none));
+            assert!(gap(&all).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn every_window_is_reached_by_scrolling_and_only_the_list_moves() {
+        for scale in [1.0f32, 1.25, 2.0] {
+            let mut m = crowded(40);
+            let (_, h, top) = compute_switcher_layout(&m, scale);
+            let first = rect_of(&top, Target::SwitcherSelectSafe(0));
+            assert!((first.height - SWITCHER_ROW_H * scale).abs() <= 1.0);
+            assert_eq!(rect_of(&top, Target::SwitcherSelectSafe(39)).height, 0.0);
+
+            m.scroll_switcher(1.0e6);
+            let plan = switcher_plan(&m);
+            assert_eq!(plan.scroll, plan.max_scroll());
+            let (_, h2, end) = compute_switcher_layout(&m, scale);
+            let last = rect_of(&end, Target::SwitcherSelectSafe(39));
+            assert!((last.height - SWITCHER_ROW_H * scale).abs() <= 1.0);
+            assert_eq!(rect_of(&end, Target::SwitcherSelectSafe(0)).height, 0.0);
+            assert_eq!(h, h2);
+            for t in [
+                Target::SwitcherSearchInput,
+                Target::SwitcherHdmi,
+                Target::SwitcherChangeShortcut,
+                Target::PillStatusDot,
+                Target::Close,
+            ] {
+                assert_eq!(rect_of(&top, t), rect_of(&end, t), "{t:?} moved");
+            }
+            // A row scrolled away is not clicked through what is above the list.
+            let search = rect_of(&end, Target::SwitcherSearchInput);
+            assert_eq!(
+                hit_test(&end, search.x + 40.0, search.y + search.height * 0.5),
+                Some(Target::SwitcherSearchInput)
+            );
+        }
+    }
+
+    #[test]
+    fn the_heading_above_the_list_follows_the_scroll() {
+        let mut m = crowded(20);
+        m.toggle_pin(WindowId(1000));
+        m.toggle_pin(WindowId(1001));
+        let at = |m: &mut UiModel, y: f32| {
+            m.switcher_scroll = y;
+            switcher_plan(m).heading
+        };
+        assert_eq!(at(&mut m, 0.0), SwitcherHeading::Pinned);
+        assert_eq!(at(&mut m, SWITCHER_ROW_H), SwitcherHeading::Pinned);
+        assert_eq!(at(&mut m, 2.0 * SWITCHER_ROW_H), SwitcherHeading::Open);
+    }
+
+    #[test]
+    fn the_switcher_keeps_its_size_while_searching() {
+        let mut m = crowded(12);
+        let (_, h, _) = compute_switcher_layout(&m, 1.5);
+        m.switcher_search.value = "Window 7".into();
+        assert_eq!(m.filtered_safe_windows().len(), 1);
+        assert_eq!(compute_switcher_layout(&m, 1.5).1, h);
+        m.switcher_search.value = "nothing like this".into();
+        assert_eq!(compute_switcher_layout(&m, 1.5).1, h);
+    }
+
+    #[test]
+    fn a_search_lists_private_matches_even_with_their_section_closed() {
+        let mut m = UiModel::new_for_test();
+        m.config.privacy.switcher_show_blocked = false;
+        let unlock = |m: &UiModel| {
+            compute_switcher_layout(m, 1.0)
+                .2
+                .iter()
+                .any(|r| matches!(r.target, Target::SwitcherUnlockBlocked(_)))
+        };
+        assert!(!unlock(&m));
+        m.switcher_search.value = m.filtered_blocked_windows()[0].info.title.clone();
+        assert!(unlock(&m));
+    }
+
+    #[test]
+    fn a_small_screen_shrinks_the_list_and_nothing_else() {
+        let mut m = crowded(40);
+        let full = switcher_plan(&m);
+        m.switcher_max_h = Some(500.0);
+        let small = switcher_plan(&m);
+        assert!((small.logical_h - 500.0).abs() < 0.01);
+        assert_eq!(full.logical_h - full.list_h, small.logical_h - small.list_h);
+        for r in compute_switcher_layout(&m, 1.0).2 {
+            assert!(r.rect.y + r.rect.height <= 500.0, "{:?}", r.target);
+        }
+    }
+
+    #[test]
+    fn the_bar_row_is_the_bar_stretched_at_the_end_it_opened_from() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let mut m = UiModel::new_for_test();
+            let (bar_w, bar_h, bar) = compute_pill_layout(&m, scale);
+            for up in [false, true] {
+                m.switcher_bar_bottom = up;
+                let (w, h, rects) = compute_switcher_layout(&m, scale);
+                let top = if up { h - bar_h } else { 0.0 };
+                assert_no_overlaps(&rects, w, h, &format!("bar up={up} x{scale}"));
+                for b in &bar {
+                    let r = rect_of(&rects, b.target);
+                    assert!((r.y - top - b.rect.y).abs() <= 1.0, "{:?} {up}", b.target);
+                    if b.target == Target::PillStatusDot {
+                        assert_eq!(r.x, b.rect.x);
+                    } else {
+                        // Against the right edge, exactly as on the bar.
+                        let (from_right, on_bar) = (w - r.x, bar_w - b.rect.x);
+                        assert!((from_right - on_bar).abs() <= 1.5, "{:?}", b.target);
+                    }
+                }
+                // The grip is empty space.
+                assert_eq!(hit_test(&rects, 6.0 * scale, top + bar_h * 0.5), None);
+            }
         }
     }
 
@@ -2041,7 +2377,7 @@ mod tests {
                     (mid - w * 0.5).abs() <= 1.5,
                     "centred: {mid} vs {w} x{scale}"
                 );
-                let card = record_confirm_card_rect(h / scale);
+                let card = record_confirm_card_rect(w / scale, h / scale);
                 let card_px = snap_rect(card.x, card.y, card.width, card.height, scale);
                 assert!(inside(card_px, w, h));
                 assert!((card_px.x + card_px.width * 0.5 - w * 0.5).abs() <= 1.5);
@@ -2404,7 +2740,7 @@ mod tests {
         assert_eq!((thumb.rect.width, thumb.rect.height), (96.0, 54.0));
         assert!(!thumb.focusable);
         assert_eq!(search_y(&r_rec) - search_y(&r_idle), 42.0);
-        assert_eq!(thumb.rect.y, 12.0 + 40.0 + 4.0);
+        assert_eq!(thumb.rect.y, PILL_COMPACT_HEIGHT + 12.0 + 40.0 + 4.0);
 
         let mut paused = UiModel::new_for_test();
         paused.switcher_mode = SwitcherMode::Record;

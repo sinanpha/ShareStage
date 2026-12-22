@@ -6,7 +6,7 @@ use core_domain::{
     SplitRatio, StageEvent, StageState, UnlockedApp, WindowId, WindowInfo,
 };
 
-use crate::layout::LayoutRect;
+use crate::layout::{LayoutRect, SwitcherItem};
 use crate::preview::RecordingPreview;
 use crate::strings;
 use crate::text_input::TextInputState;
@@ -19,7 +19,9 @@ const VK_SPACE: u16 = 0x20;
 const VK_END: u16 = 0x23;
 const VK_HOME: u16 = 0x24;
 const VK_LEFT: u16 = 0x25;
+const VK_UP: u16 = 0x26;
 const VK_RIGHT: u16 = 0x27;
+const VK_DOWN: u16 = 0x28;
 const VK_DELETE: u16 = 0x2E;
 const VK_A: u16 = 0x41;
 
@@ -202,7 +204,24 @@ pub struct UiModel {
     pub pressed: Option<Target>,
     pub keyboard_focus: Option<Target>,
     pub scroll_y: f32,
+    /// How far the switcher's list is scrolled (logical units).
+    pub switcher_scroll: f32,
+    /// The switcher is on screen: the bar is unfolded and its window chooser folds it again.
+    pub switcher_open: bool,
+    /// The switcher opened upwards: the bar's row is its bottom row.
+    pub switcher_bar_bottom: bool,
+    /// Room for the switcher on its screen (logical height); its list shrinks to fit.
+    pub switcher_max_h: Option<f32>,
     pub maximized: bool,
+}
+
+/// How many windows each group of the switcher has, whatever is typed in its search box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitcherGroupCounts {
+    /// Windows that can be shown, the pinned ones included.
+    pub safe: usize,
+    pub pinned: usize,
+    pub locked: usize,
 }
 
 /// Normalized input events delivered from the Win32 message loop or unit tests.
@@ -217,6 +236,8 @@ pub enum UiEvent {
         delta: f32,
         max_scroll_y: f32,
     },
+    /// Scrolls the switcher's list (logical units, positive goes down).
+    SwitcherScroll(f32),
     KeyDown {
         vk: u16,
         shift: bool,
@@ -394,6 +415,30 @@ pub enum Target {
     DialogCancel,
 }
 
+impl Target {
+    /// The switcher row (index into the safe windows) this target belongs to: the row itself
+    /// or one of its buttons.
+    pub fn switcher_row(self) -> Option<usize> {
+        match self {
+            Target::SwitcherSelectSafe(i)
+            | Target::SwitcherRecordSafe(i)
+            | Target::SwitcherSplitSafe(i)
+            | Target::SwitcherTogglePin(i)
+            | Target::SwitcherQuickHide(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// Whether this target sits in the switcher's scrolling list.
+    pub fn is_in_switcher_list(self) -> bool {
+        self.switcher_row().is_some()
+            || matches!(
+                self,
+                Target::SwitcherToggleBlocked | Target::SwitcherUnlockBlocked(_)
+            )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveInput {
     SwitcherSearch,
@@ -448,6 +493,10 @@ impl UiModel {
             pressed: None,
             keyboard_focus: None,
             scroll_y: 0.0,
+            switcher_scroll: 0.0,
+            switcher_open: false,
+            switcher_bar_bottom: false,
+            switcher_max_h: None,
             maximized: false,
         }
     }
@@ -575,6 +624,18 @@ impl UiModel {
             Target::PillSettings => (strings::PILL_BTN_SETTINGS.get(), ""),
             Target::PillCollapse => (strings::TIP_MINIMIZE.get(), ""),
             Target::Close => (strings::TIP_HIDE_TO_TRAY.get(), ""),
+            // The switcher's icon-only row buttons.
+            Target::SwitcherSplitSafe(_) => (strings::SWITCHER_MODE_SPLIT.get(), ""),
+            Target::SwitcherTogglePin(i) => {
+                let id = self.filtered_safe_windows().get(i)?.info.id;
+                let tip = if self.is_pinned(id) {
+                    strings::TIP_UNPIN_WINDOW.get()
+                } else {
+                    strings::TIP_PIN_WINDOW.get()
+                };
+                (tip, "")
+            }
+            Target::SwitcherQuickHide(_) => (strings::TIP_HIDE_APP.get(), ""),
             _ => return None,
         };
         let hotkey = hotkey.trim();
@@ -633,21 +694,49 @@ impl UiModel {
         }
     }
 
-    /// Index of the visible safe row the pinned/unpinned divider sits above, if any: `Some(k)`
-    /// means the divider goes between rows `k - 1` and `k` (`0 < k <` visible safe rows, max 9).
-    pub fn pinned_divider_after(&self) -> Option<usize> {
-        let pinned = self.visible_pinned_count();
-        let visible = self.filtered_safe_windows().len().min(9);
-        (pinned > 0 && pinned < visible).then_some(pinned)
-    }
-
-    /// Number of pinned entries within the (at most 9) visible safe rows.
+    /// Number of pinned windows among the listed safe rows (they come first).
     pub fn visible_pinned_count(&self) -> usize {
         self.filtered_safe_windows()
             .iter()
-            .take(9)
             .filter(|e| self.is_pinned(e.info.id))
             .count()
+    }
+
+    pub fn switcher_group_counts(&self) -> SwitcherGroupCounts {
+        let mut n = SwitcherGroupCounts {
+            safe: 0,
+            pinned: 0,
+            locked: 0,
+        };
+        for e in &self.windows {
+            if self.is_listed_blocked(e) {
+                n.locked += 1;
+            } else {
+                n.safe += 1;
+                n.pinned += usize::from(self.is_pinned(e.info.id));
+            }
+        }
+        n
+    }
+
+    /// Whether something is typed in the switcher's search box.
+    pub fn is_searching_switcher(&self) -> bool {
+        !self.switcher_search.value.trim().is_empty()
+    }
+
+    /// Whether the private windows are listed: the section is open, or a search is on (its
+    /// matches are always listed, so a private window can be found by name).
+    pub fn locked_rows_shown(&self) -> bool {
+        self.show_blocked_in_switcher() || self.is_searching_switcher()
+    }
+
+    /// Scrolls the switcher's list by `delta` logical units (positive goes down).
+    pub fn scroll_switcher(&mut self, delta: f32) {
+        if self.record_confirm.is_some() || self.dialog != DialogState::None || !delta.is_finite() {
+            return;
+        }
+        let plan = crate::layout::switcher_plan(self);
+        self.switcher_scroll = (plan.scroll + delta).clamp(0.0, plan.max_scroll());
     }
 
     /// Whether the "Đã khóa riêng tư" section of the switcher is expanded (remembered).
@@ -718,18 +807,8 @@ impl UiModel {
         if self.record_confirm.is_some() || self.dialog != DialogState::None {
             return None;
         }
-        let row = |t: Option<Target>| match t? {
-            Target::SwitcherSelectSafe(i)
-            | Target::SwitcherRecordSafe(i)
-            | Target::SwitcherSplitSafe(i)
-            | Target::SwitcherTogglePin(i)
-            | Target::SwitcherQuickHide(i) => Some(i),
-            _ => None,
-        };
+        let row = |t: Option<Target>| t?.switcher_row();
         let idx = row(self.hover).or_else(|| row(self.keyboard_focus))?;
-        if idx >= 9 {
-            return None;
-        }
         let entry = *self.filtered_safe_windows().get(idx)?;
         // The window list can lag the title poll that paused the recording for privacy.
         if let RecordUiStatus::AutoPausedPrivacy { hwnd, .. } = &self.record_status {
@@ -1092,6 +1171,30 @@ impl UiModel {
 
     /// Processes a UI event against the supplied hit-test `rects` and emits runtime commands.
     pub fn handle(&mut self, event: UiEvent, rects: &[LayoutRect]) -> Vec<UiCommand> {
+        let is_switcher = rects
+            .iter()
+            .any(|r| r.target == Target::SwitcherSearchInput);
+        if !is_switcher || matches!(event, UiEvent::MouseMove(..)) {
+            return self.handle_event(event, rects);
+        }
+        let from_keyboard = matches!(event, UiEvent::KeyDown { .. });
+        let (query, focus) = (self.switcher_search.value.clone(), self.keyboard_focus);
+        let cmds = self.handle_event(event, rects);
+        if self.switcher_search.value != query {
+            // New results are read from the first one.
+            self.switcher_scroll = 0.0;
+        } else if from_keyboard && self.keyboard_focus != focus {
+            if let Some(scroll) = self
+                .keyboard_focus
+                .and_then(|t| crate::layout::switcher_plan(self).scroll_to_show(t))
+            {
+                self.switcher_scroll = scroll;
+            }
+        }
+        cmds
+    }
+
+    fn handle_event(&mut self, event: UiEvent, rects: &[LayoutRect]) -> Vec<UiCommand> {
         match event {
             UiEvent::WindowActivated => vec![UiCommand::ReloadRealState],
             UiEvent::WorkerCompleted { key, ok, message } => {
@@ -1161,6 +1264,10 @@ impl UiModel {
                         (self.scroll_y - delta).clamp(0.0, max_s)
                     };
                 }
+                Vec::new()
+            }
+            UiEvent::SwitcherScroll(delta) => {
+                self.scroll_switcher(delta);
                 Vec::new()
             }
             UiEvent::MouseDown(x, y) => {
@@ -1386,6 +1493,16 @@ impl UiModel {
             return Vec::new();
         }
 
+        if (vk == VK_UP || vk == VK_DOWN)
+            && matches!(self.dialog, DialogState::None)
+            && rects
+                .iter()
+                .any(|r| r.target == Target::SwitcherSearchInput)
+        {
+            self.move_switcher_row(vk == VK_DOWN);
+            return Vec::new();
+        }
+
         if matches!(self.dialog, DialogState::None) {
             if let Some(kind) = self.active_input_kind() {
                 match vk {
@@ -1480,6 +1597,35 @@ impl UiModel {
         }
 
         Vec::new()
+    }
+
+    /// Up/Down in the switcher: from the search box through every row, the private ones too.
+    fn move_switcher_row(&mut self, down: bool) {
+        let mut stops = vec![Target::SwitcherSearchInput];
+        stops.extend(crate::layout::switcher_plan(self).items.iter().filter_map(
+            |(item, ..)| match (item, self.switcher_mode) {
+                (SwitcherItem::Safe(i), SwitcherMode::Present) => {
+                    Some(Target::SwitcherSelectSafe(*i))
+                }
+                (SwitcherItem::Safe(i), SwitcherMode::Record) => {
+                    Some(Target::SwitcherRecordSafe(*i))
+                }
+                (SwitcherItem::Locked(j), _) => Some(Target::SwitcherUnlockBlocked(*j)),
+                _ => None,
+            },
+        ));
+        let on_row = |t: &Target| match self.keyboard_focus {
+            Some(f) if f.switcher_row().is_some() => f.switcher_row() == t.switcher_row(),
+            f => f == Some(*t),
+        };
+        let at = stops.iter().position(on_row).unwrap_or(0);
+        let next = if down {
+            (at + 1).min(stops.len() - 1)
+        } else {
+            at.saturating_sub(1)
+        };
+        self.keyboard_focus = Some(stops[next]);
+        self.sync_input_focus_from_target(Some(stops[next]));
     }
 
     fn advance_tab_focus(&mut self, rects: &[LayoutRect], shift: bool) {
@@ -1785,6 +1931,22 @@ impl UiModel {
         {
             return Vec::new();
         }
+        // On the unfolded bar, a button that shows another form of the window (or hides it)
+        // folds the bar first.
+        let folds_first = matches!(
+            target,
+            Target::PillSettings | Target::PillCollapse | Target::Close
+        );
+        if self.switcher_open && folds_first {
+            let mut cmds = Vec::with_capacity(2);
+            self.close_switcher(&mut cmds);
+            cmds.push(match target {
+                Target::PillSettings => UiCommand::OpenControlCenter,
+                Target::PillCollapse => UiCommand::MinimizeWindow,
+                _ => UiCommand::CloseWindow,
+            });
+            return cmds;
+        }
         match target {
             Target::RecordConfirmYes => self.answer_record_confirm(true),
             Target::RecordConfirmNo => self.answer_record_confirm(false),
@@ -1837,6 +1999,12 @@ impl UiModel {
             }
             Target::NavLanguage => vec![UiCommand::OpenChoiceMenu(target)],
 
+            // The unfolded bar: its window chooser folds it.
+            Target::PillStatusDot if self.switcher_open => {
+                let mut cmds = Vec::with_capacity(1);
+                self.close_switcher(&mut cmds);
+                cmds
+            }
             Target::PillStatusDot | Target::PresentOpenSwitcher => {
                 self.switcher_mode = SwitcherMode::Present;
                 vec![UiCommand::OpenSwitcher]
@@ -2066,8 +2234,7 @@ impl UiModel {
                     let new_idx = self
                         .filtered_safe_windows()
                         .iter()
-                        .position(|e| e.info.id == id)
-                        .filter(|&i| i < 9);
+                        .position(|e| e.info.id == id);
                     self.keyboard_focus = new_idx.map(Target::SwitcherTogglePin);
                 }
                 Vec::new()
@@ -3705,14 +3872,93 @@ mod tests {
         assert_eq!(m.switcher_search.value, "e");
     }
 
+    fn key(m: &mut UiModel, vk: u16) -> Vec<UiCommand> {
+        let rects = compute_switcher_layout(m, 1.0).2;
+        m.handle(
+            UiEvent::KeyDown {
+                vk,
+                shift: false,
+                ctrl: false,
+                is_repeat: false,
+            },
+            &rects,
+        )
+    }
+
     #[test]
-    fn pinned_divider_after_only_between_pinned_and_unpinned() {
+    fn arrow_keys_walk_every_row_and_scroll_it_into_view() {
         let mut m = UiModel::new_for_test();
-        assert_eq!(m.pinned_divider_after(), None);
-        m.toggle_pin(WindowId(102));
-        assert_eq!(m.pinned_divider_after(), Some(1));
-        m.toggle_pin(WindowId(101));
-        assert_eq!(m.pinned_divider_after(), None, "all pinned: no divider");
+        m.set_windows(
+            (1..=30u64)
+                .map(|i| safe_entry(i, &format!("Win {i}"), "app.exe"))
+                .collect(),
+            |_| true,
+        );
+        m.switcher_search.focused = true;
+        m.keyboard_focus = Some(Target::SwitcherSearchInput);
+        for i in 0..30 {
+            key(&mut m, VK_DOWN);
+            assert_eq!(m.keyboard_focus, Some(Target::SwitcherSelectSafe(i)));
+            let rects = compute_switcher_layout(&m, 1.0).2;
+            let row = rects
+                .iter()
+                .find(|r| r.target == Target::SwitcherSelectSafe(i))
+                .unwrap();
+            assert!((row.rect.height - 44.0).abs() <= 1.0, "row {i} is whole");
+        }
+        key(&mut m, VK_DOWN);
+        assert_eq!(m.keyboard_focus, Some(Target::SwitcherSelectSafe(29)));
+        assert_eq!(select_primary_id(&key(&mut m, VK_RETURN)), Some(30));
+
+        m.keyboard_focus = Some(Target::SwitcherSelectSafe(0));
+        key(&mut m, VK_UP);
+        assert_eq!(m.keyboard_focus, Some(Target::SwitcherSearchInput));
+        assert!(m.switcher_search.focused, "typing goes on");
+    }
+
+    #[test]
+    fn typing_a_search_goes_back_to_the_first_result() {
+        let mut m = UiModel::new_for_test();
+        m.set_windows(
+            (1..=30u64)
+                .map(|i| safe_entry(i, &format!("Win {i}"), "app.exe"))
+                .collect(),
+            |_| true,
+        );
+        m.switcher_search.focused = true;
+        let rects = compute_switcher_layout(&m, 1.0).2;
+        m.handle(UiEvent::SwitcherScroll(300.0), &rects);
+        assert_eq!(m.switcher_scroll, 300.0);
+        m.handle(UiEvent::Char('w'), &rects);
+        assert_eq!(m.switcher_scroll, 0.0);
+        m.handle(UiEvent::SwitcherScroll(-50.0), &rects);
+        assert_eq!(m.switcher_scroll, 0.0);
+    }
+
+    #[test]
+    fn buttons_of_the_unfolded_bar_fold_it_first() {
+        for (target, then) in [
+            (Target::PillStatusDot, None),
+            (Target::PillSettings, Some(UiCommand::OpenControlCenter)),
+            (Target::PillCollapse, Some(UiCommand::MinimizeWindow)),
+            (Target::Close, Some(UiCommand::CloseWindow)),
+        ] {
+            let mut m = UiModel::new_for_test();
+            m.switcher_open = true;
+            let mut want = vec![UiCommand::CloseSwitcher];
+            want.extend(then);
+            assert_eq!(m.activate_target(target), want, "{target:?}");
+        }
+        let mut folded = UiModel::new_for_test();
+        assert_eq!(
+            folded.activate_target(Target::PillStatusDot),
+            vec![UiCommand::OpenSwitcher]
+        );
+        // Freeze and the others leave it open.
+        folded.switcher_open = true;
+        assert!(!folded
+            .activate_target(Target::PillCurtain)
+            .contains(&UiCommand::CloseSwitcher));
     }
 
     #[test]
@@ -3794,7 +4040,7 @@ mod tests {
         for id in (1..=11u64).rev() {
             m.toggle_pin(WindowId(id));
         }
-        assert_eq!(m.visible_pinned_count(), 9);
+        assert_eq!(m.visible_pinned_count(), 11);
         let (_, _, rects) = compute_switcher_layout(&m, 1.0);
         let press = |m: &mut UiModel, vk: u16| {
             m.handle(
@@ -4430,8 +4676,8 @@ mod tests {
         let mut m = record_two_rows();
         m.record_status = recording(101);
         m.activate_target(Target::SwitcherRecordSafe(0));
-        let (_, h, rects) = compute_switcher_layout(&m, 1.0);
-        let card = crate::layout::record_confirm_card_rect(h);
+        let (w, h, rects) = compute_switcher_layout(&m, 1.0);
+        let card = crate::layout::record_confirm_card_rect(w, h);
         // The card's text area: inside the card, above its buttons.
         let (bx, by) = (card.x + 30.0, card.y + 20.0);
         assert_eq!(

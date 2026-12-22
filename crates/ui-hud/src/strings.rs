@@ -316,6 +316,9 @@ define_strings! {
     TIP_COVER = "Che màn hình đang chiếu" | "Cover the presented screen" | "遮挡演示画面" | "表示中の画面を隠す" | "발표 화면 가리기";
     TIP_UNCOVER = "Mở màn che" | "Remove the cover" | "取消遮挡" | "カーテンを開ける" | "가림 해제";
     TIP_MINIMIZE = "Thu nhỏ" | "Minimize" | "最小化" | "最小化" | "최소화";
+    TIP_PIN_WINDOW = "Ghim lên đầu danh sách" | "Pin to the top of the list" | "置顶到列表顶部" | "リストの先頭にピン留め" | "목록 맨 위에 고정";
+    TIP_UNPIN_WINDOW = "Bỏ ghim" | "Unpin" | "取消置顶" | "ピン留めを外す" | "고정 해제";
+    TIP_HIDE_APP = "Ẩn ứng dụng này xuống mục riêng tư" | "Move this app to the private list" | "将此应用移到私密列表" | "このアプリを非公開リストへ移動" | "이 앱을 비공개 목록으로 이동";
     TIP_HIDE_TO_TRAY = "Ẩn xuống khay hệ thống" | "Hide to the system tray" | "隐藏到系统托盘" | "システムトレイに隠す" | "시스템 트레이로 숨기기";
     PILL_BTN_SETTINGS = "Cài đặt" | "Settings" | "设置" | "設定" | "설정";
     PILL_RECORD_PAUSED = "Tạm dừng" | "Paused" | "已暂停" | "一時停止" | "일시 중지";
@@ -346,7 +349,8 @@ define_strings! {
     SWITCHER_MODE_SINGLE = "1 cửa sổ" | "1 window" | "1 个窗口" | "1 画面" | "창 1개";
     SWITCHER_MODE_SPLIT = "Chia đôi" | "Split" | "分屏" | "分割" | "분할";
     SWITCHER_BADGE_LIVE = "Đang chiếu" | "Live" | "演示中" | "表示中" | "발표 중";
-    SWITCHER_ADD_SECOND = "+2" | "+2" | "+2" | "+2" | "+2";
+    SWITCHER_GROUP_PINNED = "Đã ghim" | "Pinned" | "已置顶" | "ピン留め" | "고정됨";
+    SWITCHER_GROUP_OPEN = "Đang mở" | "Open windows" | "已打开的窗口" | "開いているウィンドウ" | "열린 창";
     SWITCHER_LOCKED_SECTION_TEMPLATE = "Đã khóa riêng tư ({n} cửa sổ ẩn khỏi phím số 1–9)" | "Private ({n} kept off keys 1–9)" | "私密（{n} 个窗口不分配 1–9 号键）" | "非公開 ({n} 件は 1–9 キーの対象外)" | "비공개(창 {n}개는 1–9 키에서 제외)";
     SWITCHER_SHOW_LOCKED = "Xem" | "Show" | "显示" | "表示" | "보기";
     SWITCHER_HIDE_LOCKED = "Ẩn" | "Hide" | "隐藏" | "隠す" | "숨김";

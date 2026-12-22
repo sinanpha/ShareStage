@@ -9,8 +9,8 @@ use windows::Win32::Foundation::{COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, EndPaint, GetMonitorInfoW,
-    InvalidateRect, MonitorFromWindow, ScreenToClient, SetWindowRgn, HDC, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, RGN_DIFF,
+    InvalidateRect, MonitorFromWindow, ScreenToClient, SetWindowRgn, UpdateWindow, HDC,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, RGN_DIFF,
 };
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
@@ -50,7 +50,7 @@ use crate::layout::{
     compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
     compute_pip_layout, compute_preview_flyout_layout, compute_switcher_layout,
     control_center_logical_width, fit_preview_flyout, hit_test, LayoutRect, DIALOG_ALONE_SIZE,
-    TITLEBAR_HEIGHT,
+    PILL_COMPACT_HEIGHT, SWITCHER_ROW_H, TITLEBAR_HEIGHT,
 };
 use crate::menu::{
     app_hinstance, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
@@ -182,6 +182,11 @@ struct HudShared {
     /// The bar-opacity slider is being dragged in the expanded window: the real bar is laid
     /// over the window's header (cut out of the window) so only the bar shows the value.
     opacity_preview: bool,
+    /// The open switcher lies over the bar, which is see-through until it closes (kept shown,
+    /// so its taskbar button does not come and go).
+    switcher_covers_bar: bool,
+    /// The open switcher keeps its right edge as its width changes (the bar's anchored edge).
+    switcher_right_anchored: bool,
 }
 
 struct HudStorage {
@@ -579,8 +584,13 @@ impl HudShared {
                 }
             }
             SurfaceKind::QuickSwitcher => {
+                self.model.pip_hovered = false;
                 post.invalidate_switcher = true;
                 post.sync_switcher_size = true;
+                if self.model.hover != prev_hover {
+                    post.sync_pip_flyout = true;
+                    post.invalidate_pip = true;
+                }
             }
             SurfaceKind::PipFlyout => post.invalidate_pip = true,
             SurfaceKind::PreviewFlyout => {}
@@ -647,6 +657,8 @@ impl HudWindowSet {
                 suppress_syschar: false,
                 capture_excluded: false,
                 opacity_preview: false,
+                switcher_covers_bar: false,
+                switcher_right_anchored: false,
             }),
             in_mut: Cell::new(false),
         });
@@ -1133,10 +1145,12 @@ impl HudWindowSet {
             s.model.clamp_scroll_y(max_scroll);
             let pill_tip_target_present = s.model.pill_tooltip().is_some()
                 && s.model.hover.is_some_and(|target| {
-                    compute_pill_layout(&s.model, s.pill.scale)
-                        .2
-                        .iter()
-                        .any(|r| r.target == target)
+                    let rects = if s.model.switcher_open {
+                        compute_switcher_layout(&s.model, s.switcher.scale).2
+                    } else {
+                        compute_pill_layout(&s.model, s.pill.scale).2
+                    };
+                    rects.iter().any(|r| r.target == target)
                 });
             if s.model.pill_tooltip().is_some() && !pill_tip_target_present {
                 s.model.hover = None;
@@ -1748,19 +1762,96 @@ fn open_switcher_in_mode_storage(storage: &Rc<HudStorage>, mode: SwitcherMode) {
     open_switcher_window(storage);
 }
 
+/// Where the switcher opens: over the bar's row, unfolding from it.
+struct SwitcherPlace {
+    /// The bar's row on screen (physical px).
+    bar: RECT,
+    work: (i32, i32, i32, i32),
+    scale: f32,
+    /// The bar itself is there (not in the tray, minimized or replaced by the full window).
+    covers_bar: bool,
+}
+
+fn switcher_place(storage: &Rc<HudStorage>) -> SwitcherPlace {
+    let (pill, cc, projecting) = unsafe {
+        let s = &*storage.inner.get();
+        (s.pill.hwnd, s.cc.hwnd, s.model.hdmi_enabled)
+    };
+    let from_window = cc_expanded_on_screen(storage);
+    let (bar, host) = if from_window {
+        // The full window's header is the bar's row.
+        let mut rc = RECT::default();
+        let _ = unsafe { GetWindowRect(cc, &mut rc) };
+        (rc, cc)
+    } else {
+        let (x, y, w, h) = pill_target_rect(storage, pill);
+        let rc = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        (rc, pill)
+    };
+    let (work, scale) = monitor_work_and_scale_for_hwnd(host);
+    let (main_work, main_scale) = primary_monitor_work_and_scale();
+    // Viewers would read the names of the open windows off the projected screen.
+    if projecting && work != main_work {
+        return SwitcherPlace {
+            bar: RECT::default(),
+            work: main_work,
+            scale: main_scale,
+            covers_bar: false,
+        };
+    }
+    let covers_bar =
+        !from_window && unsafe { IsWindowVisible(pill).as_bool() && !IsIconic(pill).as_bool() };
+    SwitcherPlace {
+        bar: RECT {
+            bottom: bar.top + (PILL_COMPACT_HEIGHT * scale).round() as i32,
+            ..bar
+        },
+        work,
+        scale,
+        covers_bar,
+    }
+}
+
+/// Whether a switcher `full_h` tall opens upwards from a bar row spanning `top..bottom`, and
+/// the room it has there: downwards unless it only fits (or fits better) the other way.
+fn switcher_direction(
+    full_h: i32,
+    (top, bottom): (i32, i32),
+    work: (i32, i32, i32, i32),
+) -> (bool, i32) {
+    let (below, above) = (work.3 - top, bottom - work.1);
+    if full_h <= below || below >= above {
+        (false, below)
+    } else {
+        (true, above)
+    }
+}
+
 fn open_switcher_window(storage: &Rc<HudStorage>) {
-    let (work, mon_scale) = primary_monitor_work_and_scale();
-    let (sw_hwnd, pip_hwnd, sw_w, sw_h) = {
-        let mut out = (HWND::default(), HWND::default(), 760, 240);
-        storage.with_mut(|s| {
-            s.switcher.scale = mon_scale;
+    let was_open = unsafe {
+        let s = &*storage.inner.get();
+        if s.switcher.hwnd.is_invalid() {
+            return;
+        }
+        IsWindowVisible(s.switcher.hwnd).as_bool()
+    };
+    let place = (!was_open).then(|| switcher_place(storage));
+    let (sw_hwnd, pip_hwnd) = storage
+        .with_mut(|s| {
             s.model.dialog = DialogState::None;
             if s.model.switcher_mode != SwitcherMode::Record {
                 s.model.on_switcher_hidden();
             }
             s.model.pip_hovered = false;
-            if !unsafe { IsWindowVisible(s.switcher.hwnd).as_bool() } {
+            if !was_open {
                 s.model.switcher_search = TextInputState::default();
+                s.model.switcher_scroll = 0.0;
+                s.model.switcher_open = true;
             }
             s.model.switcher_search.focused = true;
             s.model.privacy_add_input.focused = false;
@@ -1768,16 +1859,9 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
             s.model.keyboard_focus = Some(Target::SwitcherSearchInput);
             s.model.hover = None;
             s.model.pressed = None;
-            let (wf, hf, _) = compute_switcher_layout(&s.model, mon_scale);
-            out = (
-                s.switcher.hwnd,
-                s.pip.hwnd,
-                wf.round() as i32,
-                hf.round() as i32,
-            );
-        });
-        out
-    };
+            (s.switcher.hwnd, s.pip.hwnd)
+        })
+        .unwrap_or_default();
     // The switcher dismissed any dialog: one shown alone goes away with it.
     end_dialog_alone_if_closed(storage);
     if !pip_hwnd.is_invalid() && unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
@@ -1789,36 +1873,111 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
     if sw_hwnd.is_invalid() {
         return;
     }
-    let work_w = (work.2 - work.0).max(1);
-    let work_h = (work.3 - work.1).max(1);
-    let clamped_w = sw_w.min(work_w);
-    let clamped_h = sw_h.min(work_h);
-    let (x, y) = clamp_rect_origin(
-        work.0 + (work_w - clamped_w) / 2,
-        work.1 + (work_h - clamped_h) / 2,
-        clamped_w,
-        clamped_h,
-        work,
-    );
+    match &place {
+        Some(place) => place_switcher(storage, sw_hwnd, place),
+        None => sync_switcher_size(storage),
+    }
     unsafe {
-        let _ = SetWindowPos(
-            sw_hwnd,
-            Some(HWND_TOPMOST),
-            x,
-            y,
-            clamped_w,
-            clamped_h,
-            SWP_SHOWWINDOW,
-        );
         let _ = SetForegroundWindow(sw_hwnd);
         let _ = SetFocus(Some(sw_hwnd));
         let _ = InvalidateRect(Some(sw_hwnd), None, false);
     }
 }
 
-fn close_switcher_window(storage: &Rc<HudStorage>) {
-    let sw_hwnd = storage
+/// Shows the switcher at `place`, laid out for that screen.
+fn place_switcher(storage: &Rc<HudStorage>, sw_hwnd: HWND, place: &SwitcherPlace) {
+    let SwitcherPlace {
+        bar, work, scale, ..
+    } = *place;
+    let centred = bar.right <= bar.left;
+    let (x, y, w, h) = storage
         .with_mut(|s| {
+            s.model.switcher_max_h = None;
+            s.model.switcher_bar_bottom = false;
+            let (_, full_h, _) = compute_switcher_layout(&s.model, scale);
+            let (up, room) = if centred {
+                (false, work.3 - work.1)
+            } else {
+                switcher_direction(full_h.round() as i32, (bar.top, bar.bottom), work)
+            };
+            s.model.switcher_bar_bottom = up;
+            s.model.switcher_max_h = Some(room as f32 / scale);
+            s.switcher_right_anchored = !centred && bar.left + bar.right > work.0 + work.2;
+            let (w, h, _) = compute_switcher_layout(&s.model, scale);
+            let w = (w.round() as i32).min((work.2 - work.0).max(1));
+            let h = (h.round() as i32).min((work.3 - work.1).max(1));
+            let (x, y) = if centred {
+                ((work.0 + work.2 - w) / 2, (work.1 + work.3 - h) / 2)
+            } else {
+                (
+                    if s.switcher_right_anchored {
+                        bar.right - w
+                    } else {
+                        bar.left
+                    },
+                    if up { bar.bottom - h } else { bar.top },
+                )
+            };
+            let (x, y) = clamp_rect_origin(x, y, w, h, work);
+            (x, y, w, h)
+        })
+        .unwrap_or_default();
+    unsafe {
+        // Moved first: going to a screen with another DPI makes Windows resize the window.
+        let _ = SetWindowPos(sw_hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        storage.with_mut(|s| s.switcher.scale = scale);
+        let _ = SetWindowPos(sw_hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
+        let _ = InvalidateRect(Some(sw_hwnd), None, false);
+        let _ = UpdateWindow(sw_hwnd);
+    }
+    // Painted: the bar under it can go without the screen showing a gap.
+    storage.with_mut(|s| s.switcher_covers_bar = place.covers_bar);
+    sync_pill_size(storage);
+}
+
+/// After the open switcher was dragged by its grip, the bar under it is there too.
+fn carry_bar_with_switcher(storage: &Rc<HudStorage>) {
+    let (sw, pill, covers, from_right, from_bottom) = {
+        let s = unsafe { &*storage.inner.get() };
+        (
+            s.switcher.hwnd,
+            s.pill.hwnd,
+            s.switcher_covers_bar,
+            s.switcher_right_anchored,
+            s.model.switcher_bar_bottom,
+        )
+    };
+    let mut rc = RECT::default();
+    if !covers || unsafe { GetWindowRect(sw, &mut rc) }.is_err() {
+        return;
+    }
+    let at = |w: i32, h: i32| {
+        let x = if from_right { rc.right - w } else { rc.left };
+        let y = if from_bottom { rc.bottom - h } else { rc.top };
+        let (work, _) = monitor_work_and_scale_for_hwnd(sw);
+        clamp_rect_origin(x, y, w, h, work)
+    };
+    let (w, h) = client_size_i32(pill);
+    let (x, y) = at(w, h);
+    unsafe {
+        // Going to a screen with another DPI resizes the bar.
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(pill, None, x, y, 0, 0, flags);
+    }
+    let (w, h) = client_size_i32(pill);
+    let (x, y) = at(w, h);
+    storage.with_mut(|s| {
+        let scale = s.pill.scale;
+        s.set_pill_place(x, y, w, scale);
+        s.model.config.general.pill_position = s.pill_logical_pos;
+    });
+    sync_pill_size(storage);
+}
+
+fn close_switcher_window(storage: &Rc<HudStorage>) {
+    let (sw_hwnd, pill_hwnd, covered) = storage
+        .with_mut(|s| {
+            let covered = s.switcher_covers_bar;
             s.model.on_switcher_hidden();
             s.model.switcher_mode = SwitcherMode::Present;
             s.model.switcher_search.focused = false;
@@ -1827,9 +1986,19 @@ fn close_switcher_window(storage: &Rc<HudStorage>) {
             s.model.dialog = DialogState::None;
             s.model.hover = None;
             s.model.pressed = None;
-            s.switcher.hwnd
+            s.model.switcher_open = false;
+            s.switcher_covers_bar = false;
+            (s.switcher.hwnd, s.pill.hwnd, covered)
         })
         .unwrap_or_default();
+    if covered {
+        // The bar is back before the switcher over it goes.
+        sync_pill_size(storage);
+        unsafe {
+            let _ = InvalidateRect(Some(pill_hwnd), None, false);
+            let _ = UpdateWindow(pill_hwnd);
+        }
+    }
     if !sw_hwnd.is_invalid() && unsafe { IsWindowVisible(sw_hwnd).as_bool() } {
         unsafe {
             let _ = ShowWindow(sw_hwnd, SW_HIDE);
@@ -1881,12 +2050,16 @@ fn sync_pill_size(storage: &Rc<HudStorage>) {
     sync_cc_width(storage);
     let (hwnd, opacity) = {
         let s = unsafe { &*storage.inner.get() };
-        (s.pill.hwnd, s.model.pill_opacity())
+        let opacity = (!s.switcher_covers_bar).then(|| s.model.pill_opacity());
+        (s.pill.hwnd, opacity)
     };
     if hwnd.is_invalid() {
         return;
     }
-    apply_window_opacity(hwnd, opacity);
+    match opacity {
+        Some(percent) => apply_window_opacity(hwnd, percent),
+        None => apply_window_alpha(hwnd, 0),
+    }
     if unsafe { IsIconic(hwnd).as_bool() } {
         return;
     }
@@ -1992,7 +2165,10 @@ fn opacity_alpha(percent: u8) -> u8 {
 
 /// Makes `hwnd` see-through at `percent` opacity (a layered window), or opaque again at 100 %.
 fn apply_window_opacity(hwnd: HWND, percent: u8) {
-    let alpha = opacity_alpha(percent);
+    apply_window_alpha(hwnd, opacity_alpha(percent));
+}
+
+fn apply_window_alpha(hwnd: HWND, alpha: u8) {
     unsafe {
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         let layered = ex & WS_EX_LAYERED.0 != 0;
@@ -2040,7 +2216,22 @@ fn sync_switcher_size(storage: &Rc<HudStorage>) {
     }
     let cur_w = cur_rc.right - cur_rc.left;
     let cur_h = cur_rc.bottom - cur_rc.top;
-    let (nx, ny) = clamp_rect_origin(cur_rc.left, cur_rc.top, target_w, target_h, work);
+    // The bar's row keeps its place: the window grows and shrinks away from it.
+    let (from_right, from_bottom) = {
+        let s = unsafe { &*storage.inner.get() };
+        (s.switcher_right_anchored, s.model.switcher_bar_bottom)
+    };
+    let x = if from_right {
+        cur_rc.right - target_w
+    } else {
+        cur_rc.left
+    };
+    let y = if from_bottom {
+        cur_rc.bottom - target_h
+    } else {
+        cur_rc.top
+    };
+    let (nx, ny) = clamp_rect_origin(x, y, target_w, target_h, work);
     if cur_rc.left != nx || cur_rc.top != ny || cur_w != target_w || cur_h != target_h {
         unsafe {
             let _ = SetWindowPos(
@@ -2057,15 +2248,24 @@ fn sync_switcher_size(storage: &Rc<HudStorage>) {
 }
 
 fn sync_pip_flyout(storage: &Rc<HudStorage>) {
-    let (pill_hwnd, pip_hwnd, switcher_hwnd, pip_hovered, scale, tip) = {
+    let (pill_hwnd, pip_hwnd, switcher_open, pip_hovered, scale, tip) = {
         let s = unsafe { &*storage.inner.get() };
         let tip = s.model.pill_tooltip().zip(s.model.hover);
+        // While the switcher is open it is the bar: hints go to its buttons, and the picture
+        // of what is on stage stays away (it would cover the list).
+        let open =
+            !s.switcher.hwnd.is_invalid() && unsafe { IsWindowVisible(s.switcher.hwnd).as_bool() };
+        let (hwnd, scale) = if open {
+            (s.switcher.hwnd, s.switcher.scale)
+        } else {
+            (s.pill.hwnd, s.pill.scale)
+        };
         (
-            s.pill.hwnd,
+            hwnd,
             s.pip.hwnd,
-            s.switcher.hwnd,
-            s.model.pip_hovered,
-            s.pill.scale,
+            open,
+            s.model.pip_hovered && !open,
+            scale,
             tip,
         )
     };
@@ -2073,12 +2273,8 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
         return;
     }
     let pill_visible = !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() };
-    // The pointer often still rests on the pill's status dot right after "Chọn cửa sổ…"
-    // opens the switcher; the flyout would then cover the search box.
-    let switcher_open =
-        !switcher_hwnd.is_invalid() && unsafe { IsWindowVisible(switcher_hwnd).as_bool() };
     let tip = if pip_hovered { None } else { tip };
-    if (!pip_hovered && tip.is_none()) || !pill_visible || switcher_open {
+    if (!pip_hovered && tip.is_none()) || !pill_visible {
         if unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
             unsafe {
                 let _ = ShowWindow(pip_hwnd, SW_HIDE);
@@ -2106,15 +2302,19 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
 
     // A hover hint: small, centered under the button it names.
     let (w, h, x, y) = if let Some((text, target)) = tip {
-        let btn_cx = {
+        let btn = {
             let s = unsafe { &*storage.inner.get() };
-            compute_pill_layout(&s.model, scale)
-                .2
+            let rects = if switcher_open {
+                compute_switcher_layout(&s.model, scale).2
+            } else {
+                compute_pill_layout(&s.model, scale).2
+            };
+            rects
                 .iter()
-                .find(|r| r.target == target)
-                .map(|r| (r.rect.x + r.rect.width / 2.0).round() as i32)
+                .find(|r| r.target == target && r.rect.height > 0.0)
+                .map(|r| r.rect)
         };
-        let Some(btn_cx) = btn_cx else {
+        let Some(btn) = btn else {
             storage.with_mut(|s| {
                 if s.model.hover == Some(target) {
                     s.model.hover = None;
@@ -2130,13 +2330,19 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
         };
         let (tw, th) = tooltip_size(&text, scale);
         let (tw, th) = (tw as i32, th as i32);
-        let (x, y) = clamp_rect_origin(
-            pill_rc.left + btn_cx - tw / 2,
-            below_or_above(th),
-            tw,
-            th,
-            work,
-        );
+        let btn_cx = (btn.x + btn.width / 2.0).round() as i32;
+        let y = if switcher_open {
+            // Under the button; over it for the bottom row of an upward-opened switcher.
+            let under = pill_rc.top + (btn.y + btn.height).round() as i32 + gap / 2;
+            if under + th <= pill_rc.bottom.min(work.3) {
+                under
+            } else {
+                pill_rc.top + btn.y.round() as i32 - gap / 2 - th
+            }
+        } else {
+            below_or_above(th)
+        };
+        let (x, y) = clamp_rect_origin(pill_rc.left + btn_cx - tw / 2, y, tw, th, work);
         (tw, th, x, y)
     } else {
         let (wf, hf, _) = compute_pip_layout(scale);
@@ -2634,6 +2840,10 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
         }
     }
 
+    // First: a button of the unfolded bar folds it before the window changes form.
+    if post.close_switcher {
+        close_switcher_window(storage);
+    }
     if post.close_control_center {
         hide_main(storage);
     }
@@ -2672,9 +2882,6 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
     }
     if let Some(target) = post.open_choice_menu {
         show_choice_menu(storage, target);
-    }
-    if post.close_switcher {
-        close_switcher_window(storage);
     }
     if post.toggle_pill {
         if main_shown(storage) {
@@ -2963,6 +3170,36 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 })
                 .unwrap_or(false);
             LRESULT(if is_caption { HTCAPTION } else { HTCLIENT } as isize)
+        }
+        // The bar's row in the open switcher: its empty space (the grip) drags the window.
+        WM_NCHITTEST if kind == SurfaceKind::QuickSwitcher => {
+            let (sx, sy) = lparam_xy(lp);
+            let mut pt = POINT { x: sx, y: sy };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let on_grip = storage
+                .with_mut(|s| {
+                    if s.model.dialog != DialogState::None || s.model.record_confirm.is_some() {
+                        return false;
+                    }
+                    let (_, h) = client_size_f32(hwnd);
+                    let row_h = PILL_COMPACT_HEIGHT * s.switcher.scale;
+                    let y = pt.y as f32;
+                    let in_row = if s.model.switcher_bar_bottom {
+                        y >= h - row_h
+                    } else {
+                        y < row_h
+                    };
+                    in_row && {
+                        let rects = s.layout_rects_for_hwnd(SurfaceKind::QuickSwitcher);
+                        hit_test(&rects, pt.x as f32, y).is_none()
+                    }
+                })
+                .unwrap_or(false);
+            LRESULT(if on_grip { HTCAPTION } else { HTCLIENT } as isize)
+        }
+        WM_EXITSIZEMOVE if kind == SurfaceKind::QuickSwitcher => {
+            carry_bar_with_switcher(&storage);
+            LRESULT(0)
         }
         WM_GETMINMAXINFO
             if kind == SurfaceKind::ControlCenter
@@ -3438,6 +3675,26 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         delta,
                         max_scroll_y,
                     },
+                    &mut post,
+                );
+            });
+            apply_post_actions(&storage, post);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL if kind == SurfaceKind::QuickSwitcher => {
+            let raw_delta = ((wp.0 >> 16) as u16 as i16) as f32;
+            // The wheel reports the pointer in screen coordinates.
+            let (sx, sy) = lparam_xy(lp);
+            let mut pt = POINT { x: sx, y: sy };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let mut post = PostActions::default();
+            storage.with_mut(|s| {
+                let delta = -(raw_delta / 120.0) * 2.0 * SWITCHER_ROW_H;
+                s.dispatch_ui_event(kind, UiEvent::SwitcherScroll(delta), &mut post);
+                // Another row is under the pointer now.
+                s.dispatch_ui_event(
+                    kind,
+                    UiEvent::MouseMove(pt.x as f32, pt.y as f32),
                     &mut post,
                 );
             });
@@ -4672,6 +4929,211 @@ mod tests {
         }
         hud.show_pill();
         assert!(unsafe { IsWindowVisible(pill).as_bool() });
+    }
+
+    #[test]
+    fn the_switcher_opens_to_the_side_that_has_room() {
+        let work = (0, 0, 1920, 1032);
+        // Down when it fits, whatever is above.
+        assert_eq!(switcher_direction(600, (300, 336), work), (false, 732));
+        // At the bottom of the screen: up.
+        assert_eq!(switcher_direction(600, (980, 1016), work), (true, 1016));
+        // Fits neither way: the roomier side, and the list shrinks to it.
+        assert_eq!(switcher_direction(900, (400, 436), work), (false, 632));
+        assert_eq!(switcher_direction(900, (600, 636), work), (true, 636));
+    }
+
+    #[cfg(feature = "win-integration")]
+    fn window_rect(hwnd: HWND) -> RECT {
+        let mut rc = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut rc) }.expect("GetWindowRect");
+        rc
+    }
+
+    /// The bar's window alpha (255 when it is not layered).
+    #[cfg(feature = "win-integration")]
+    fn window_alpha(hwnd: HWND) -> u8 {
+        let mut alpha = 255u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        unsafe {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_LAYERED.0 != 0 {
+                GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags))
+                    .expect("GetLayeredWindowAttributes");
+            }
+        }
+        alpha
+    }
+
+    /// Puts the bar at a corner of its work area and opens the switcher from it.
+    #[cfg(feature = "win-integration")]
+    fn hud_with_bar_at(right: bool, bottom: bool) -> (HudWindowSet, HWND, HWND) {
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let (pill, switcher) = {
+            let s = unsafe { &*hud.storage.inner.get() };
+            (s.pill.hwnd, s.switcher.hwnd)
+        };
+        hud.show_pill();
+        let (work, _) = monitor_work_and_scale_for_hwnd(pill);
+        let (w, h) = client_size_i32(pill);
+        hud.storage.with_mut(|s| {
+            let scale = s.pill.scale;
+            let x = if right { work.2 - w - 40 } else { work.0 + 40 };
+            let y = if bottom { work.3 - h - 40 } else { work.1 + 40 };
+            s.set_pill_place(x, y, w, scale);
+        });
+        sync_pill_size(&hud.storage);
+        (hud, pill, switcher)
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn the_switcher_unfolds_from_the_bar_and_folds_back_into_it() {
+        for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut hud, pill, switcher) = hud_with_bar_at(right, bottom);
+            let bar = window_rect(pill);
+            hud.open_switcher();
+            let open = window_rect(switcher);
+            let at = format!("right={right} bottom={bottom}");
+            assert_eq!(hud.model().switcher_bar_bottom, bottom, "{at}");
+            if right {
+                assert_eq!(open.right, bar.right, "{at}");
+            } else {
+                assert_eq!(open.left, bar.left, "{at}");
+            }
+            if bottom {
+                assert_eq!(open.bottom, bar.bottom, "{at}");
+            } else {
+                assert_eq!(open.top, bar.top, "{at}");
+            }
+            // One window to look at; the bar stays shown (its taskbar button does not flicker).
+            assert_eq!(window_alpha(pill), 0, "{at}");
+            assert!(unsafe { IsWindowVisible(pill) }.as_bool());
+
+            // Shorter in the other tab or taller again: the bar's row does not move.
+            hud.model_mut().config.privacy.switcher_show_blocked = false;
+            hud.invalidate_all();
+            let shorter = window_rect(switcher);
+            if bottom {
+                assert_eq!(shorter.bottom, bar.bottom, "{at}");
+            } else {
+                assert_eq!(shorter.top, bar.top, "{at}");
+            }
+            assert_eq!(
+                window_alpha(pill),
+                0,
+                "a refresh keeps the bar out of sight"
+            );
+
+            hud.close_switcher();
+            assert!(!unsafe { IsWindowVisible(switcher) }.as_bool());
+            assert_eq!(window_rect(pill), bar, "{at}");
+            assert_eq!(
+                window_alpha(pill),
+                opacity_alpha(hud.model().pill_opacity()),
+                "{at}"
+            );
+            assert!(!hud.model().switcher_open);
+        }
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn dragging_the_open_switcher_takes_the_bar_along() {
+        let (mut hud, pill, switcher) = hud_with_bar_at(false, false);
+        hud.open_switcher();
+        let rc = window_rect(switcher);
+        // The grip drags the window; a button and the list do not.
+        let hit = |x: i32, y: i32| unsafe {
+            let at = LPARAM((((y & 0xFFFF) << 16) | (x & 0xFFFF)) as isize);
+            SendMessageW(switcher, WM_NCHITTEST, None, Some(at)).0
+        };
+        let scale = unsafe { (*hud.storage.inner.get()).switcher.scale };
+        let px = |v: f32| (v * scale) as i32;
+        assert_eq!(
+            hit(rc.left + px(6.0), rc.top + px(18.0)),
+            HTCAPTION as isize
+        );
+        assert_eq!(
+            hit(rc.left + px(60.0), rc.top + px(18.0)),
+            HTCLIENT as isize
+        );
+        assert_eq!(
+            hit(rc.left + px(60.0), rc.top + px(300.0)),
+            HTCLIENT as isize
+        );
+
+        unsafe {
+            SetWindowPos(
+                switcher,
+                None,
+                rc.left + 60,
+                rc.top + 24,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .expect("SetWindowPos");
+            SendMessageW(switcher, WM_EXITSIZEMOVE, None, None);
+        }
+        hud.close_switcher();
+        let bar = window_rect(pill);
+        // The bar's place is kept in logical units: a physical pixel may be rounded off.
+        assert!((bar.left - rc.left - 60).abs() <= 1 && (bar.top - rc.top - 24).abs() <= 1);
+        assert_eq!(
+            hud.model().config.general.pill_position,
+            hud.pill_logical_position()
+        );
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn the_wheel_scrolls_the_switcher_list() {
+        let (mut hud, _, switcher) = hud_with_bar_at(false, false);
+        let entry = hud.model().windows[0].clone();
+        hud.model_mut().windows = (0..40)
+            .map(|i| {
+                let mut e = entry.clone();
+                e.info.id = core_domain::WindowId(5000 + i);
+                e
+            })
+            .collect();
+        hud.open_switcher();
+        let wheel = |notches: i16| unsafe {
+            let delta = WPARAM(((notches * 120) as u16 as usize) << 16);
+            SendMessageW(switcher, WM_MOUSEWHEEL, Some(delta), Some(LPARAM(0)));
+        };
+        wheel(-1);
+        assert_eq!(hud.model().switcher_scroll, 2.0 * SWITCHER_ROW_H);
+        wheel(1);
+        assert_eq!(hud.model().switcher_scroll, 0.0);
+        wheel(-1);
+        hud.close_switcher();
+        hud.open_switcher();
+        assert_eq!(hud.model().switcher_scroll, 0.0, "opens at the top");
+        hud.close_switcher();
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn the_switcher_stays_whole_with_the_bar_in_the_tray() {
+        let (mut hud, pill, switcher) = hud_with_bar_at(true, true);
+        hud.hide_to_tray();
+        hud.open_switcher();
+        assert!(unsafe { IsWindowVisible(switcher) }.as_bool());
+        assert!(!unsafe { IsWindowVisible(pill) }.as_bool());
+        hud.close_switcher();
+        assert!(
+            !unsafe { IsWindowVisible(pill) }.as_bool(),
+            "back to the tray, as before"
+        );
+        hud.show_pill();
+        assert_eq!(
+            window_alpha(pill),
+            opacity_alpha(hud.model().pill_opacity())
+        );
     }
 
     #[cfg(feature = "win-integration")]

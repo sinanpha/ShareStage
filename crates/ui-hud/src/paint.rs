@@ -12,12 +12,14 @@ use crate::gfx::{
 };
 use crate::layout::{
     compute_control_center_layout, compute_pip_layout, compute_switcher_layout, dialog_card_rect,
-    nav_logical_width, record_confirm_card_rect, LayoutRect, NAV_TOP, PILL_COMPACT_GRIP_W,
-    PILL_COMPACT_GRIP_X, PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W, SWITCHER_HINT_ROW_H,
-    SWITCHER_OUTPUT_ROW_H, SWITCHER_SAVED_LINE_MID, TITLEBAR_HEIGHT,
+    nav_logical_width, record_confirm_card_rect, switcher_plan, switcher_row_parts, LayoutRect,
+    SwitcherHeading, SwitcherItem, SwitcherPlan, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X,
+    PILL_GRIP_W, PILL_GRIP_X, SETTINGS_RECORD_BTN_W, SWITCHER_FOOTER_H, SWITCHER_GROUP_H,
+    SWITCHER_OUTPUT_ROW_H, SWITCHER_ROW_BTN, SWITCHER_SAVED_LINE_MID, TITLEBAR_HEIGHT,
 };
 use crate::model::{
-    ControlCenterTab, DialogState, RecordUiStatus, SwitcherMode, Target, UiModel, HOTKEY_ACTION_IDS,
+    ControlCenterTab, DialogState, PickerWindowEntry, RecordUiStatus, SwitcherMode, Target,
+    UiModel, HOTKEY_ACTION_IDS,
 };
 use crate::preview::{placeholder_text, PreviewState};
 use crate::strings;
@@ -74,6 +76,8 @@ const GLYPH_SETTINGS: char = '\u{E713}';
 const GLYPH_SEARCH: char = '\u{E721}';
 const GLYPH_LOCK: char = '\u{E72E}';
 const GLYPH_CHEVRON_DOWN: char = '\u{E70D}';
+const GLYPH_CHEVRON_UP: char = '\u{E70E}';
+const GLYPH_SPLIT: char = '\u{E89A}';
 const GLYPH_PIN: char = '\u{E718}';
 const GLYPH_PINNED: char = '\u{E840}';
 const GLYPH_PAUSE: char = '\u{E769}';
@@ -491,7 +495,8 @@ fn paint_record_confirm_card(
     let Some((title, sub, yes_label)) = confirm_card_text(model) else {
         return;
     };
-    let card_l = record_confirm_card_rect(pm.height() as f32 / cx.scale);
+    let card_l =
+        record_confirm_card_rect(pm.width() as f32 / cx.scale, pm.height() as f32 / cx.scale);
     let card = cx.snap(card_l.x, card_l.y, card_l.width, card_l.height);
     let foot = cx.snap(
         card_l.x,
@@ -2835,7 +2840,11 @@ fn paint_pill_controls(
         draw_glyph_centered(
             pm,
             cx.fs(10.0),
-            GLYPH_CHEVRON_DOWN,
+            if model.switcher_open {
+                GLYPH_CHEVRON_UP
+            } else {
+                GLYPH_CHEVRON_DOWN
+            },
             dot_r.x + dot_r.width - cx.px(12.0),
             mid_y,
             cx.pal.text2,
@@ -3400,7 +3409,9 @@ pub fn paint_quick_switcher(
         scale,
         record_thumb_state,
     );
-    let cx = PaintCtx::new(theme, model, scale);
+    let mut cx = PaintCtx::new(theme, model, scale);
+    // The list draws its own ring, cut to the part of it on screen.
+    cx.keyboard_focus = cx.keyboard_focus.filter(|t| !t.is_in_switcher_list());
     draw_focus_ring(pm, &cx, rects);
 }
 
@@ -3603,6 +3614,455 @@ fn draw_mode_tabs(
     }
 }
 
+/// The heading above the list: the group its first visible row is in.
+fn paint_switcher_heading(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    model: &UiModel,
+    plan: &SwitcherPlan,
+) {
+    let mid = cx.px(plan.heading_y + SWITCHER_GROUP_H * 0.5);
+    match plan.heading {
+        SwitcherHeading::Pinned => draw_group_heading(
+            pm,
+            cx,
+            mid,
+            plan.logical_w,
+            strings::SWITCHER_GROUP_PINNED.get(),
+        ),
+        SwitcherHeading::Open => draw_group_heading(
+            pm,
+            cx,
+            mid,
+            plan.logical_w,
+            strings::SWITCHER_GROUP_OPEN.get(),
+        ),
+        SwitcherHeading::Locked => {
+            draw_locked_heading(pm, cx, model, mid, cx.px(plan.logical_w - 16.0));
+        }
+    }
+}
+
+fn draw_group_heading(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    mid_y: f32,
+    logical_w: f32,
+    text: &str,
+) {
+    let fs = cx.fs(FS_CAPTION);
+    let fitted = fit_text(FontFace::SemiBold, fs, text, cx.px(logical_w - 32.0));
+    text_mid(
+        pm,
+        FontFace::SemiBold,
+        fs,
+        cx.px(16.0),
+        mid_y,
+        &fitted,
+        cx.pal.text2,
+    );
+}
+
+fn draw_locked_heading(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    model: &UiModel,
+    mid_y: f32,
+    right: f32,
+) {
+    let fs = cx.fs(FS_CAPTION);
+    draw_glyph_centered(
+        pm,
+        cx.fs(12.0),
+        GLYPH_PRIVACY,
+        cx.px(22.0),
+        mid_y,
+        cx.pal.text2,
+    );
+    let x = cx.px(34.0);
+    let text = strings::switcher_locked_section(model.filtered_blocked_windows().len());
+    let fitted = fit_text(FontFace::SemiBold, fs, &text, (right - x).max(20.0));
+    text_mid(pm, FontFace::SemiBold, fs, x, mid_y, &fitted, cx.pal.text2);
+}
+
+/// A row's two lines: the window's title, and its app under it.
+fn draw_row_text(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    entry: &PickerWindowEntry,
+    row: RectF,
+    x: f32,
+    right: f32,
+    ink: Rgba,
+) {
+    let max_w = (right - x).max(20.0);
+    let app = entry.info.process_name.trim();
+    let mid = row.y + row.height * 0.5;
+    let (title_mid, app_mid) = if app.is_empty() {
+        (mid, mid)
+    } else {
+        (mid - cx.px(8.0), mid + cx.px(9.0))
+    };
+    let (tfs, afs) = (cx.fs(FS_BODY), cx.fs(FS_CAPTION));
+    let title = fit_text(FontFace::Regular, tfs, &entry.info.title, max_w);
+    text_mid(pm, FontFace::Regular, tfs, x, title_mid, &title, ink);
+    let app = fit_text(FontFace::Regular, afs, app, max_w);
+    text_mid(pm, FontFace::Regular, afs, x, app_mid, &app, cx.pal.text2);
+}
+
+/// The scrolling list. It draws on just the list's rows of the surface, so whatever is
+/// scrolled past its edges is cut there.
+fn paint_switcher_list(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    model: &UiModel,
+    plan: &SwitcherPlan,
+) {
+    let view = cx.snap(0.0, plan.list_y, plan.logical_w, plan.list_h);
+    let (w, top) = (pm.width(), (view.y as u32).min(pm.height()));
+    let bottom = ((view.y + view.height) as u32).min(pm.height());
+    let row_bytes = w as usize * 4;
+    let bytes = &mut pm.data_mut()[top as usize * row_bytes..bottom as usize * row_bytes];
+    let Some(mut layer) = PixmapMut::from_bytes(bytes, w, bottom - top) else {
+        return;
+    };
+    let pm = &mut layer;
+
+    let safe = model.filtered_safe_windows();
+    let locked = model.filtered_blocked_windows();
+    let parts = switcher_row_parts(model.switcher_mode, plan.logical_w);
+    let bfs = cx.fs(FS_BODY);
+    let cfs = cx.fs(FS_CAPTION);
+    let rad = RADIUS_CONTROL * cx.scale;
+    let btn = SWITCHER_ROW_BTN;
+    // What the focus ring may go around, where it is drawn.
+    let mut rings: Vec<LayoutRect> = Vec::new();
+
+    for &(item, y, h) in &plan.items {
+        let line_y = plan.list_y + y - plan.scroll;
+        if line_y + h <= plan.list_y || line_y >= plan.list_y + plan.list_h {
+            continue;
+        }
+        let at = |x: f32, dy: f32, w: f32, h: f32| {
+            let mut r = cx.snap(x, line_y + dy, w, h);
+            r.y -= view.y;
+            r
+        };
+        let mut ring = |target: Target, rect: RectF| {
+            rings.push(LayoutRect {
+                target,
+                rect,
+                focusable: true,
+            });
+        };
+        let line = at(parts.row_x, 1.0, parts.row_right - parts.row_x, h - 2.0);
+        let mid_y = line.y + line.height * 0.5;
+        match item {
+            SwitcherItem::OpenHeading => draw_group_heading(
+                pm,
+                cx,
+                mid_y,
+                plan.logical_w,
+                strings::SWITCHER_GROUP_OPEN.get(),
+            ),
+            SwitcherItem::Empty => {
+                let msg = fit_text(
+                    FontFace::Regular,
+                    bfs,
+                    strings::SWITCHER_EMPTY.get(),
+                    line.width,
+                );
+                draw_text_centered(pm, FontFace::Regular, bfs, &msg, line, cx.pal.text2);
+            }
+            SwitcherItem::LockedHeading => {
+                fill_rect(
+                    pm,
+                    at(16.0, 2.0, plan.logical_w - 32.0, 1.0 / cx.scale),
+                    cx.pal.divider,
+                );
+                let toggle = at(plan.logical_w - 16.0 - 88.0, 6.0, 88.0, 28.0);
+                let has_toggle = !model.is_searching_switcher();
+                let right = if has_toggle {
+                    toggle.x - cx.px(10.0)
+                } else {
+                    cx.px(plan.logical_w - 16.0)
+                };
+                draw_locked_heading(pm, cx, model, mid_y, right);
+                if has_toggle {
+                    let label = if model.show_blocked_in_switcher() {
+                        strings::SWITCHER_HIDE_LOCKED.get()
+                    } else {
+                        strings::SWITCHER_SHOW_LOCKED.get()
+                    };
+                    let target = Target::SwitcherToggleBlocked;
+                    draw_button(pm, cx, toggle, label, ButtonKind::Secondary, target);
+                    ring(target, toggle);
+                }
+            }
+            SwitcherItem::Locked(j) => {
+                let Some(entry) = locked.get(j) else { continue };
+                let target = Target::SwitcherUnlockBlocked(j);
+                let unlock = at(
+                    plan.logical_w - 16.0 - BUTTON_MIN_WIDTH,
+                    (h - BUTTON_HEIGHT) * 0.5,
+                    BUTTON_MIN_WIDTH,
+                    BUTTON_HEIGHT,
+                );
+                draw_glyph_centered(
+                    pm,
+                    cx.fs(13.0),
+                    GLYPH_LOCK,
+                    line.x + cx.px(19.0),
+                    mid_y,
+                    cx.pal.text2,
+                );
+                draw_row_text(
+                    pm,
+                    cx,
+                    entry,
+                    line,
+                    line.x + cx.px(40.0),
+                    unlock.x - cx.px(10.0),
+                    cx.pal.text2,
+                );
+                draw_button(
+                    pm,
+                    cx,
+                    unlock,
+                    strings::SWITCHER_TEMP_UNLOCK.get(),
+                    ButtonKind::Secondary,
+                    target,
+                );
+                ring(target, unlock);
+            }
+            SwitcherItem::Safe(i) => {
+                let Some(entry) = safe.get(i) else { continue };
+                let target = Target::SwitcherSelectSafe(i);
+                let record_tab = model.switcher_mode == SwitcherMode::Record;
+                let is_rec_row =
+                    record_tab && model.record_status.active_hwnd() == Some(entry.info.id);
+                let is_live = !record_tab && (entry.is_active_primary || entry.is_active_secondary);
+                let of_row = |t: Option<Target>| t.and_then(Target::switcher_row) == Some(i);
+                let pointed = of_row(model.hover);
+                let shows_buttons = pointed || of_row(cx.keyboard_focus);
+
+                if is_live {
+                    let [r, g, b, _] = cx.accent;
+                    fill_rounded_rect(pm, line, rad, [r, g, b, 36]);
+                } else if is_rec_row {
+                    let [r, g, b, _] = RECORD_RED;
+                    fill_rounded_rect(pm, line, rad, [r, g, b, 36]);
+                }
+                if cx.is_pressed(target) && !record_tab {
+                    fill_rounded_rect(pm, line, rad, cx.pal.pressed);
+                } else if pointed {
+                    fill_rounded_rect(pm, line, rad, cx.pal.hover);
+                }
+                if !record_tab {
+                    let g = cx.px(2.0).max(2.0);
+                    ring(
+                        target,
+                        RectF {
+                            x: line.x + g,
+                            y: line.y + g,
+                            width: line.width - 2.0 * g,
+                            height: line.height - 2.0 * g,
+                        },
+                    );
+                }
+
+                // Keys 1–9 pick the first nine rows.
+                if i < 9 {
+                    let side = cx.px(22.0);
+                    let num = RectF {
+                        x: line.x + cx.px(8.0),
+                        y: (mid_y - side * 0.5).round(),
+                        width: side,
+                        height: side,
+                    };
+                    stroke_rounded_rect_inset(pm, num, rad, cx.pal.control_stroke);
+                    draw_text_centered(
+                        pm,
+                        FontFace::Regular,
+                        cfs,
+                        &(i + 1).to_string(),
+                        num,
+                        cx.pal.text2,
+                    );
+                }
+
+                // The badge takes the place of the row's icon buttons until they show.
+                let icons_x = if record_tab {
+                    parts.hide_x
+                } else {
+                    parts.hide_x + 2.0
+                };
+                let mut text_right = cx.px(icons_x) - cx.px(8.0);
+                let badge = if is_live {
+                    Some((
+                        strings::SWITCHER_BADGE_LIVE.get(),
+                        cx.accent,
+                        cx.pal.text_on_accent,
+                    ))
+                } else if is_rec_row {
+                    let (text, bg, fg) = record_row_badge(model);
+                    Some((text.get(), bg, fg))
+                } else {
+                    None
+                };
+                if let Some((text, bg, fg)) = badge {
+                    let (bw, bh) = (
+                        text_width(FontFace::SemiBold, cfs, text) + cx.px(14.0),
+                        cx.px(22.0),
+                    );
+                    let right = if record_tab {
+                        cx.px(parts.action_x)
+                    } else {
+                        line.x + line.width
+                    };
+                    let r = RectF {
+                        x: (right - cx.px(8.0) - bw).round(),
+                        y: (mid_y - bh * 0.5).round(),
+                        width: bw,
+                        height: bh,
+                    };
+                    text_right = text_right.min(r.x - cx.px(8.0));
+                    if !shows_buttons {
+                        fill_rounded_rect(pm, r, rad, bg);
+                        draw_text_centered(pm, FontFace::SemiBold, cfs, text, r, fg);
+                    }
+                }
+                draw_row_text(
+                    pm,
+                    cx,
+                    entry,
+                    line,
+                    line.x + cx.px(40.0),
+                    text_right,
+                    cx.pal.text,
+                );
+
+                let btn_y = (h - btn) * 0.5;
+                if shows_buttons {
+                    let hide = Target::SwitcherQuickHide(i);
+                    let hide_r = at(parts.hide_x + 2.0, btn_y, btn, btn);
+                    draw_row_icon(pm, cx, hide_r, GLYPH_HIDE, hide);
+                    ring(hide, hide_r);
+                    let pin = Target::SwitcherTogglePin(i);
+                    let pin_r = at(parts.pin_x + 2.0, btn_y, btn, btn);
+                    draw_pin_toggle(pm, cx, pin_r, model.is_pinned(entry.info.id), pin, true);
+                    ring(pin, pin_r);
+                }
+                let action_r = at(parts.action_x + 2.0, btn_y, parts.action_w, btn);
+                if record_tab {
+                    let target = Target::SwitcherRecordSafe(i);
+                    draw_record_row_button(pm, cx, action_r, model, is_rec_row, target);
+                    ring(target, action_r);
+                } else if shows_buttons {
+                    let split = Target::SwitcherSplitSafe(i);
+                    draw_row_icon(pm, cx, action_r, GLYPH_SPLIT, split);
+                    ring(split, action_r);
+                }
+            }
+        }
+    }
+    draw_focus_ring(pm, cx, &rings);
+
+    let max_scroll = plan.max_scroll();
+    if max_scroll > 0.5 {
+        let view_h = pm.height() as f32;
+        let bar_h = (view_h * plan.list_h / plan.content_h).max(cx.px(28.0));
+        fill_rounded_rect(
+            pm,
+            RectF {
+                x: cx.px(plan.logical_w - 6.0),
+                y: (view_h - bar_h) * plan.scroll / max_scroll,
+                width: cx.px(3.0),
+                height: bar_h,
+            },
+            cx.px(1.5),
+            if cx.is_dark {
+                [255, 255, 255, 84]
+            } else {
+                [0, 0, 0, 84]
+            },
+        );
+    }
+}
+
+/// An icon-only row button: just the glyph until hovered.
+fn draw_row_icon(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    rect: RectF,
+    glyph: char,
+    target: Target,
+) {
+    let rad = RADIUS_CONTROL * cx.scale;
+    if cx.is_pressed(target) {
+        fill_rounded_rect(pm, rect, rad, cx.pal.pressed);
+    } else if cx.is_hovered(target) {
+        fill_rounded_rect(pm, rect, rad, cx.pal.hover);
+    }
+    draw_glyph_centered(
+        pm,
+        cx.fs(14.0),
+        glyph,
+        rect.x + rect.width * 0.5,
+        rect.y + rect.height * 0.5,
+        cx.pal.text,
+    );
+}
+
+/// The Record tab's row button: record this window, stop it, or carry on in the same file.
+fn draw_record_row_button(
+    pm: &mut PixmapMut<'_>,
+    cx: &PaintCtx<'_>,
+    r: RectF,
+    model: &UiModel,
+    is_rec_row: bool,
+    target: Target,
+) {
+    let kind = record_row_button(model, is_rec_row);
+    let (mark, label, ink) = match kind {
+        RecordRowButton::Stop => (
+            LeadingMark::StopSquare {
+                side: cx.px(9.0),
+                color: WHITE,
+            },
+            strings::BTN_STOP.get(),
+            WHITE,
+        ),
+        RecordRowButton::Join => (
+            LeadingMark::Glyph {
+                ch: GLYPH_LINK,
+                fs: cx.fs(13.0),
+                color: cx.accent,
+            },
+            strings::SWITCHER_RECORD_JOIN.get(),
+            cx.pal.text,
+        ),
+        RecordRowButton::Record => (
+            LeadingMark::Dot {
+                radius: 3.5 * cx.scale,
+                color: if cx.is_dark {
+                    RECORD_RED_DARK_DOT
+                } else {
+                    RECORD_RED
+                },
+            },
+            strings::BTN_RECORD.get(),
+            cx.pal.text,
+        ),
+    };
+    if matches!(kind, RecordRowButton::Stop) {
+        draw_solid_colored_button_frame(pm, cx, r, RECORD_RED, target);
+    } else {
+        draw_button(pm, cx, r, "", ButtonKind::Secondary, target);
+    }
+    draw_leading_mark_text_centered(pm, cx, r, cx.fs(FS_BODY), mark, label, ink);
+}
+
 fn paint_quick_switcher_inner(
     pm: &mut PixmapMut<'_>,
     model: &UiModel,
@@ -3616,22 +4076,14 @@ fn paint_quick_switcher_inner(
     fill_popup_backdrop(pm, &cx, has_acrylic);
 
     let pm_w = pm.width() as f32;
-    let pm_h = pm.height() as f32;
-    let logical_w = pm_w / scale;
     let pad = 16.0;
 
-    let search_r = find_rect(rects, Target::SwitcherSearchInput).unwrap_or_else(|| {
-        cx.snap(
-            pad,
-            12.0 + SWITCHER_OUTPUT_ROW_H + SWITCHER_HINT_ROW_H + 10.0,
-            logical_w - pad * 2.0,
-            36.0,
-        )
-    });
+    let plan = switcher_plan(model);
+    let search_r = find_rect(rects, Target::SwitcherSearchInput)
+        .unwrap_or_else(|| cx.snap(pad, plan.search_y, plan.logical_w - pad * 2.0, 36.0));
     let bfs = cx.fs(FS_BODY);
     let cfs = cx.fs(FS_CAPTION);
-    let rad = RADIUS_CONTROL * scale;
-    let row_top = 12.0 * scale;
+    let row_top = plan.header_y * scale;
 
     draw_mode_tabs(pm, &cx, model, rects);
 
@@ -3883,333 +4335,28 @@ fn paint_quick_switcher_inner(
         Target::SwitcherSearchInput,
     );
 
-    let safe = model.filtered_safe_windows();
-    if safe.is_empty() {
-        let empty_r = RectF {
-            x: cx.px(pad),
-            y: search_r.y + search_r.height + cx.px(12.0),
-            width: (pm_w - cx.px(pad * 2.0)).max(20.0),
-            height: cx.px(44.0),
-        };
-        let msg = fit_text(
-            FontFace::Regular,
-            bfs,
-            strings::SWITCHER_EMPTY.get(),
-            empty_r.width,
-        );
-        draw_text_centered(pm, FontFace::Regular, bfs, &msg, empty_r, cx.pal.text2);
-    } else {
-        for (i, entry) in safe.iter().take(9).enumerate() {
-            let target = Target::SwitcherSelectSafe(i);
-            let is_rec_row = model.switcher_mode == SwitcherMode::Record
-                && model.record_status.active_hwnd() == Some(entry.info.id);
-            if let Some(row_r) = find_rect(rects, target) {
-                fill_rounded_rect(pm, row_r, rad, cx.pal.card);
-                // The Record tab's row is not clickable, so it gets no hover/pressed feedback.
-                if model.switcher_mode != SwitcherMode::Record {
-                    if cx.is_pressed(target) {
-                        fill_rounded_rect(pm, row_r, rad, cx.pal.pressed);
-                    } else if cx.is_hovered(target) {
-                        fill_rounded_rect(pm, row_r, rad, cx.pal.hover);
-                    }
-                }
-                stroke_rounded_rect_inset(pm, row_r, rad, cx.pal.card_stroke);
+    paint_switcher_heading(pm, &cx, model, &plan);
+    paint_switcher_list(pm, &cx, model, &plan);
 
-                let mid_y = row_r.y + row_r.height * 0.5;
-                let num_sz = cx.px(22.0);
-                let num_r = RectF {
-                    x: row_r.x + cx.px(8.0),
-                    y: (mid_y - num_sz * 0.5).round(),
-                    width: num_sz,
-                    height: num_sz,
-                };
-                fill_rounded_rect(pm, num_r, rad, cx.pal.control);
-                stroke_rounded_rect_inset(pm, num_r, rad, cx.pal.control_stroke);
-                draw_text_centered(
-                    pm,
-                    FontFace::SemiBold,
-                    cfs,
-                    &(i + 1).to_string(),
-                    num_r,
-                    cx.pal.text2,
-                );
-
-                let badge_info: Option<(&str, Rgba, Rgba)> = match model.switcher_mode {
-                    SwitcherMode::Present => {
-                        if entry.is_active_primary || entry.is_active_secondary {
-                            Some((
-                                strings::SWITCHER_BADGE_LIVE.get(),
-                                cx.accent,
-                                cx.pal.text_on_accent,
-                            ))
-                        } else {
-                            None
-                        }
-                    }
-                    SwitcherMode::Record if is_rec_row => {
-                        let (text, bg, fg) = record_row_badge(model);
-                        Some((text.get(), bg, fg))
-                    }
-                    SwitcherMode::Record => None,
-                };
-
-                let text_right = match badge_info {
-                    Some((badge_txt, badge_bg, badge_fg)) => {
-                        let badge_w = text_width(FontFace::SemiBold, cfs, badge_txt) + cx.px(14.0);
-                        let badge_h = cx.px(22.0);
-                        let badge_r = RectF {
-                            x: row_r.x + row_r.width - cx.px(8.0) - badge_w,
-                            y: (mid_y - badge_h * 0.5).round(),
-                            width: badge_w,
-                            height: badge_h,
-                        };
-                        fill_rounded_rect(pm, badge_r, rad, badge_bg);
-                        draw_text_centered(
-                            pm,
-                            FontFace::SemiBold,
-                            cfs,
-                            badge_txt,
-                            badge_r,
-                            badge_fg,
-                        );
-                        badge_r.x
-                    }
-                    None => row_r.x + row_r.width,
-                };
-
-                let title_x = num_r.x + num_r.width + cx.px(10.0);
-                let title_str = format!("{}  ·  {}", entry.info.title, entry.info.process_name);
-                let fitted = fit_text(
-                    FontFace::Regular,
-                    bfs,
-                    &title_str,
-                    (text_right - cx.px(10.0) - title_x).max(20.0),
-                );
-                text_mid(
-                    pm,
-                    FontFace::Regular,
-                    bfs,
-                    title_x,
-                    mid_y,
-                    &fitted,
-                    cx.pal.text,
-                );
-            }
-
-            if let Some(relock_r) = find_rect(rects, Target::SwitcherQuickHide(i)) {
-                draw_button(
-                    pm,
-                    &cx,
-                    relock_r,
-                    strings::SWITCHER_QUICK_HIDE.get(),
-                    ButtonKind::Secondary,
-                    Target::SwitcherQuickHide(i),
-                );
-            }
-
-            if let Some(pin_r) = find_rect(rects, Target::SwitcherTogglePin(i)) {
-                draw_pin_toggle(
-                    pm,
-                    &cx,
-                    pin_r,
-                    model.is_pinned(entry.info.id),
-                    Target::SwitcherTogglePin(i),
-                    false,
-                );
-            }
-
-            if let Some(split_r) = find_rect(rects, Target::SwitcherSplitSafe(i)) {
-                draw_button(
-                    pm,
-                    &cx,
-                    split_r,
-                    strings::SWITCHER_ADD_SECOND.get(),
-                    ButtonKind::Secondary,
-                    Target::SwitcherSplitSafe(i),
-                );
-            }
-
-            if let Some(rec_r) = find_rect(rects, Target::SwitcherRecordSafe(i)) {
-                let target = Target::SwitcherRecordSafe(i);
-                match record_row_button(model, is_rec_row) {
-                    RecordRowButton::Stop => {
-                        draw_solid_colored_button_frame(pm, &cx, rec_r, RECORD_RED, target);
-                        draw_leading_mark_text_centered(
-                            pm,
-                            &cx,
-                            rec_r,
-                            bfs,
-                            LeadingMark::StopSquare {
-                                side: cx.px(9.0),
-                                color: WHITE,
-                            },
-                            strings::BTN_STOP.get(),
-                            WHITE,
-                        );
-                    }
-                    RecordRowButton::Join => {
-                        draw_button(pm, &cx, rec_r, "", ButtonKind::Secondary, target);
-                        draw_leading_mark_text_centered(
-                            pm,
-                            &cx,
-                            rec_r,
-                            bfs,
-                            LeadingMark::Glyph {
-                                ch: GLYPH_LINK,
-                                fs: cx.fs(13.0),
-                                color: cx.accent,
-                            },
-                            strings::SWITCHER_RECORD_JOIN.get(),
-                            cx.pal.text,
-                        );
-                    }
-                    RecordRowButton::Record => {
-                        draw_button(pm, &cx, rec_r, "", ButtonKind::Secondary, target);
-                        let dot_red = if cx.is_dark {
-                            RECORD_RED_DARK_DOT
-                        } else {
-                            RECORD_RED
-                        };
-                        draw_leading_mark_text_centered(
-                            pm,
-                            &cx,
-                            rec_r,
-                            bfs,
-                            LeadingMark::Dot {
-                                radius: 3.5 * scale,
-                                color: dot_red,
-                            },
-                            strings::BTN_RECORD.get(),
-                            cx.pal.text,
-                        );
-                    }
-                }
-            }
-        }
-
-        if let Some(pinned_visible) = model.pinned_divider_after() {
-            if let (Some(above), Some(below)) = (
-                find_rect(rects, Target::SwitcherSelectSafe(pinned_visible - 1)),
-                find_rect(rects, Target::SwitcherSelectSafe(pinned_visible)),
-            ) {
-                let top = above.y + above.height;
-                let mid = ((top + below.y) * 0.5).floor();
-                fill_rect(
-                    pm,
-                    RectF {
-                        x: cx.px(pad),
-                        y: mid,
-                        width: (pm_w - cx.px(pad * 2.0)).max(0.0),
-                        height: 1.0,
-                    },
-                    cx.pal.divider,
-                );
-            }
-        }
-    }
-
-    let blocked = model.filtered_blocked_windows();
-    if !blocked.is_empty() {
-        if let Some(toggle_r) = find_rect(rects, Target::SwitcherToggleBlocked) {
-            let hdr_mid = toggle_r.y + toggle_r.height * 0.5;
-            let icon_x = cx.px(pad) + cx.px(8.0);
-            draw_glyph_centered(
-                pm,
-                cx.fs(14.0),
-                GLYPH_PRIVACY,
-                icon_x,
-                hdr_mid,
-                cx.pal.text2,
-            );
-            let hdr_txt = strings::switcher_locked_section(blocked.len());
-            let tx = icon_x + cx.px(16.0);
-            let fitted_hdr = fit_text(
-                FontFace::Regular,
-                cx.fs(FS_BODY),
-                &hdr_txt,
-                (toggle_r.x - cx.px(10.0) - tx).max(20.0),
-            );
-            text_mid(
-                pm,
-                FontFace::Regular,
-                cx.fs(FS_BODY),
-                tx,
-                hdr_mid,
-                &fitted_hdr,
-                cx.pal.text2,
-            );
-
-            let btn_lbl = if model.show_blocked_in_switcher() {
-                strings::SWITCHER_HIDE_LOCKED.get()
+    // The bar's own row, a line apart from the rest.
+    fill_rect(
+        pm,
+        RectF {
+            x: 0.0,
+            y: if model.switcher_bar_bottom {
+                cx.px(plan.bar_y).round()
             } else {
-                strings::SWITCHER_SHOW_LOCKED.get()
-            };
-            draw_button(
-                pm,
-                &cx,
-                toggle_r,
-                btn_lbl,
-                ButtonKind::Secondary,
-                Target::SwitcherToggleBlocked,
-            );
-        }
+                (cx.px(plan.header_y - 12.0) - 1.0).round()
+            },
+            width: pm_w,
+            height: 1.0,
+        },
+        cx.pal.divider,
+    );
+    paint_pill_controls(pm, &cx, model, rects, true);
 
-        if model.show_blocked_in_switcher() {
-            let rad = RADIUS_CONTROL * scale;
-            for (j, entry) in blocked.iter().take(6).enumerate() {
-                if let Some(unlock_r) = find_rect(rects, Target::SwitcherUnlockBlocked(j)) {
-                    let row_x = cx.px(pad);
-                    let row_r = RectF {
-                        x: row_x,
-                        y: unlock_r.y - cx.px(4.0),
-                        width: (unlock_r.x - cx.px(8.0) - row_x).max(40.0),
-                        height: cx.px(40.0),
-                    };
-                    fill_rounded_rect(pm, row_r, rad, cx.pal.card);
-                    stroke_rounded_rect_inset(pm, row_r, rad, cx.pal.card_stroke);
-
-                    let mid_y = row_r.y + row_r.height * 0.5;
-                    draw_glyph_centered(
-                        pm,
-                        cx.fs(14.0),
-                        GLYPH_LOCK,
-                        row_r.x + cx.px(16.0),
-                        mid_y,
-                        cx.pal.critical,
-                    );
-                    let title_x = row_r.x + cx.px(32.0);
-                    let row_lbl = format!("{} ({})", entry.info.title, entry.info.process_name);
-                    let fitted = fit_text(
-                        FontFace::Regular,
-                        cx.fs(FS_BODY),
-                        &row_lbl,
-                        (row_r.x + row_r.width - cx.px(10.0) - title_x).max(20.0),
-                    );
-                    text_mid(
-                        pm,
-                        FontFace::Regular,
-                        cx.fs(FS_BODY),
-                        title_x,
-                        mid_y,
-                        &fitted,
-                        cx.pal.text2,
-                    );
-
-                    draw_button(
-                        pm,
-                        &cx,
-                        unlock_r,
-                        strings::SWITCHER_TEMP_UNLOCK.get(),
-                        ButtonKind::Secondary,
-                        Target::SwitcherUnlockBlocked(j),
-                    );
-                }
-            }
-        }
-    }
-
-    let foot_h = cx.px(36.0);
-    let foot_y = (pm_h - foot_h).max(0.0);
+    let foot_h = cx.px(SWITCHER_FOOTER_H);
+    let foot_y = cx.px(plan.footer_y).round();
     fill_rect(
         pm,
         RectF {
@@ -5001,10 +5148,10 @@ mod tests {
             let mic = find_rect(&rects, Target::SwitcherToggleMic).unwrap();
             let stop = find_rect(&rects, Target::SwitcherHeaderStopRecord).unwrap();
             m.record_confirm = Some(RecordConfirm::Stop);
-            let (_, h, rects) = compute_switcher_layout(&m, scale);
+            let (w, h, rects) = compute_switcher_layout(&m, scale);
             let yes = find_rect(&rects, Target::RecordConfirmYes).unwrap();
             let no = find_rect(&rects, Target::RecordConfirmNo).unwrap();
-            let card = crate::layout::record_confirm_card_rect(h / scale);
+            let card = crate::layout::record_confirm_card_rect(w / scale, h / scale);
             let mut saved = UiModel::new_for_test();
             saved.switcher_mode = SwitcherMode::Record;
             saved.last_saved_path = Some("C:\\v\\demo.mp4".into());
@@ -5172,7 +5319,7 @@ mod tests {
             assert!(luma(&pm, 6, 6) < luma(&plain, 6, 6));
             assert!(luma(&pm, 6, sh as u32 - 6) < luma(&plain, 6, sh as u32 - 6));
             // The card itself: the dialog surface, in the middle.
-            let card = crate::layout::record_confirm_card_rect(sh);
+            let card = crate::layout::record_confirm_card_rect(pm.width() as f32, sh);
             let p = pm
                 .pixel((card.x + 8.0) as u32, (card.y + card.height * 0.5) as u32)
                 .unwrap();

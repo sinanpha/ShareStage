@@ -345,6 +345,41 @@ fn dump_png() {
                 );
             }
 
+            // The unfolded bar with a long list: at the top, scrolled with a row hovered, and
+            // opened upwards.
+            for (name, scroll, hover, up) in [
+                ("switcher_long", 0.0, None, false),
+                ("switcher_long_scrolled", 250.0, Some(9), false),
+                ("switcher_long_locked", 1.0e6, None, true),
+            ] {
+                let mut m = populated_model();
+                m.switcher_open = true;
+                m.switcher_bar_bottom = up;
+                m.config.privacy.switcher_show_blocked = true;
+                let first = m.windows.clone();
+                m.windows[0].is_active_primary = true;
+                for k in 1..6u64 {
+                    m.windows.extend(first.iter().cloned().map(|mut e| {
+                        e.info.id = WindowId(e.info.id.0 + 1000 * k);
+                        e.is_active_primary = false;
+                        e.is_active_secondary = false;
+                        e
+                    }));
+                }
+                m.toggle_pin(WindowId(1101));
+                m.toggle_pin(WindowId(2102));
+                m.switcher_scroll = scroll;
+                m.hover = hover.map(ui_hud::Target::SwitcherTogglePin);
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("{name}-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+
             // Quick Switcher.
             {
                 let mut m = populated_model();

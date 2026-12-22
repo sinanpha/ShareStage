@@ -9,8 +9,9 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, SetWindowPos, ShowWindow,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_SHOWNOACTIVATE,
+    GetWindowLongW, GetWindowRect, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE,
+    SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 fn width(r: &RECT) -> i32 {
@@ -87,6 +88,16 @@ fn window_rect(hwnd: HWND) -> Option<RECT> {
     // SAFETY: `rect` is a valid out pointer; a dead window only makes the call fail.
     unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
     Some(rect)
+}
+
+/// Whether `id` is a window the user works in, not a bar, a dock or another helper that belongs
+/// where it is.
+pub fn is_app_window(id: WindowId) -> bool {
+    // SAFETY: read-only queries by handle.
+    window_id_to_hwnd(id).is_some_and(|hwnd| unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        IsWindowVisible(hwnd).as_bool() && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0
+    })
 }
 
 /// Moves `id` from `from` to `to` without activating it, and returns whether it moved. A

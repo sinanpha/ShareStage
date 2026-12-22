@@ -23,3 +23,19 @@
 ## Không làm
 - Cửa sổ nguồn bị cửa sổ khác **che kín** (không thu nhỏ): Chrome vẫn tự ngừng vẽ. Cách tránh là thu nhỏ nó.
 - App bị tắt đột ngột thì cửa sổ có thể còn nằm ở góc; mở lại bằng Win+Mũi tên lên.
+
+## Changes after the first live use
+
+- **Only a playing source is parked.** It must have given new pictures steadily for the last 1.5 s
+  before it was minimized. Any other source (Word, Slack) is simply minimized: its held picture is
+  the same one.
+- **A source that does not stay parked is minimized for real** and not parked again while it is
+  presented. Word returns to its place within 0.3 s, every time it was tried.
+- **A click on a parked source always brings it back.** Windows activates the next window at once
+  when the active one is closed or minimized, so only an activation within 300 ms of that is
+  passed on to another window.
+- **A source minimized while parked returns to its old place**, not to the corner.
+- **The mouse stays on the user's own displays** while the HDMI stage covers the projector
+  (`cursor_fence.rs`), and a window the user switches to is brought over from the projector.
+  Neither applies while the stage is not kept on top, nor (for the mouse) when the projector
+  stands between two other displays.

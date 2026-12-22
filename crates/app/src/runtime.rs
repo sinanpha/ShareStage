@@ -18,7 +18,7 @@ use render_d3d11::{
     clamp_stage_resolution, focus_next_app_window, CurtainStyle, D3d11Context, HdmiSink,
     PipDownsampler, RenderError, RenderMode, RenderPlan, StageCompositor, TeamsStageSink,
 };
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -33,10 +33,10 @@ use ui_hud::{
 };
 use win_platform::{
     apply_exclude_from_capture, enumerate_monitors, get_window_pid, get_window_title,
-    is_window_minimized, move_window_between_monitors, park_minimized_window, pick_folder_dialog,
-    pick_hdmi_monitor, restore_window, restore_window_no_activate, window_spot, ParkedWindow,
-    SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow, WinEventHooks, WinHookEvent,
-    WindowSpot,
+    is_app_window, is_window_minimized, move_window_between_monitors, park_minimized_window,
+    pick_folder_dialog, pick_hdmi_monitor, restore_window, restore_window_no_activate, window_spot,
+    CursorFence, ParkedWindow, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow,
+    WinEventHooks, WinHookEvent, WindowSpot,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -405,7 +405,16 @@ pub struct ShareStageRuntime {
     parked_sources: Vec<ParkedWindow>,
     /// Where each source window last was on screen.
     source_spots: Vec<(WindowId, WindowSpot)>,
+    /// When each source window last gave a new picture, to tell a playing video.
+    source_frames: Vec<(WindowId, VecDeque<Instant>)>,
+    /// Minimized sources that were playing: the ones worth parking.
+    playing_minimized: Vec<WindowId>,
+    /// Sources that do not stay parked, such as Word.
+    unparkable: Vec<WindowId>,
     last_foreground: Option<WindowId>,
+    /// Since when `last_foreground` is minimized or closed, as of the last tick.
+    foreground_gone_since: Option<Instant>,
+    cursor_fence: CursorFence,
     last_teams_native_size: Option<(u32, u32)>,
     last_teams_native_hwnd: Option<WindowId>,
     last_teams_native_resize_at: Option<Instant>,
@@ -523,7 +532,12 @@ impl ShareStageRuntime {
             last_nonlive_title_poll: None,
             parked_sources: Vec::new(),
             source_spots: Vec::new(),
+            source_frames: Vec::new(),
+            playing_minimized: Vec::new(),
+            unparkable: Vec::new(),
             last_foreground: None,
+            foreground_gone_since: None,
+            cursor_fence: CursorFence::default(),
             last_teams_native_size: None,
             last_teams_native_hwnd: None,
             last_teams_native_resize_at: None,
@@ -869,20 +883,24 @@ impl ShareStageRuntime {
             return;
         };
 
+        let live_hwnd = |s: &SlotState| (s.feed == SlotFeed::Live).then_some(s.hwnd);
         let (a_live, b_live) = match &layout {
-            LiveLayout::Single(a) => (a.feed == SlotFeed::Live, false),
-            LiveLayout::Split { a, b, .. } => (a.feed == SlotFeed::Live, b.feed == SlotFeed::Live),
+            LiveLayout::Single(a) => (live_hwnd(a), None),
+            LiveLayout::Split { a, b, .. } => (live_hwnd(a), live_hwnd(b)),
         };
 
+        let now = Instant::now();
         let mut got_new_frame = false;
         if let Some(frame_a) = gpu.wgc.frame_slot(SlotId::A).take_latest() {
-            if a_live {
+            if let Some(hwnd) = a_live {
+                note_frame(&mut self.source_frames, hwnd, now);
                 gpu.latest_frames[0] = Some(frame_a);
                 got_new_frame = true;
             }
         }
         if let Some(frame_b) = gpu.wgc.frame_slot(SlotId::B).take_latest() {
-            if b_live {
+            if let Some(hwnd) = b_live {
+                note_frame(&mut self.source_frames, hwnd, now);
                 gpu.latest_frames[1] = Some(frame_b);
                 got_new_frame = true;
             }
@@ -926,6 +944,9 @@ impl ShareStageRuntime {
                 WinHookEvent::ForegroundChanged(hwnd) => {
                     let previous = self.last_foreground.replace(hwnd);
                     self.handle_parked_source_activated(hwnd, previous);
+                    self.foreground_gone_since = None;
+                    self.keep_active_window_off_projector();
+                    self.sync_cursor_fence();
                     self.force_update_cursor_guard();
                 }
                 lifecycle_ev => {
@@ -1256,6 +1277,7 @@ impl ShareStageRuntime {
         }
 
         self.sync_parked_sources();
+        self.sync_cursor_fence();
         self.check_auto_resume_after_shield(now);
         self.tick_recording(now);
         self.refresh_pip_preview();
@@ -1377,7 +1399,10 @@ impl ShareStageRuntime {
         {
             self.bring_back_parked_source(*hwnd);
         }
-        let was_minimized = matches!(event, StageEvent::WindowMinimized(_));
+        let minimized = match event {
+            StageEvent::WindowMinimized(hwnd) => Some(hwnd),
+            _ => None,
+        };
         let prev_state = self.stage.state().clone();
         let is_select = matches!(
             event,
@@ -1584,7 +1609,15 @@ impl ShareStageRuntime {
         if may_show_on_projector {
             self.keep_sources_off_projector();
         }
-        if was_minimized {
+        if let Some(hwnd) = minimized {
+            let playing = self
+                .source_frames
+                .iter()
+                .any(|(id, times)| *id == hwnd && was_playing(times, Instant::now()));
+            self.playing_minimized.retain(|id| *id != hwnd);
+            if playing {
+                self.playing_minimized.push(hwnd);
+            }
             self.park_minimized_sources();
         }
 
@@ -1682,6 +1715,8 @@ impl ShareStageRuntime {
         }
         // Only now, so the audience sees the stage instead of the window leaving.
         self.keep_sources_off_projector();
+        self.keep_active_window_off_projector();
+        self.sync_cursor_fence();
         self.park_minimized_sources();
         Ok(())
     }
@@ -1692,8 +1727,9 @@ impl ShareStageRuntime {
             .is_some_and(|g| g.hdmi_sink.is_some() || g.teams_sink.is_some())
     }
 
-    /// While HDMI or Meet is on, keeps sources the user minimized playing by parking them at a
-    /// screen corner. The window then counts as restored, which makes the stage live again.
+    /// While HDMI or Meet is on, keeps videos the user minimized playing by parking their window
+    /// at a screen corner. The window then counts as restored, which makes the stage live again.
+    /// Any other source is left minimized: its held picture is the same one.
     fn park_minimized_sources(&mut self) {
         if !self.has_output() {
             return;
@@ -1702,8 +1738,13 @@ impl ShareStageRuntime {
             if !is_window_minimized(hwnd) {
                 continue;
             }
-            if let Some(parked) = self.parked_sources.iter().find(|p| p.id() == hwnd) {
-                parked.park();
+            if let Some(i) = self.parked_sources.iter().position(|p| p.id() == hwnd) {
+                if !self.parked_sources[i].park() {
+                    self.parked_sources.remove(i).put_away();
+                }
+                continue;
+            }
+            if !self.playing_minimized.contains(&hwnd) || self.unparkable.contains(&hwnd) {
                 continue;
             }
             let Some((_, spot)) = self.source_spots.iter().find(|(id, _)| *id == hwnd) else {
@@ -1725,8 +1766,9 @@ impl ShareStageRuntime {
         if !self.parked_sources.iter().any(|p| p.id() == hwnd) {
             return;
         }
+        let previous_gone = previous.is_some_and(|p| p != hwnd && is_window_gone(p));
         let picked_by_windows =
-            previous.is_some_and(|p| p != hwnd && (!is_window_alive(p) || is_window_minimized(p)));
+            windows_picked_next(previous_gone, self.foreground_gone_since, Instant::now());
         if picked_by_windows && focus_next_app_window(hwnd.0 as isize) {
             return;
         }
@@ -1740,20 +1782,41 @@ impl ShareStageRuntime {
     }
 
     /// Remembers where the sources are, and minimizes for real those parked for nothing: no
-    /// output is on, or they are no longer presented.
+    /// output is on, they are no longer presented, or they do not stay parked.
     fn sync_parked_sources(&mut self) {
         let sources = self.tracked_stage_hwnds();
+        if self.last_foreground.is_some_and(is_window_gone) {
+            self.foreground_gone_since.get_or_insert_with(Instant::now);
+        } else {
+            self.foreground_gone_since = None;
+        }
         if !self.parked_sources.is_empty() {
             let has_output = self.has_output();
+            let foreground = self.last_foreground;
+            let unparkable = &mut self.unparkable;
             self.parked_sources.retain(|parked| {
-                let keep = has_output && sources.contains(&parked.id());
-                if !keep {
+                if !has_output || !sources.contains(&parked.id()) {
+                    parked.put_away();
+                    return false;
+                }
+                if !parked.has_left() {
+                    return true;
+                }
+                if foreground == Some(parked.id()) {
+                    // The user moved it, for example with Win+Up.
+                    parked.let_go();
+                } else {
+                    tracing::info!("minimized_source_does_not_stay_parked");
+                    unparkable.push(parked.id());
                     parked.put_away();
                 }
-                keep
+                false
             });
         }
         self.source_spots.retain(|(id, _)| sources.contains(id));
+        self.source_frames.retain(|(id, _)| sources.contains(id));
+        self.playing_minimized.retain(|id| sources.contains(id));
+        self.unparkable.retain(|id| sources.contains(id));
         for hwnd in sources {
             if self.parked_sources.iter().any(|p| p.id() == hwnd) {
                 continue;
@@ -1762,6 +1825,41 @@ impl ShareStageRuntime {
                 self.source_spots.retain(|(id, _)| *id != hwnd);
                 self.source_spots.push((hwnd, spot));
             }
+        }
+    }
+
+    /// The projector while the HDMI stage covers everything on it.
+    fn covered_projector(&self) -> Option<MonitorInfo> {
+        if !self.hdmi_topmost {
+            return None;
+        }
+        let gpu = self.gpu.as_ref()?;
+        gpu.hdmi_sink.as_ref()?;
+        gpu.hdmi_monitor.clone()
+    }
+
+    /// Holds the mouse on the user's own displays while the stage covers the projector.
+    fn sync_cursor_fence(&mut self) {
+        match self.covered_projector() {
+            Some(projector) => self.cursor_fence.hold(&self.monitors, &projector),
+            None => self.cursor_fence.release(),
+        }
+    }
+
+    /// Brings the window the user switches to over from the projector, where the stage hides it
+    /// and the mouse does not go.
+    fn keep_active_window_off_projector(&mut self) {
+        let (Some(hwnd), Some(projector)) = (self.last_foreground, self.covered_projector()) else {
+            return;
+        };
+        let Some(main) = self.monitors.iter().find(|m| m.is_primary) else {
+            return;
+        };
+        if is_app_window(hwnd)
+            && get_window_pid(hwnd) != Some(std::process::id())
+            && move_window_between_monitors(hwnd, &projector, main)
+        {
+            tracing::info!("active_window_moved_off_projector");
         }
     }
 
@@ -1799,11 +1897,13 @@ impl ShareStageRuntime {
         let model = self.hud.model_mut();
         model.hdmi_enabled = false;
         clear_source_moved_notice(model);
+        self.sync_cursor_fence();
     }
 
     fn set_hdmi_topmost(&mut self, topmost: bool) {
         self.hdmi_topmost = topmost;
         self.hud.model_mut().hdmi_topmost = topmost;
+        self.sync_cursor_fence();
         if let Some(gpu) = &self.gpu {
             if let Some(sink) = &gpu.hdmi_sink {
                 let hwnd = HWND(sink.hwnd() as *mut c_void);
@@ -3480,6 +3580,7 @@ impl Drop for ShareStageRuntime {
     fn drop(&mut self) {
         // 0. Finalize any active MP4 recording before tearing down hooks, HUD, or GPU.
         self.shutdown_active_recorder();
+        self.cursor_fence.release();
         for parked in self.parked_sources.drain(..) {
             parked.put_away();
         }
@@ -3884,6 +3985,57 @@ fn active_primary_secondary_hwnds(state: &StageState) -> (Option<WindowId>, Opti
         LiveLayout::Single(a) => (Some(a.hwnd), None),
         LiveLayout::Split { a, b, .. } => (Some(a.hwnd), Some(b.hwnd)),
     }
+}
+
+fn is_window_gone(hwnd: WindowId) -> bool {
+    !is_window_alive(hwnd) || is_window_minimized(hwnd)
+}
+
+/// Whether Windows, not the user, just made another window active: it does so at once when the
+/// active one is closed or minimized. Later than that, it is the user's choice.
+fn windows_picked_next(previous_gone: bool, gone_since: Option<Instant>, now: Instant) -> bool {
+    previous_gone
+        && gone_since.is_none_or(|t| now.saturating_duration_since(t) < Duration::from_millis(300))
+}
+
+const PLAYING_PART: Duration = Duration::from_millis(250);
+const PLAYING_PARTS: usize = 6;
+
+fn note_frame(frames: &mut Vec<(WindowId, VecDeque<Instant>)>, hwnd: WindowId, now: Instant) {
+    let i = frames
+        .iter()
+        .position(|(id, _)| *id == hwnd)
+        .unwrap_or_else(|| {
+            frames.push((hwnd, VecDeque::new()));
+            frames.len() - 1
+        });
+    let times = &mut frames[i].1;
+    times.push_back(now);
+    while times
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) > PLAYING_PART * PLAYING_PARTS as u32)
+    {
+        times.pop_front();
+    }
+}
+
+/// Whether the pictures at `times` came steadily until just now, as a video's do. A blinking
+/// caret, a click or a short scroll does not count.
+fn was_playing(times: &VecDeque<Instant>, now: Instant) -> bool {
+    let Some(&last) = times.back() else {
+        return false;
+    };
+    if now.saturating_duration_since(last) > 2 * PLAYING_PART {
+        return false;
+    }
+    let mut parts = [0u32; PLAYING_PARTS];
+    for t in times {
+        let age = last.saturating_duration_since(*t).as_millis() / PLAYING_PART.as_millis();
+        if let Some(part) = parts.get_mut(age as usize) {
+            *part += 1;
+        }
+    }
+    parts.iter().filter(|n| **n >= 2).count() >= PLAYING_PARTS - 1
 }
 
 /// The presented windows whose last frame is held because they were minimized.
@@ -6079,6 +6231,38 @@ mod tests {
         clear_source_moved_notice(&mut model);
         assert_eq!(model.output_notice, None);
         assert_eq!(model.status_banner, Some(other));
+    }
+
+    #[test]
+    fn only_a_steady_picture_counts_as_playing() {
+        let start = Instant::now();
+        let playing = |at_ms: &[u64], now_ms: u64| {
+            let mut frames = Vec::new();
+            for ms in at_ms {
+                note_frame(&mut frames, WindowId(1), start + Duration::from_millis(*ms));
+            }
+            let times = frames.pop().map(|(_, t)| t).unwrap_or_default();
+            was_playing(&times, start + Duration::from_millis(now_ms))
+        };
+        let video: Vec<u64> = (0..75).map(|i| i * 41).collect();
+        assert!(playing(&video, 3100));
+        assert!(!playing(&video, 4000), "paused a second ago");
+        assert!(!playing(&[], 0));
+        let caret: Vec<u64> = (0..8).map(|i| i * 500).collect();
+        assert!(!playing(&caret, 3500), "a blinking caret");
+        let hover: Vec<u64> = (0..20).map(|i| 3000 + i * 16).collect();
+        assert!(!playing(&hover, 3330), "the minimize button lighting up");
+    }
+
+    #[test]
+    fn a_click_on_a_parked_source_is_told_from_windows_picking_it() {
+        let now = Instant::now() + Duration::from_secs(10);
+        let ago = |ms| Some(now - Duration::from_millis(ms));
+        assert!(windows_picked_next(true, None, now));
+        assert!(windows_picked_next(true, ago(30), now));
+        // The last window was minimized a while ago: only the user can have done this.
+        assert!(!windows_picked_next(true, ago(2000), now));
+        assert!(!windows_picked_next(false, None, now));
     }
 
     #[test]

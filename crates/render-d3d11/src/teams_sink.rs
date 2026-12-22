@@ -365,12 +365,15 @@ fn tuck_behind_hwnd(hwnd: HWND) {
     }
 }
 
-/// Gives the keyboard focus to the next app window below `skip`, as minimizing `skip` would.
-/// Returns whether a window took it.
+/// Gives the keyboard focus to the next app window below `skip`, or to the desktop when there is
+/// none, as minimizing `skip` would. Returns whether one took it.
 pub fn focus_next_app_window(skip: isize) -> bool {
-    // SAFETY: plain Win32 call on a window of this desktop.
-    top_app_window_other_than(HWND(skip as *mut c_void))
-        .is_some_and(|next| unsafe { SetForegroundWindow(next) }.as_bool())
+    // SAFETY: plain Win32 calls on windows of this desktop.
+    unsafe {
+        let next = top_app_window_other_than(HWND(skip as *mut c_void))
+            .unwrap_or_else(|| GetShellWindow());
+        !next.is_invalid() && SetForegroundWindow(next).as_bool()
+    }
 }
 
 /// The highest visible app window in the Z-order other than `skip` (no tool windows,

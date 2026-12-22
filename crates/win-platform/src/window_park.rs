@@ -88,33 +88,52 @@ impl ParkedWindow {
         self.id
     }
 
-    /// Puts the window at its corner, un-minimizing it if needed: also for one the user minimized
-    /// again, or after the displays changed. Returns whether it is there.
-    pub fn park(&self) -> bool {
-        let Some(hwnd) = usable(self.id) else {
-            return false;
-        };
+    /// The corner the window belongs at, or `None` when no corner is free.
+    fn corner(&self) -> Option<RECT> {
         let size = (
             self.spot.rect.right - self.spot.rect.left,
             self.spot.rect.bottom - self.spot.rect.top,
         );
         // SAFETY: plain query by point.
         let primary = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-        let Some(info) = monitor_info(primary) else {
-            return false;
-        };
+        let info = monitor_info(primary)?;
         let others: Vec<RECT> = monitor_rects()
             .into_iter()
             .filter(|r| *r != info.rcMonitor)
             .collect();
-        let Some((x, y)) = parking_corner(size, &info.rcMonitor, &info.rcWork, &others) else {
-            return false;
-        };
-        let target = RECT {
+        let (x, y) = parking_corner(size, &info.rcMonitor, &info.rcWork, &others)?;
+        Some(RECT {
             left: x,
             top: y,
             right: x + size.0,
             bottom: y + size.1,
+        })
+    }
+
+    /// Whether the window went somewhere else by itself: Word returns to its place a moment after
+    /// it is moved out of view.
+    pub fn has_left(&self) -> bool {
+        match (window_spot(self.id), self.corner()) {
+            (Some(now), Some(corner)) => (now.rect.left, now.rect.top) != (corner.left, corner.top),
+            _ => false,
+        }
+    }
+
+    /// Leaves the window where it is now, no longer held above the others.
+    pub fn let_go(&self) {
+        if let Some(hwnd) = usable(self.id) {
+            self.restore_z(hwnd);
+        }
+    }
+
+    /// Puts the window at its corner, un-minimizing it if needed: also for one the user minimized
+    /// again, or after the displays changed. Returns whether it is there.
+    pub fn park(&self) -> bool {
+        let Some(hwnd) = usable(self.id) else {
+            return false;
+        };
+        let Some(target) = self.corner() else {
+            return false;
         };
         // Not maximized: Windows does not draw the part of a maximized window outside its screen.
         let placement = WINDOWPLACEMENT {
@@ -133,10 +152,10 @@ impl ParkedWindow {
                 let _ = SetWindowPos(
                     hwnd,
                     Some(HWND_TOPMOST),
-                    x,
-                    y,
-                    size.0,
-                    size.1,
+                    target.left,
+                    target.top,
+                    target.right - target.left,
+                    target.bottom - target.top,
                     SWP_NOACTIVATE,
                 );
             }
@@ -161,6 +180,16 @@ impl ParkedWindow {
                 };
                 let _ = SetWindowPlacement(hwnd, &placement);
                 return;
+            }
+            if IsIconic(hwnd).as_bool() {
+                // Minimized meanwhile: moving it now would not change where it is restored to,
+                // which is still the corner.
+                let placement = WINDOWPLACEMENT {
+                    showCmd: SW_SHOWNOACTIVATE.0 as u32,
+                    rcNormalPosition: to_workspace(rect),
+                    ..new_placement()
+                };
+                let _ = SetWindowPlacement(hwnd, &placement);
             }
             for _ in 0..2 {
                 let _ = SetWindowPos(
@@ -411,10 +440,19 @@ mod tests {
             show(SW_SHOWMINNOACTIVE);
             assert!(parked.park());
             at_corner("parked again");
+            assert!(!parked.has_left());
 
             parked.bring_back();
             assert_eq!(window_spot(id), Some(before));
             assert!(!topmost());
+            assert!(parked.has_left(), "anywhere but its corner");
+
+            // Minimized while parked, then asked for: back in its place, not at the corner.
+            show(SW_SHOWMINNOACTIVE);
+            let parked = park_minimized_window(id, before).expect("parks as before");
+            show(SW_SHOWMINNOACTIVE);
+            parked.bring_back();
+            assert_eq!(window_spot(id), Some(before));
 
             // Put away: really minimized, and restoring it returns it to its place.
             show(SW_SHOWMINNOACTIVE);

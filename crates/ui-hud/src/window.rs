@@ -3234,6 +3234,27 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
+    fn picking_a_window_to_present_leaves_the_main_window_open() {
+        let (mut hud, switcher) = hud_with(UiModel::new_for_test());
+        hud.open_switcher();
+        for target in [Target::SwitcherSelectSafe(1), Target::SwitcherSplitSafe(0)] {
+            let at = middle_of(&hud, target);
+            hud.drain_commands();
+            unsafe {
+                SendMessageW(switcher, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at));
+                SendMessageW(switcher, WM_LBUTTONUP, Some(WPARAM(0)), Some(at));
+            }
+            let cmds = hud.drain_commands();
+            assert!(
+                matches!(cmds.as_slice(), [UiCommand::Stage(_)]),
+                "{target:?}: {cmds:?}"
+            );
+            assert!(hud.is_shown() && on_screen(switcher), "{target:?}");
+        }
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
     fn restored_by_windows_itself_the_window_opens_as_from_its_button() {
         use windows::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, PeekMessageW, MSG, PM_REMOVE,

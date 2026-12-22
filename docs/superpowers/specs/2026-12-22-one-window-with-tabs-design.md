@@ -27,6 +27,8 @@ open in the middle of the screen and fold away on a click outside, as the old sw
 - A click outside, Esc or – puts it away on every tab: nothing stays on screen, only the
   taskbar button. The app's own menus and folder picker are not "outside". ✕ hides the app to
   the tray, taskbar button included.
+- Picking a window to present leaves it open, so HDMI, Meet or another pick is one click away.
+  The picked window comes to the front of the other apps, under this one, without the keyboard.
 - Cửa sổ: search box with "Chiếu ra: HDMI Meet" beside it, hint line, scrolling list, footer.
   The icons of a row (hide, pin, split) always show, brighter on the row under the pointer.
   With two windows on stage, the hint line ends with the split choices; while Meet is on, it

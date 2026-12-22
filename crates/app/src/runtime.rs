@@ -35,9 +35,9 @@ use win_platform::{
     apply_exclude_from_capture, connected_display_count, enumerate_monitors, extend_displays,
     get_window_pid, get_window_title, is_app_window, is_window_hidden, is_window_minimized,
     move_window_between_monitors, park_minimized_window, pick_folder_dialog, pick_hdmi_monitor,
-    release_left_parked_windows, restore_window, restore_window_no_activate, window_spot,
-    CursorFence, ParkedWindow, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow,
-    WinEventHooks, WinHookEvent, WindowSpot,
+    raise_window_no_activate, release_left_parked_windows, restore_window,
+    restore_window_no_activate, window_spot, CursorFence, ParkedWindow, SmartCursorGuard,
+    TitleWatchdog, TrackedHwndFilter, WatchedWindow, WinEventHooks, WinHookEvent, WindowSpot,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -850,7 +850,7 @@ impl ShareStageRuntime {
                     self.reconcile_real_state(false);
                 }
                 UiCommand::RestoreMinimizedWindow(hwnd) => {
-                    win_platform::restore_window(hwnd);
+                    self.bring_forward(hwnd);
                 }
             }
         }
@@ -1459,10 +1459,9 @@ impl ShareStageRuntime {
                 }
                 StageEffect::StartCapture { slot, hwnd } => {
                     // A window the user just picked comes to the front (restored if
-                    // minimized) so they can work in it right away. The switcher is
-                    // still foreground here, so Windows allows the activation.
+                    // minimized) so they can work in it right away.
                     if is_select {
-                        restore_window(hwnd);
+                        self.bring_forward(hwnd);
                         // The Meet window goes back behind it (still captured by Meet).
                         if let Some(teams) = self.gpu.as_ref().and_then(|g| g.teams_sink.as_ref()) {
                             teams.tuck_behind();
@@ -1802,6 +1801,16 @@ impl ShareStageRuntime {
             return;
         }
         self.bring_back_parked_source(hwnd);
+    }
+
+    /// Brings a window of another app to the front. While the main window is open it keeps the
+    /// keyboard and stays above it: activating the other one would count as a click outside.
+    fn bring_forward(&self, hwnd: WindowId) {
+        if self.hud.is_shown() {
+            raise_window_no_activate(hwnd);
+        } else {
+            restore_window(hwnd);
+        }
     }
 
     fn bring_back_parked_source(&mut self, hwnd: WindowId) {

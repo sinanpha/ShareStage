@@ -2059,7 +2059,7 @@ impl UiModel {
                     process_name: entry.info.process_name,
                     title: entry.info.title,
                 }));
-                self.close_switcher(&mut cmds);
+                // The window stays open: turning on HDMI or Meet, or another pick, often follows.
                 cmds
             }
             Target::SwitcherRecordSafe(idx) => self.activate_record_safe(idx),
@@ -2085,7 +2085,6 @@ impl UiModel {
                     }
                 };
                 cmds.push(UiCommand::Stage(stage_event));
-                self.close_switcher(&mut cmds);
                 cmds
             }
             Target::SwitcherQuickHide(idx) => {
@@ -2696,10 +2695,9 @@ mod tests {
         assert!(m.handle(UiEvent::Char('z'), &cc_rects).is_empty());
         assert_eq!(m.switcher_search.value, "s");
 
-        // 2. Closing via Enter on SwitcherSearchInput clears focus and active IME composition.
+        // 2. Picking a window with Enter leaves the window open, ready for the next keys.
         m.switcher_search.focused = true;
         m.keyboard_focus = Some(Target::SwitcherSearchInput);
-        m.handle(UiEvent::ImeComposition("baos".to_string()), &sw_rects);
         let enter_cmds = m.handle(
             UiEvent::KeyDown {
                 vk: VK_RETURN,
@@ -2711,11 +2709,14 @@ mod tests {
         );
         assert!(matches!(
             enter_cmds.as_slice(),
-            [
-                UiCommand::Stage(StageEvent::SelectPrimary { .. }),
-                UiCommand::CloseSwitcher
-            ]
+            [UiCommand::Stage(StageEvent::SelectPrimary { .. })]
         ));
+        assert!(m.switcher_search.focused);
+        assert_eq!(m.keyboard_focus, Some(Target::SwitcherSearchInput));
+
+        // 3. Closing drops a half-typed composition.
+        m.handle(UiEvent::ImeComposition("baos".to_string()), &sw_rects);
+        m.close_switcher(&mut Vec::new());
         assert!(!m.switcher_search.focused);
         assert!(m.switcher_search.ime_composition.is_none());
         assert!(m.keyboard_focus.is_none());
@@ -3042,7 +3043,7 @@ mod tests {
             })
         );
         assert_eq!(select_primary_id(&cmds), Some(103));
-        assert!(cmds.contains(&UiCommand::CloseSwitcher));
+        assert!(!cmds.contains(&UiCommand::CloseSwitcher));
         // The unlock outlives the projection: Zalo stays in the safe list.
         assert!(m.is_window_unlocked(WindowId(103)));
     }

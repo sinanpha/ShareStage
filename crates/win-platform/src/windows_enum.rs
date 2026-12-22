@@ -15,8 +15,10 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowPlacement,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
-    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WS_CAPTION, WS_EX_TOOLWINDOW,
+    IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    GWL_STYLE, GW_OWNER, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNA, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WS_CAPTION,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 struct OwnedHandle(HANDLE);
@@ -317,6 +319,36 @@ pub fn restore_window_no_activate(id: WindowId) {
     }
 }
 
+/// Restores or shows a window and puts it on top of the other apps' windows without activating
+/// it, so the caller keeps the keyboard. An always-on-top window stays where it is: raising it
+/// would cover the caller.
+pub fn raise_window_no_activate(id: WindowId) {
+    let Some(hwnd) = window_id_to_hwnd(id) else {
+        return;
+    };
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return;
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOWNA);
+        }
+        if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+}
+
 struct UwpChildPidSearch {
     host_pid: u32,
     core_window_pid: Option<u32>,
@@ -412,6 +444,7 @@ mod tests {
         assert!(!is_window_minimized(WindowId(0)));
         restore_window(WindowId(0));
         restore_window_no_activate(WindowId(0));
+        raise_window_no_activate(WindowId(0));
     }
 
     #[test]

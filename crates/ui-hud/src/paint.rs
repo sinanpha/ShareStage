@@ -236,7 +236,7 @@ fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
         return (notice.clone(), cx.pal.text);
     }
     match model.hover.or(model.keyboard_focus) {
-        Some(Target::SwitcherHdmi) if !model.hdmi_enabled => {
+        Some(Target::SwitcherHdmi) if !model.hdmi_enabled && !model.hdmi_waiting => {
             return (strings::SWITCHER_HINT_HDMI.get().to_string(), cx.pal.text2)
         }
         Some(Target::SwitcherTeams) if !model.teams_enabled => {
@@ -255,6 +255,9 @@ fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
             strings::SWITCHER_HINT_HDMI_ON.get().to_string(),
             cx.pal.text2,
         );
+    }
+    if model.hdmi_waiting {
+        return (strings::NOTICE_HDMI_WAITING.get().to_string(), cx.pal.text2);
     }
     (strings::SWITCHER_HINT_IDLE.get().to_string(), cx.pal.text3)
 }
@@ -2008,7 +2011,9 @@ fn paint_tab_present(
     y += CARD_HEIGHT_COMPACT + GROUP_GAP;
 
     // 4. HDMI SettingsCard (64 px).
-    let hdmi_desc = if model.hdmi_enabled || model.monitors.iter().any(|m| !m.is_primary) {
+    let hdmi_desc = if model.hdmi_waiting {
+        strings::HDMI_CARD_DESC_WAITING.get()
+    } else if model.hdmi_enabled || model.monitors.iter().any(|m| !m.is_primary) {
         strings::HDMI_CARD_DESC_CONNECTED.get()
     } else {
         strings::HDMI_CARD_DESC_DISCONNECTED.get()
@@ -2021,7 +2026,7 @@ fn paint_tab_present(
         y,
         strings::HDMI_CARD_TITLE.get(),
         hdmi_desc,
-        model.hdmi_enabled,
+        model.hdmi_enabled || model.hdmi_waiting,
         Target::PresentToggleHdmi,
     );
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
@@ -3657,7 +3662,7 @@ fn paint_quick_switcher_inner(
                 (
                     Target::SwitcherHdmi,
                     strings::PILL_BTN_HDMI.get(),
-                    model.hdmi_enabled,
+                    model.hdmi_enabled || model.hdmi_waiting,
                 ),
                 (
                     Target::SwitcherTeams,
@@ -4299,6 +4304,14 @@ mod tests {
         // Nothing on: what to do next, quiet color.
         assert_eq!(hint(&m).0, strings::SWITCHER_HINT_IDLE.get());
         assert_eq!(hint(&m).1, theme.palette.text3);
+        // HDMI turned on before the cable is in: says so, also under the pointer.
+        m.hdmi_waiting = true;
+        for hover in [None, Some(Target::SwitcherHdmi)] {
+            m.hover = hover;
+            assert_eq!(hint(&m).0, strings::NOTICE_HDMI_WAITING.get());
+        }
+        m.hover = None;
+        m.hdmi_waiting = false;
         // HDMI on, Meet off.
         m.hdmi_enabled = true;
         assert_eq!(hint(&m).0, strings::SWITCHER_HINT_HDMI_ON.get());

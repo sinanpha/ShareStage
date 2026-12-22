@@ -2,21 +2,31 @@
 //! when fully covered, so the window is parked at a screen corner with one pixel left on screen.
 
 use crate::window_move::{monitor_info, placed_on};
-use crate::windows_enum::window_id_to_hwnd;
+use crate::windows_enum::{hwnd_to_window_id, window_id_to_hwnd};
 use core_domain::WindowId;
 use std::mem::size_of;
-use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::core::{w, BOOL, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, MonitorFromPoint, MonitorFromRect, HDC, HMONITOR,
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, GetWindowPlacement, GetWindowRect, IsHungAppWindow, IsIconic, IsWindow,
-    IsZoomed, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED, WS_EX_TOPMOST,
+    EnumWindows, GetPropW, GetWindowLongW, GetWindowPlacement, GetWindowRect, IsHungAppWindow,
+    IsIconic, IsWindow, IsZoomed, RemovePropW, SetPropW, SetWindowPlacement, SetWindowPos,
+    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT,
+    WPF_RESTORETOMAXIMIZED, WS_EX_TOPMOST,
 };
+
+/// Marks a parked window, on the window itself: it outlives this process, so a window left parked
+/// by one that was killed can be given back, and is not taken for one the user keeps on top.
+const PARKED_PROP: PCWSTR = w!("ShareStage.Parked");
+const PARKED_TOP_LEFT_PROP: PCWSTR = w!("ShareStage.Parked.TopLeft");
+const PARKED_BOTTOM_RIGHT_PROP: PCWSTR = w!("ShareStage.Parked.BottomRight");
+const MARKED: isize = 1;
+const MARKED_MAXIMIZED: isize = 2;
+const MARKED_TOPMOST: isize = 4;
 
 /// Where a window is on screen, taken while it is not minimized (Windows does not tell the size
 /// of a snapped or maximized window once it is).
@@ -66,7 +76,10 @@ pub fn park_minimized_window(id: WindowId, spot: WindowSpot) -> Option<ParkedWin
             return None;
         }
         GetWindowPlacement(hwnd, &mut placement).ok()?;
-        GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+        match read_mark(hwnd) {
+            Some(left_parked) => left_parked.topmost,
+            None => GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0,
+        }
     };
     let normal = if spot.maximized {
         placement.rcNormalPosition
@@ -80,15 +93,123 @@ pub fn park_minimized_window(id: WindowId, spot: WindowSpot) -> Option<ParkedWin
         topmost,
         corner: (0, 0),
     };
+    parked.mark(hwnd);
     if parked.park() {
         return Some(parked);
     }
+    unmark(hwnd);
     None
+}
+
+/// Gives back the windows an earlier ShareStage left parked because it was killed: minimized for
+/// real, or only no longer on top when the user already took them out of the corner. Returns how
+/// many there were. Not while another ShareStage runs.
+pub fn release_left_parked_windows() -> usize {
+    unsafe extern "system" fn add(hwnd: HWND, out: LPARAM) -> BOOL {
+        if let Some(parked) = read_mark(hwnd) {
+            // SAFETY: `out` is the vector below, alive for the whole enumeration.
+            unsafe { (*(out.0 as *mut Vec<ParkedWindow>)).push(parked) };
+        }
+        BOOL(1)
+    }
+    let mut left: Vec<ParkedWindow> = Vec::new();
+    // SAFETY: the callback only runs during this call.
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&raw mut left as isize));
+    }
+    for parked in &left {
+        parked.release_left_over();
+    }
+    left.len()
+}
+
+/// What `ParkedWindow::mark` wrote on `hwnd`. Enough to put it away, not to bring it back.
+fn read_mark(hwnd: HWND) -> Option<ParkedWindow> {
+    // SAFETY: read-only queries; a missing property reads as null.
+    let [flags, top_left, bottom_right] = unsafe {
+        [PARKED_PROP, PARKED_TOP_LEFT_PROP, PARKED_BOTTOM_RIGHT_PROP]
+            .map(|name| GetPropW(hwnd, name).0 as isize)
+    };
+    if flags & MARKED == 0 {
+        return None;
+    }
+    let ((left, top), (right, bottom)) = (unpack(top_left), unpack(bottom_right));
+    let normal = RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    Some(ParkedWindow {
+        id: hwnd_to_window_id(hwnd),
+        spot: WindowSpot {
+            rect: normal,
+            maximized: flags & MARKED_MAXIMIZED != 0,
+        },
+        normal,
+        topmost: flags & MARKED_TOPMOST != 0,
+        corner: (0, 0),
+    })
+}
+
+fn unmark(hwnd: HWND) {
+    // SAFETY: removes our own properties; the values are plain numbers, nothing to free.
+    unsafe {
+        for name in [PARKED_PROP, PARKED_TOP_LEFT_PROP, PARKED_BOTTOM_RIGHT_PROP] {
+            let _ = RemovePropW(hwnd, name);
+        }
+    }
+}
+
+/// Two coordinates in one window property (the app is 64-bit only).
+fn pack(x: i32, y: i32) -> isize {
+    ((i64::from(x) << 32) | i64::from(y as u32)) as isize
+}
+
+fn unpack(value: isize) -> (i32, i32) {
+    ((value as i64 >> 32) as i32, value as i32)
 }
 
 impl ParkedWindow {
     pub fn id(&self) -> WindowId {
         self.id
+    }
+
+    fn mark(&self, hwnd: HWND) {
+        let mut flags = MARKED;
+        if self.spot.maximized {
+            flags |= MARKED_MAXIMIZED;
+        }
+        if self.topmost {
+            flags |= MARKED_TOPMOST;
+        }
+        let n = self.normal;
+        // SAFETY: the values are plain numbers. The flags go last: with them, the rest is there.
+        unsafe {
+            for (name, value) in [
+                (PARKED_TOP_LEFT_PROP, pack(n.left, n.top)),
+                (PARKED_BOTTOM_RIGHT_PROP, pack(n.right, n.bottom)),
+                (PARKED_PROP, flags),
+            ] {
+                let _ = SetPropW(hwnd, name, Some(HANDLE(value as *mut _)));
+            }
+        }
+    }
+
+    /// For a window found marked at startup.
+    fn release_left_over(&self) {
+        let in_use = window_spot(self.id).is_some_and(|now| {
+            now.maximized
+                || monitor_rects().iter().any(|m| {
+                    intersects(&now.rect, m)
+                        && now.rect.right.min(m.right) - now.rect.left.max(m.left) > 1
+                })
+        });
+        if !in_use {
+            self.put_away();
+        } else if let Some(hwnd) = usable(self.id) {
+            self.restore_z(hwnd);
+        }
     }
 
     /// The corner the window belongs at, or `None` when no corner is free.
@@ -219,7 +340,9 @@ impl ParkedWindow {
         }
     }
 
+    /// No longer parked: back among the other windows.
     fn restore_z(&self, hwnd: HWND) {
+        unmark(hwnd);
         if self.topmost {
             return;
         }
@@ -357,12 +480,17 @@ mod tests {
         assert_eq!(corner(&[left, lower_right]), Some((1919, -699)));
     }
 
+    #[test]
+    fn coordinates_survive_the_window_property() {
+        for (x, y) in [(0, 0), (120, 140), (-1024, 577), (2879, -1703), (-1, -1)] {
+            assert_eq!(unpack(pack(x, y)), (x, y));
+        }
+    }
+
     /// Uses a fully transparent window, so nothing shows on the screen in use.
     #[cfg(feature = "win-integration")]
     #[test]
     fn a_parked_window_keeps_one_pixel_on_screen_and_comes_back_where_it_was() {
-        use crate::windows_enum::hwnd_to_window_id;
-        use windows::core::w;
         use windows::Win32::Foundation::COLORREF;
         use windows::Win32::UI::HiDpi::{
             SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -455,6 +583,37 @@ mod tests {
             assert!(iconic() && !topmost());
             show(SW_RESTORE);
             assert_eq!(window_spot(id), Some(before));
+
+            // Left parked by a process that was killed: the next one minimizes it for real.
+            show(SW_SHOWMINNOACTIVE);
+            assert!(park_minimized_window(id, before).is_some());
+            assert!(topmost() && release_left_parked_windows() >= 1);
+            assert!(iconic() && !topmost());
+            show(SW_RESTORE);
+            assert_eq!(window_spot(id), Some(before));
+
+            // Left parked, minimized by the user, then parked by the next process: it is not one
+            // the user keeps on top.
+            show(SW_SHOWMINNOACTIVE);
+            assert!(park_minimized_window(id, before).is_some());
+            show(SW_SHOWMINNOACTIVE);
+            let parked = park_minimized_window(id, before).expect("parks as before");
+            parked.bring_back();
+            assert!(!topmost());
+            assert_eq!(window_spot(id), Some(before));
+
+            // Left parked, but the user has it back on screen: stays there, no longer on top.
+            show(SW_SHOWMINNOACTIVE);
+            assert!(park_minimized_window(id, before).is_some());
+            if maximized {
+                show(SW_MAXIMIZE);
+            } else {
+                unsafe { SetWindowPos(hwnd, None, 120, 140, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) }
+                    .unwrap();
+            }
+            assert!(release_left_parked_windows() >= 1);
+            assert!(!iconic() && !topmost());
+            assert_eq!(release_left_parked_windows(), 0, "nothing left over");
         }
         unsafe {
             let _ = DestroyWindow(hwnd);

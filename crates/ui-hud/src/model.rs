@@ -173,6 +173,8 @@ pub struct UiModel {
     /// (set and cleared by the app).
     pub last_saved_path: Option<PathBuf>,
     pub hdmi_enabled: bool,
+    /// HDMI is turned on but its display is not plugged in yet.
+    pub hdmi_waiting: bool,
     pub hdmi_topmost: bool,
     pub teams_enabled: bool,
     pub monitors: Vec<MonitorInfo>,
@@ -419,6 +421,7 @@ impl UiModel {
             record_confirm: None,
             last_saved_path: None,
             hdmi_enabled: false,
+            hdmi_waiting: false,
             hdmi_topmost: true,
             teams_enabled: false,
             monitors: Vec::new(),

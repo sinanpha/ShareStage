@@ -25,7 +25,9 @@ pub use single_instance::{
 pub use theme_reg::{parse_accent_palette, read_windows_theme, WindowsThemeInfo};
 pub use watchdog::{TitleWatchdog, WatchdogTrigger, WatchedWindow};
 pub use window_move::{is_app_window, move_window_between_monitors};
-pub use window_park::{park_minimized_window, window_spot, ParkedWindow, WindowSpot};
+pub use window_park::{
+    park_minimized_window, release_left_parked_windows, window_spot, ParkedWindow, WindowSpot,
+};
 pub use windows_enum::{
     enumerate_shareable_windows, get_window_pid, get_window_title, is_window_alive,
     is_window_minimized, restore_window, restore_window_no_activate,

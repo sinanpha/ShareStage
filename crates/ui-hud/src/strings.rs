@@ -217,7 +217,8 @@ define_strings! {
     LAYOUT_SPLIT_40_60 = "40 / 60" | "40 / 60" | "40 / 60" | "40 / 60" | "40 / 60";
     HDMI_CARD_TITLE = "Máy chiếu HDMI" | "HDMI projector" | "HDMI 投影" | "HDMI プロジェクター" | "HDMI 프로젝터";
     HDMI_CARD_DESC_CONNECTED = "Đang phát lên màn hình mở rộng" | "Presenting on the extended display" | "正在扩展屏幕上演示" | "拡張ディスプレイに表示中" | "확장 디스플레이에 발표 중";
-    HDMI_CARD_DESC_DISCONNECTED = "Chưa phát hiện màn hình phụ" | "No second display detected" | "未检测到第二块屏幕" | "2 台目のディスプレイが見つかりません" | "보조 디스플레이가 감지되지 않음";
+    HDMI_CARD_DESC_DISCONNECTED = "Chưa có màn hình phụ, vẫn bật trước được" | "No second display yet, but you can turn this on" | "尚未连接第二块屏幕，可以先开启" | "サブディスプレイは未接続ですが、先にオンにできます" | "보조 디스플레이가 없어도 먼저 켤 수 있습니다";
+    HDMI_CARD_DESC_WAITING = "Đang chờ: cắm dây HDMI là chiếu ngay" | "Waiting: plug in HDMI and it starts" | "等待中：接上 HDMI 即开始投屏" | "待機中：HDMI を接続すると表示を開始" | "대기 중: HDMI를 연결하면 바로 표시됩니다";
     TEAMS_CARD_TITLE = "Cửa sổ Meet" | "Meet window" | "Meet 窗口" | "Meet ウィンドウ" | "Meet 창";
     TEAMS_CARD_DESC_ON = "Sẵn sàng share trong Meet" | "Ready to share in Meet" | "可在 Meet 中共享" | "Meet で共有できます" | "Meet에서 공유 가능";
     TEAMS_CARD_DESC_OFF = "Bật để tạo cửa sổ chia sẻ riêng cho họp trực tuyến" | "Turn on to create a dedicated window to share in online meetings" | "开启后为在线会议创建专用共享窗口" | "オンにするとオンライン会議用の共有ウィンドウを作成します" | "켜면 온라인 회의용 공유 창을 만듭니다";
@@ -429,8 +430,7 @@ define_strings! {
     SETTINGS_OPEN_BUTTON = "Mở" | "Open" | "打开" | "開く" | "열기";
     NOTICE_CONFIG_INVALID = "config.toml bị lỗi, đang dùng mặc định. Bản cũ được giữ cạnh file (config.unreadable-…)" | "config.toml has an error, using defaults. The old file is kept beside it (config.unreadable-…)" | "config.toml 有错误，正在使用默认设置。旧文件已保留在旁边 (config.unreadable-…)" | "config.toml にエラーがあるため既定値を使用中。元のファイルは隣に保存済み (config.unreadable-…)" | "config.toml 오류로 기본값 사용 중. 이전 파일은 옆에 보관됨 (config.unreadable-…)";
     NOTICE_REGEX_SKIPPED = "Một số regex riêng tư bị bỏ qua do lỗi cú pháp" | "Some privacy regexes were skipped because of syntax errors" | "部分隐私正则因语法错误被跳过" | "一部のプライバシー正規表現は構文エラーのため無視されました" | "일부 개인정보 정규식이 구문 오류로 건너뛰어졌습니다";
-    NOTICE_NO_SECOND_DISPLAY = "Chưa thấy màn hình phụ. Cắm HDMI hoặc máy chiếu rồi bấm lại" | "No second display found. Plug in HDMI or a projector, then try again" | "未找到副屏。请接上 HDMI 或投影仪后重试" | "サブディスプレイがありません。HDMI かプロジェクターを接続して再度お試しください" | "보조 디스플레이가 없습니다. HDMI나 프로젝터를 연결한 뒤 다시 누르세요";
-    NOTICE_EXTENDING = "Đang chuyển Windows sang chế độ Extend…" | "Switching Windows to Extend…" | "正在将 Windows 切换为扩展模式…" | "Windows を拡張モードに切り替えています…" | "Windows를 확장 모드로 전환하는 중…";
+    NOTICE_HDMI_WAITING = "Đang chờ màn hình: cắm dây HDMI là chiếu ngay. Bấm lại để hủy" | "Waiting for a display: plug in HDMI and it starts. Press again to cancel" | "正在等待屏幕：接上 HDMI 即开始投屏。再按一次取消" | "ディスプレイを待っています：HDMI を接続すると表示を開始します。もう一度押すとキャンセル" | "디스플레이 대기 중: HDMI를 연결하면 바로 표시됩니다. 다시 누르면 취소";
     NOTICE_SOURCE_MOVED = "Đã chuyển cửa sổ về máy tính để bạn thao tác" | "Moved the window to this computer's screen so you can work in it" | "已将窗口移到电脑屏幕，方便你操作" | "操作できるよう、ウィンドウをパソコンの画面に移動しました" | "조작할 수 있도록 창을 컴퓨터 화면으로 옮겼습니다";
     NOTICE_HOTKEY_INVALID = "Phím tắt không hợp lệ" | "Invalid shortcut" | "快捷键无效" | "無効なショートカット" | "잘못된 단축키";
     NOTICE_RECORD_AUDIO_UNAVAILABLE = "Không thu được âm thanh ứng dụng trên phiên bản Windows này — đang quay chỉ có hình" | "App audio capture is unavailable on this Windows version — recording video only" | "此 Windows 版本不支持录制应用声音 — 当前仅录制画面" | "この Windows バージョンではアプリ音声を収録できません — 映像のみ録画します" | "이 Windows 버전에서는 앱 오디오를 녹음할 수 없어 영상만 녹화합니다";

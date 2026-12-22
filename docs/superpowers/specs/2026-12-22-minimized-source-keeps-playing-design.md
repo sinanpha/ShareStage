@@ -59,8 +59,18 @@ parked source brings it back before that check.
 Parked videos kept 37 to 39 frames in 1.5 s in Chrome, Edge, Firefox and VLC (0 while minimized),
 and each window came back to exactly where it was, maximized or not.
 
-## HDMI switches Windows to Extend
+## HDMI on before its display is there
 
-When HDMI is turned on and Windows lists no second display while two are plugged in (Duplicate or
-PC screen only), ShareStage switches to Extend and attaches when the display appears, or says that
-there is no second display after 10 s. It stays in Extend when HDMI is turned off.
+HDMI can be turned on with no second display. It then waits: the button is on, and the switcher and
+settings say to plug in the cable. ShareStage attaches as soon as the display appears. Windows says
+nothing when a projector is plugged in and it mirrors or keeps to "PC screen only", so while waiting
+ShareStage looks once a second (13 us, 1.3 ms at worst) and switches Windows to Extend once per
+plug-in. Pressing HDMI again cancels. Windows stays in Extend when HDMI is turned off.
+
+## A window left on top by a killed ShareStage
+
+A parked window is topmost. When ShareStage was killed (its log had no clean shutdown), a parked
+Chrome window stayed topmost, and the next session took that for the user's wish and kept it so
+after bringing it back: maximized, it covered every other window, the second Chrome window
+included. Now a parked window carries its state in window properties. The next start minimizes
+leftovers for real, or only takes them off the top when the user already has them back.

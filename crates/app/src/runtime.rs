@@ -35,9 +35,9 @@ use win_platform::{
     apply_exclude_from_capture, connected_display_count, enumerate_monitors, extend_displays,
     get_window_pid, get_window_title, is_app_window, is_window_minimized,
     move_window_between_monitors, park_minimized_window, pick_folder_dialog, pick_hdmi_monitor,
-    restore_window, restore_window_no_activate, window_spot, CursorFence, ParkedWindow,
-    SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow, WinEventHooks, WinHookEvent,
-    WindowSpot,
+    release_left_parked_windows, restore_window, restore_window_no_activate, window_spot,
+    CursorFence, ParkedWindow, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow,
+    WinEventHooks, WinHookEvent, WindowSpot,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -416,9 +416,8 @@ pub struct ShareStageRuntime {
     /// Since when `last_foreground` is minimized or closed, as of the last tick.
     foreground_gone_since: Option<Instant>,
     cursor_fence: CursorFence,
-    /// HDMI was asked for while Windows showed no separate second display: since when Windows is
-    /// being switched to Extend.
-    extending_since: Option<Instant>,
+    /// HDMI is on but its display is not there yet.
+    hdmi_wait: Option<HdmiWait>,
     last_teams_native_size: Option<(u32, u32)>,
     last_teams_native_hwnd: Option<WindowId>,
     last_teams_native_resize_at: Option<Instant>,
@@ -542,7 +541,7 @@ impl ShareStageRuntime {
             last_foreground: None,
             foreground_gone_since: None,
             cursor_fence: CursorFence::default(),
-            extending_since: None,
+            hdmi_wait: None,
             last_teams_native_size: None,
             last_teams_native_hwnd: None,
             last_teams_native_resize_at: None,
@@ -551,6 +550,11 @@ impl ShareStageRuntime {
         };
 
         runtime.sync_curtain_overlay();
+
+        let released = release_left_parked_windows();
+        if released > 0 {
+            tracing::warn!(released, "windows_left_parked_released");
+        }
 
         if runtime.config.general.auto_attach_hdmi {
             if let Some(hdmi_mon) = pick_hdmi_monitor(
@@ -1162,9 +1166,8 @@ impl ShareStageRuntime {
                 }
                 Some(_) => {}
             }
-        } else if self.config.general.auto_attach_hdmi || self.extending_since.is_some() {
+        } else if self.config.general.auto_attach_hdmi || self.hdmi_wait.is_some() {
             if let Some(mon) = target_monitor {
-                self.extending_since = None;
                 tracing::info!(
                     device = %mon.device_name,
                     width = mon.width,
@@ -1288,7 +1291,7 @@ impl ShareStageRuntime {
 
         self.sync_parked_sources();
         self.sync_cursor_fence();
-        self.check_extend_timeout(now);
+        self.check_hdmi_wait(now);
         self.check_auto_resume_after_shield(now);
         self.tick_recording(now);
         self.refresh_pip_preview();
@@ -1676,45 +1679,44 @@ impl ShareStageRuntime {
             pick_hdmi_monitor(&self.monitors, &self.config.general.preferred_hdmi_device).cloned()
         {
             self.attach_hdmi_to_monitor(&mon);
-        } else if self.extending_since.is_some() {
-            self.hud.model_mut().hdmi_enabled = false;
-        } else if connected_display_count() >= 2 {
-            // Mirrored or switched off in Windows. The display change that follows attaches HDMI.
-            tracing::info!("hdmi_switching_windows_to_extend");
-            self.extending_since = Some(Instant::now());
-            std::thread::spawn(extend_displays);
-            self.show_output_notice(strings::NOTICE_EXTENDING.get());
+        } else if self.hdmi_wait.take().is_some() {
+            self.set_hdmi_waiting(false);
         } else {
-            self.show_no_second_display();
+            // Not plugged in yet, or mirrored or switched off in Windows: on as soon as it shows.
+            tracing::info!(
+                monitor_count = self.monitors.len(),
+                "hdmi_waiting_for_display"
+            );
+            self.hdmi_wait = Some(HdmiWait::default());
+            self.set_hdmi_waiting(true);
+            self.check_hdmi_wait(Instant::now());
         }
         self.hud.invalidate_all();
     }
 
-    /// Nothing to show HDMI on: say so instead of silently leaving the button off.
-    fn show_no_second_display(&mut self) {
-        tracing::info!(
-            monitor_count = self.monitors.len(),
-            "hdmi_no_second_display"
-        );
-        self.show_output_notice(strings::NOTICE_NO_SECOND_DISPLAY.get());
-    }
-
-    fn show_output_notice(&mut self, notice: &str) {
+    fn set_hdmi_waiting(&mut self, waiting: bool) {
         let model = self.hud.model_mut();
+        // The switch in the UI is on or off by itself on a click: it follows what is really on.
         model.hdmi_enabled = false;
-        model.output_notice = Some(notice.to_string());
-        model.status_banner = Some(notice.to_string());
+        model.hdmi_waiting = waiting;
+        clear_hdmi_waiting_notice(model);
+        if waiting {
+            let notice = strings::NOTICE_HDMI_WAITING.get().to_string();
+            model.output_notice = Some(notice.clone());
+            model.status_banner = Some(notice);
+        }
     }
 
-    /// Gives up on a switch to Extend that brought no second display.
-    fn check_extend_timeout(&mut self, now: Instant) {
-        let timed_out = self
-            .extending_since
-            .is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(10));
-        if timed_out {
-            self.extending_since = None;
-            self.show_no_second_display();
-            self.hud.invalidate_all();
+    /// While HDMI waits for its display: Windows says nothing when a projector is plugged in and
+    /// it keeps to "PC screen only" or mirrors, so look, and switch it to Extend once per plug-in.
+    /// The display change that follows attaches HDMI.
+    fn check_hdmi_wait(&mut self, now: Instant) {
+        let Some(wait) = &mut self.hdmi_wait else {
+            return;
+        };
+        if wait.look_is_due(now) && wait.should_extend(connected_display_count()) {
+            tracing::info!("hdmi_switching_windows_to_extend");
+            std::thread::spawn(extend_displays);
         }
     }
 
@@ -1742,18 +1744,12 @@ impl ShareStageRuntime {
         register_sink_hwnd(&self.sink_hwnds, sink.hwnd());
         gpu.hdmi_sink = Some(sink);
         gpu.hdmi_monitor = Some(monitor.clone());
+        self.hdmi_wait = None;
         let model = self.hud.model_mut();
         model.hdmi_enabled = true;
+        model.hdmi_waiting = false;
+        clear_hdmi_waiting_notice(model);
         model.output_notice = None;
-        if [
-            &strings::NOTICE_NO_SECOND_DISPLAY,
-            &strings::NOTICE_EXTENDING,
-        ]
-        .iter()
-        .any(|n| model.status_banner.as_deref() == Some(n.get()))
-        {
-            model.status_banner = None;
-        }
         if !self.try_present_active_sinks(true) {
             return Err(RenderError::DeviceRemoved);
         }
@@ -3003,13 +2999,7 @@ impl ShareStageRuntime {
             .active_recorder
             .as_ref()
             .map_or(0, ActiveRecorder::active_elapsed_ms);
-        build_tray_menu_items_for(
-            self.stage.state(),
-            self.record_machine.state(),
-            elapsed_ms,
-            &self.monitors,
-            self.hud.model().hdmi_enabled,
-        )
+        build_tray_menu_items_for(self.stage.state(), self.record_machine.state(), elapsed_ms)
     }
 
     fn resolve_app_name_for_record_dialog(
@@ -4753,6 +4743,44 @@ fn set_record_switch_failed_notice(model: &mut UiModel) {
     model.status_banner = Some(notice);
 }
 
+/// HDMI turned on before its display is there.
+#[derive(Debug, Default)]
+struct HdmiWait {
+    last_look: Option<Instant>,
+    /// Windows was asked to extend to the display plugged in now.
+    extended: bool,
+}
+
+impl HdmiWait {
+    /// Once a second is soon enough, and asking Windows can take over a millisecond.
+    fn look_is_due(&mut self, now: Instant) -> bool {
+        let due = self
+            .last_look
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
+        if due {
+            self.last_look = Some(now);
+        }
+        due
+    }
+
+    /// Only once per plug-in, so a display Windows cannot use does not make the screen flicker
+    /// again and again.
+    fn should_extend(&mut self, connected_displays: usize) -> bool {
+        let plugged_in = connected_displays >= 2;
+        let first = plugged_in && !self.extended;
+        self.extended = plugged_in;
+        first
+    }
+}
+
+fn clear_hdmi_waiting_notice(model: &mut UiModel) {
+    for notice in [&mut model.output_notice, &mut model.status_banner] {
+        if notice.as_deref() == Some(strings::NOTICE_HDMI_WAITING.get()) {
+            *notice = None;
+        }
+    }
+}
+
 /// Drops the "moved the window to this computer" notice once HDMI is off.
 fn clear_source_moved_notice(model: &mut UiModel) {
     for notice in [&mut model.output_notice, &mut model.status_banner] {
@@ -4807,13 +4835,10 @@ fn build_tray_menu_items_for(
     stage_state: &StageState,
     record_state: &RecordState,
     elapsed_ms: u64,
-    monitors: &[MonitorInfo],
-    hdmi_enabled: bool,
 ) -> Vec<MenuItem> {
     let is_frozen = matches!(stage_state, StageState::Frozen { .. });
     let can_freeze = matches!(stage_state, StageState::Live(_) | StageState::Frozen { .. });
     let is_curtain = matches!(stage_state, StageState::Curtain { .. });
-    let has_secondary_monitor = monitors.iter().any(|m| !m.is_primary);
 
     let record_item = match record_state {
         RecordState::Recording { .. } | RecordState::AutoPausedPrivacy { .. } => MenuItem {
@@ -4870,7 +4895,7 @@ fn build_tray_menu_items_for(
             id: MenuAction::ToggleHdmi,
             icon: '\u{E7F8}',
             label: strings::MENU_TOGGLE_HDMI.get().into(),
-            enabled: has_secondary_monitor || hdmi_enabled,
+            enabled: true,
         },
         MenuItem {
             id: MenuAction::ToggleTeams,
@@ -6172,8 +6197,7 @@ mod tests {
 
     #[test]
     fn tray_menu_items_and_repaint_throttling_reflect_record_state() {
-        let idle_items =
-            build_tray_menu_items_for(&StageState::Standby, &RecordState::Idle, 0, &[], false);
+        let idle_items = build_tray_menu_items_for(&StageState::Standby, &RecordState::Idle, 0);
         let rec_idle = idle_items
             .iter()
             .find(|it| it.id == MenuAction::OpenRecordSwitcher)
@@ -6189,8 +6213,7 @@ mod tests {
             },
             output_path: PathBuf::from("rec.mp4"),
         };
-        let active_items =
-            build_tray_menu_items_for(&StageState::Standby, &recording, 125_000, &[], false);
+        let active_items = build_tray_menu_items_for(&StageState::Standby, &recording, 125_000);
         let stop_item = active_items
             .iter()
             .find(|it| it.id == MenuAction::StopRecording)
@@ -6201,7 +6224,7 @@ mod tests {
         let finalizing = RecordState::Finalizing {
             output_path: PathBuf::from("rec.mp4"),
         };
-        let fin_items = build_tray_menu_items_for(&StageState::Standby, &finalizing, 0, &[], false);
+        let fin_items = build_tray_menu_items_for(&StageState::Standby, &finalizing, 0);
         let fin_rec = fin_items
             .iter()
             .find(|it| it.id == MenuAction::OpenRecordSwitcher)
@@ -6268,7 +6291,7 @@ mod tests {
         assert_eq!(model.output_notice, None);
 
         // Another notice (HDMI) is left alone.
-        let hdmi = strings::NOTICE_NO_SECOND_DISPLAY.get().to_string();
+        let hdmi = strings::NOTICE_HDMI_WAITING.get().to_string();
         model.output_notice = Some(hdmi.clone());
         clear_record_switch_failed_notice(&mut model);
         assert_eq!(model.output_notice, Some(hdmi));
@@ -6314,6 +6337,21 @@ mod tests {
         assert!(!playing(&scroll, 3650), "a short scroll");
         let paused_then_scrolled: Vec<u64> = video.iter().copied().chain([9000, 9016]).collect();
         assert!(!playing(&paused_then_scrolled, 9020));
+    }
+
+    #[test]
+    fn waiting_hdmi_extends_windows_once_per_plug_in() {
+        let mut wait = HdmiWait::default();
+        let start = Instant::now();
+        assert!(wait.look_is_due(start));
+        assert!(!wait.look_is_due(start + Duration::from_millis(900)));
+        assert!(wait.look_is_due(start + Duration::from_millis(1000)));
+
+        assert!(!wait.should_extend(1), "only the laptop's own display");
+        assert!(wait.should_extend(2), "plugged in, but mirrored or off");
+        assert!(!wait.should_extend(2), "Windows was already asked");
+        assert!(!wait.should_extend(1), "unplugged");
+        assert!(wait.should_extend(2), "plugged in again");
     }
 
     #[test]

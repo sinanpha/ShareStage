@@ -4618,7 +4618,7 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn a_no_second_display_hint_shows_in_the_switcher_until_it_closes() {
+    fn a_waiting_for_display_hint_shows_in_the_switcher_until_it_closes() {
         use windows::Win32::Graphics::Gdi::UpdateWindow;
 
         let model = UiModel::new_for_test();
@@ -4629,7 +4629,7 @@ mod tests {
             |hud: &HudWindowSet| unsafe { (*hud.storage.inner.get()).model.output_notice.clone() };
 
         hud.open_switcher();
-        hud.model_mut().output_notice = Some(strings::NOTICE_NO_SECOND_DISPLAY.get().to_string());
+        hud.model_mut().output_notice = Some(strings::NOTICE_HDMI_WAITING.get().to_string());
         hud.invalidate_all();
         unsafe {
             let _ = UpdateWindow(sw);

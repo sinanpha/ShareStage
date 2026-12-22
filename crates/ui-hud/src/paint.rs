@@ -224,10 +224,10 @@ fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
         _ => {}
     }
     if model.teams_enabled {
-        let next = strings::SWITCHER_MEET_NEXT_TEMPLATE
-            .get()
-            .replace("{window}", strings::TEAMS_STAGE_WINDOW_TITLE.get());
-        return (next, cx.pal.text2);
+        return (
+            meet_next_step(strings::SWITCHER_MEET_NEXT_TEMPLATE.get()),
+            cx.pal.text2,
+        );
     }
     if model.hdmi_enabled {
         return (
@@ -239,6 +239,21 @@ fn switcher_header_hint(model: &UiModel, cx: &PaintCtx<'_>) -> (String, Rgba) {
         return (strings::NOTICE_HDMI_WAITING.get().to_string(), cx.pal.text2);
     }
     (strings::SWITCHER_HINT_IDLE.get().to_string(), cx.pal.text3)
+}
+
+fn meet_next_step(template: &str) -> String {
+    template.replace("{window}", strings::TEAMS_STAGE_WINDOW_TITLE.get())
+}
+
+/// `hint` cut to `max_w`. The next step for Meet has a shorter wording for beside the split
+/// buttons: cut, it would lose the name of the window to pick.
+fn fit_switcher_hint(hint: &str, size: f32, max_w: f32) -> String {
+    let fitted = fit_text(FontFace::Regular, size, hint, max_w);
+    if fitted != hint && hint == meet_next_step(strings::SWITCHER_MEET_NEXT_TEMPLATE.get()) {
+        let short = meet_next_step(strings::SWITCHER_MEET_NEXT_SHORT_TEMPLATE.get());
+        return fit_text(FontFace::Regular, size, &short, max_w);
+    }
+    fitted
 }
 
 /// Whether the user pause's blink is in its off phase (the elapsed text is skipped).
@@ -3367,12 +3382,7 @@ fn paint_quick_switcher_inner(
         }
         Some(LeadingMark::StopSquare { .. }) | None => {}
     }
-    let hint_fit = fit_text(
-        FontFace::Regular,
-        hint_fs,
-        &hint,
-        (hint_right - hint_x).max(0.0),
-    );
+    let hint_fit = fit_switcher_hint(&hint, hint_fs, (hint_right - hint_x).max(0.0));
     draw_text_baseline(
         pm,
         FontFace::Regular,
@@ -3637,6 +3647,33 @@ mod tests {
         // Finalizing: saving the file.
         m.record_status = RecordUiStatus::Finalizing;
         assert_eq!(hint(&m).0, strings::SWITCHER_RECORD_FINALIZING.get());
+    }
+
+    #[test]
+    fn the_next_step_for_meet_names_its_window_beside_the_split_buttons_too() {
+        let mut m = UiModel::new_for_test();
+        m.teams_enabled = true;
+        let slot = |id| SlotState {
+            hwnd: WindowId(id),
+            process_name: "a.exe".to_string(),
+            title: "A".to_string(),
+            feed: SlotFeed::Live,
+        };
+        m.stage_state = StageState::Live(LiveLayout::Split {
+            a: slot(101),
+            b: slot(102),
+            ratio: core_domain::SplitRatio::Even50,
+        });
+        let (_, _, rects) = compute_switcher_layout(&m, 1.0);
+        let left = find_rect(&rects, Target::SwitcherSearchInput).unwrap().x;
+        let right = find_rect(&rects, Target::PresentTuckTeams).unwrap().x - 10.0;
+        let hint = meet_next_step(strings::SWITCHER_MEET_NEXT_TEMPLATE.get());
+        let shown = fit_switcher_hint(&hint, 11.5, right - left);
+        assert_ne!(shown, hint);
+        let window = strings::TEAMS_STAGE_WINDOW_TITLE.get();
+        assert!(shown.contains(window), "{shown}");
+        // With room for it, the full wording.
+        assert_eq!(fit_switcher_hint(&hint, 11.5, 2000.0), hint);
     }
 
     #[test]

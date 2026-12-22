@@ -156,8 +156,8 @@ pattern = "(?i)(gmail|验证码|工资|机密)"
 </p>
 
 <p align="center">
-  <img src="docs/images/unlock-dialog.zh.png" alt="临时演示私密应用时的确认对话框" width="60%" /><br/>
-  <em>演示私密应用需要明确确认，并且只是临时解锁。</em>
+  <img src="docs/images/unlock-dialog.zh.png" alt="演示私密应用时的确认对话框" width="60%" /><br/>
+  <em>私密应用只有在你解锁后才能演示；点击该行的锁形按钮即可重新锁定。</em>
 </p>
 
 </details>

@@ -156,8 +156,8 @@ pattern = "(?i)(gmail|인증번호|급여|대외비)"
 </p>
 
 <p align="center">
-  <img src="docs/images/unlock-dialog.ko.png" alt="개인 앱을 잠시 발표할 때 나오는 확인 대화 상자" width="60%" /><br/>
-  <em>개인 앱을 발표하려면 명확한 확인이 필요하고, 잠금 해제는 일시적입니다.</em>
+  <img src="docs/images/unlock-dialog.ko.png" alt="개인 앱을 발표할 때 나오는 확인 대화 상자" width="60%" /><br/>
+  <em>개인 앱은 잠금을 해제해야만 발표할 수 있고, 해당 줄의 자물쇠로 다시 잠글 수 있습니다.</em>
 </p>
 
 </details>

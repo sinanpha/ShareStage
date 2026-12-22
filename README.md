@@ -153,8 +153,8 @@ Logs (with personal data redacted) are kept in `%LOCALAPPDATA%\ShareStage\logs`.
 </p>
 
 <p align="center">
-  <img src="docs/images/unlock-dialog.png" alt="Confirmation dialog for temporarily presenting a private app" width="60%" /><br/>
-  <em>Presenting a private app needs an explicit, temporary unlock.</em>
+  <img src="docs/images/unlock-dialog.png" alt="Confirmation dialog for presenting a private app" width="60%" /><br/>
+  <em>A private app can be presented only after you unlock it, and the lock on its row takes it back.</em>
 </p>
 
 </details>

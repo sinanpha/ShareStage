@@ -188,7 +188,7 @@ define_strings! {
     DISPLAY_MONITOR_MISSING_TEMPLATE = "{name} (chưa cắm)" | "{name} (not connected)" | "{name}（未连接）" | "{name} (未接続)" | "{name}(연결 안 됨)";
     DISPLAY_HDMI_TARGET_DESC = "Màn hình nhận hình khi bật HDMI" | "Where the HDMI picture goes" | "开启 HDMI 时显示画面的屏幕" | "HDMI の映像を映す画面" | "HDMI 화면을 보낼 디스플레이";
     DISPLAY_TEAMS_RES_DESC = "Cỡ hình gửi vào Meet" | "Picture size sent to Meet" | "发送到 Meet 的画面尺寸" | "Meet に送る画面サイズ" | "Meet로 보내는 화면 크기";
-    DISPLAY_CURTAIN_STYLE_DESC = "Hiện ra khi bấm Che" | "Shown when you press Curtain" | "按下“遮挡”时显示" | "「隠す」を押したときに表示" | "가리기를 누르면 표시";
+    DISPLAY_CURTAIN_STYLE_DESC = "Hiện ra khi bấm Che" | "Shown when you press Cover" | "按下“遮挡”时显示" | "「隠す」を押したときに表示" | "가리기를 누르면 표시";
     RESTORE_DEFAULTS = "Khôi phục mặc định" | "Restore defaults" | "恢复默认" | "既定に戻す" | "기본값 복원";
     VERSION_TEMPLATE = "Phiên bản {v}" | "Version {v}" | "版本 {v}" | "バージョン {v}" | "버전 {v}";
 
@@ -228,7 +228,7 @@ define_strings! {
     HOTKEYS_CHANGE_BUTTON = "Đổi phím" | "Change" | "更改" | "変更" | "변경";
     HOTKEYS_RECORDING_PROMPT = "Nhấn tổ hợp phím mới, hoặc Esc để huỷ" | "Press a new key combination, or Esc to cancel" | "按下新的组合键，或按 Esc 取消" | "新しいキーの組み合わせを押すか、Esc でキャンセル" | "새 키 조합을 누르거나 Esc로 취소";
     HOTKEYS_CONFLICT_PREFIX = "Trùng phím với ứng dụng khác" | "Already used by another app" | "已被其他应用占用" | "他のアプリで使用中" | "다른 앱에서 사용 중";
-    HK_QUICK_SWITCHER = "Mở bảng đổi cửa sổ" | "Open the window switcher" | "打开窗口切换器" | "ウィンドウ切替を開く" | "창 전환기 열기";
+    HK_QUICK_SWITCHER = "Mở ShareStage" | "Open ShareStage" | "打开 ShareStage" | "ShareStage を開く" | "ShareStage 열기";
     HK_TOGGLE_FREEZE = "Đóng băng hoặc tiếp tục khung hình" | "Freeze or resume the picture" | "冻结或恢复画面" | "画面の一時停止・再開" | "화면 고정 또는 재개";
     HK_TOGGLE_CURTAIN = "Bật hoặc tắt màn che riêng tư" | "Turn the privacy curtain on or off" | "开启或关闭隐私幕布" | "プライバシーカーテンのオン・オフ" | "가림 화면 켜기/끄기";
     HK_TOGGLE_HDMI = "Bật hoặc tắt máy chiếu HDMI" | "Turn the HDMI projector on or off" | "开启或关闭 HDMI 投影" | "HDMI プロジェクターのオン・オフ" | "HDMI 프로젝터 켜기/끄기";
@@ -293,6 +293,7 @@ define_strings! {
     RECORD_RESUME = "Tiếp tục" | "Resume" | "继续" | "再開" | "계속";
     SWITCHER_RECORD_USER_PAUSED_TEMPLATE = "Tạm dừng · {elapsed} · {title}" | "Paused · {elapsed} · {title}" | "已暂停 · {elapsed} · {title}" | "一時停止中 · {elapsed} · {title}" | "일시 중지됨 · {elapsed} · {title}";
     SWITCHER_MEET_NEXT_TEMPLATE = "Bước tiếp: vào Meet/Teams bấm Chia sẻ màn hình → chọn “{window}”" | "Next: in Meet or Teams, click Share screen → pick the “{window}” window" | "下一步：在 Meet 或 Teams 中点击共享屏幕 → 选择“{window}”窗口" | "次へ：Meet や Teams で画面を共有 → 「{window}」ウィンドウを選択" | "다음: Meet·Teams에서 화면 공유 → '{window}' 창 선택";
+    SWITCHER_MEET_NEXT_SHORT_TEMPLATE = "Trong Meet, chọn “{window}”" | "In Meet, pick “{window}”" | "在 Meet 中选择“{window}”" | "Meet で「{window}」を選択" | "Meet에서 '{window}' 선택";
 
     // Spotlight Quick Switcher
     SWITCHER_SEARCH_PLACEHOLDER = "Tìm cửa sổ cần chiếu…" | "Search for a window to present…" | "搜索要演示的窗口…" | "表示するウィンドウを検索…" | "발표할 창 검색…";
@@ -304,7 +305,7 @@ define_strings! {
     SWITCHER_LOCKED_SECTION_TEMPLATE = "Đã khóa riêng tư ({n} cửa sổ ẩn khỏi phím số 1–9)" | "Private ({n} kept off keys 1–9)" | "私密（{n} 个窗口不分配 1–9 号键）" | "非公開 ({n} 件は 1–9 キーの対象外)" | "비공개(창 {n}개는 1–9 키에서 제외)";
     SWITCHER_SHOW_LOCKED = "Xem" | "Show" | "显示" | "表示" | "보기";
     SWITCHER_HIDE_LOCKED = "Ẩn" | "Hide" | "隐藏" | "隠す" | "숨김";
-    SWITCHER_TEMP_UNLOCK = "Mở khóa tạm" | "Unlock" | "临时解锁" | "一時的に解除" | "임시 잠금 해제";
+    SWITCHER_TEMP_UNLOCK = "Mở khóa" | "Unlock" | "解锁" | "ロック解除" | "잠금 해제";
     SWITCHER_QUICK_HIDE = "Ẩn" | "Hide" | "隐藏" | "隠す" | "숨김";
     SWITCHER_EMPTY = "Không tìm thấy cửa sổ phù hợp" | "No matching windows" | "没有匹配的窗口" | "一致するウィンドウはありません" | "일치하는 창 없음";
     SWITCHER_SHORTCUT_TEMPLATE = "Phím mở: {chord}" | "Shortcut: {chord}" | "快捷键：{chord}" | "ショートカット: {chord}" | "단축키: {chord}";
@@ -345,7 +346,7 @@ define_strings! {
     DIALOG_UNLOCK_TITLE_TEMPLATE = "Cho phép chiếu {app} trong phiên này" | "Allow presenting {app} this session" | "允许本次会话演示 {app}" | "このセッション中 {app} の表示を許可" | "이번 세션에서 {app} 발표 허용";
     DIALOG_UNLOCK_BODY_TEMPLATE = "Cửa sổ {app} sẽ hiển thị lên máy chiếu và Meet cho tới khi bạn đổi cửa sổ hoặc thoát ứng dụng." | "The {app} window will be shown on the projector and in Meet until you switch windows or exit the app." | "{app} 窗口将显示在投影和 Meet 中，直到你切换窗口或退出应用。" | "{app} のウィンドウは、ウィンドウを切り替えるかアプリを終了するまで、プロジェクターと Meet に表示されます。" | "창을 전환하거나 앱을 종료할 때까지 {app} 창이 프로젝터와 Meet에 표시됩니다.";
     DIALOG_UNLOCK_TO_LIST_TITLE_TEMPLATE = "Cho phép chiếu {app}" | "Allow presenting {app}" | "允许演示 {app}" | "{app} の表示を許可" | "{app} 발표 허용";
-    DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE = "Cửa sổ {app} sẽ vào danh sách chiếu được (chưa chiếu ngay). ShareStage nhớ lựa chọn này cho tới khi bạn bấm Ẩn." | "The {app} window moves to the windows you can present (not presented yet). ShareStage remembers this until you choose Hide." | "{app} 窗口将移入可演示列表（暂不演示）。ShareStage 会记住此选择，直到你点“隐藏”。" | "{app} のウィンドウは表示できる一覧に移ります (すぐには表示しません)。「隠す」を押すまで ShareStage はこの選択を記憶します。" | "{app} 창이 발표 가능한 목록으로 이동합니다(바로 발표하지는 않음). 숨기기를 누를 때까지 ShareStage가 이 선택을 기억합니다.";
+    DIALOG_UNLOCK_TO_LIST_BODY_TEMPLATE = "Cửa sổ {app} sẽ vào danh sách chiếu được (chưa chiếu ngay). ShareStage nhớ lựa chọn này cho tới khi bạn bấm ổ khóa trên dòng đó." | "The {app} window moves to the windows you can present (not presented yet). ShareStage remembers this until you press the lock on its row." | "{app} 窗口将移入可演示列表（暂不演示）。ShareStage 会记住此选择，直到你点击该行的锁形按钮。" | "{app} のウィンドウは表示できる一覧に移ります (すぐには表示しません)。その行の鍵ボタンを押すまで ShareStage はこの選択を記憶します。" | "{app} 창이 발표 가능한 목록으로 이동합니다(바로 발표하지는 않음). 해당 줄의 자물쇠를 누를 때까지 ShareStage가 이 선택을 기억합니다.";
     DIALOG_RECORD_UNLOCK_TITLE_TEMPLATE = "Cho phép quay {app} trong phiên này" | "Allow recording {app} this session" | "允许本次会话录制 {app}" | "このセッション中 {app} の録画を許可" | "이번 세션에서 {app} 녹화 허용";
     DIALOG_RECORD_UNLOCK_BODY_TEMPLATE = "Cửa sổ {app} sẽ được ghi vào file video trong phiên quay này. Bộ quay vẫn tự tạm ngưng nếu phát hiện tiêu đề nhạy cảm." | "The {app} window will be recorded to the video file for this session. Recording still pauses automatically if a sensitive title appears." | "本次会话将录制 {app} 窗口。若检测到敏感标题，录制仍会自动暂停。" | "このセッションでは {app} のウィンドウを録画します。機密タイトルを検出した場合は引き続き自動で一時停止します。" | "이번 세션에서 {app} 창이 녹화됩니다. 민감한 제목이 감지되면 녹화는 계속 자동으로 일시 중지됩니다.";
     DIALOG_UNLOCK_PRIMARY = "Mở khóa" | "Unlock" | "解锁" | "ロック解除" | "잠금 해제";

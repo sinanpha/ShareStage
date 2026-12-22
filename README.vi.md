@@ -156,8 +156,8 @@ Nhật ký (đã lọc bỏ thông tin cá nhân) nằm ở `%LOCALAPPDATA%\Shar
 </p>
 
 <p align="center">
-  <img src="docs/images/unlock-dialog.vi.png" alt="Hộp xác nhận khi muốn tạm chiếu một app riêng tư" width="60%" /><br/>
-  <em>Muốn chiếu app riêng tư phải xác nhận rõ ràng, và chỉ mở khóa tạm thời.</em>
+  <img src="docs/images/unlock-dialog.vi.png" alt="Hộp xác nhận khi muốn chiếu một app riêng tư" width="60%" /><br/>
+  <em>App riêng tư chỉ chiếu được sau khi bạn mở khóa; bấm ổ khóa trên dòng của nó để khóa lại.</em>
 </p>
 
 </details>

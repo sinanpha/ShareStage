@@ -156,8 +156,8 @@ pattern = "(?i)(gmail|ワンタイム|給与|社外秘)"
 </p>
 
 <p align="center">
-  <img src="docs/images/unlock-dialog.ja.png" alt="プライベートなアプリを一時的に表示するときの確認ダイアログ" width="60%" /><br/>
-  <em>プライベートなアプリを表示するには明示的な確認が必要で、解除は一時的です。</em>
+  <img src="docs/images/unlock-dialog.ja.png" alt="プライベートなアプリを表示するときの確認ダイアログ" width="60%" /><br/>
+  <em>プライベートなアプリは、ロックを解除したときだけ表示できます。その行の鍵ボタンで再びロックできます。</em>
 </p>
 
 </details>

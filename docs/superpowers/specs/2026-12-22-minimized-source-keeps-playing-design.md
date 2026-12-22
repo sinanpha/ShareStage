@@ -65,7 +65,8 @@ HDMI can be turned on with no second display. It then waits: the button is on, a
 settings say to plug in the cable. ShareStage attaches as soon as the display appears. Windows says
 nothing when a projector is plugged in and it mirrors or keeps to "PC screen only", so while waiting
 ShareStage looks once a second (13 us, 1.3 ms at worst) and switches Windows to Extend once per
-plug-in. Pressing HDMI again cancels. Windows stays in Extend when HDMI is turned off.
+plug-in. A display Windows already lists is used at once, so a missed display change does not
+leave HDMI waiting. Pressing HDMI again cancels. Windows stays in Extend when HDMI is turned off.
 
 ## A window left on top by a killed ShareStage
 

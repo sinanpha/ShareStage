@@ -1691,6 +1691,7 @@ impl ShareStageRuntime {
         {
             self.attach_hdmi_to_monitor(&mon);
         } else if self.hdmi_wait.take().is_some() {
+            tracing::info!("hdmi_waiting_cancelled");
             self.set_hdmi_waiting(false);
         } else {
             // Not plugged in yet, or mirrored or switched off in Windows: on as soon as it shows.
@@ -1720,14 +1721,27 @@ impl ShareStageRuntime {
 
     /// While HDMI waits for its display: Windows says nothing when a projector is plugged in and
     /// it keeps to "PC screen only" or mirrors, so look, and switch it to Extend once per plug-in.
-    /// The display change that follows attaches HDMI.
+    /// The display change that follows attaches HDMI; a display that is listed already is not
+    /// left waiting for one, as it can come too early or be missed.
     fn check_hdmi_wait(&mut self, now: Instant) {
         let Some(wait) = &mut self.hdmi_wait else {
             return;
         };
-        if wait.look_is_due(now) && wait.should_extend(connected_display_count()) {
-            tracing::info!("hdmi_switching_windows_to_extend");
-            std::thread::spawn(extend_displays);
+        if !wait.look_is_due(now) {
+            return;
+        }
+        let listed = pick_hdmi_monitor(
+            &enumerate_monitors(),
+            &self.config.general.preferred_hdmi_device,
+        )
+        .is_some();
+        match wait.next_step(listed, connected_display_count()) {
+            HdmiWaitStep::Attach => self.handle_display_change(),
+            HdmiWaitStep::Extend => {
+                tracing::info!("hdmi_switching_windows_to_extend");
+                std::thread::spawn(extend_displays);
+            }
+            HdmiWaitStep::Keep => {}
         }
     }
 
@@ -4762,6 +4776,15 @@ struct HdmiWait {
     extended: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum HdmiWaitStep {
+    /// Windows lists a second display: put the stage on it.
+    Attach,
+    /// One is plugged in, but mirrored or off.
+    Extend,
+    Keep,
+}
+
 impl HdmiWait {
     /// Once a second is soon enough, and asking Windows can take over a millisecond.
     fn look_is_due(&mut self, now: Instant) -> bool {
@@ -4774,13 +4797,20 @@ impl HdmiWait {
         due
     }
 
-    /// Only once per plug-in, so a display Windows cannot use does not make the screen flicker
-    /// again and again.
-    fn should_extend(&mut self, connected_displays: usize) -> bool {
+    /// Extends only once per plug-in, so a display Windows cannot use does not make the screen
+    /// flicker again and again.
+    fn next_step(&mut self, listed: bool, connected_displays: usize) -> HdmiWaitStep {
+        if listed {
+            return HdmiWaitStep::Attach;
+        }
         let plugged_in = connected_displays >= 2;
         let first = plugged_in && !self.extended;
         self.extended = plugged_in;
-        first
+        if first {
+            HdmiWaitStep::Extend
+        } else {
+            HdmiWaitStep::Keep
+        }
     }
 }
 
@@ -6358,11 +6388,19 @@ mod tests {
         assert!(!wait.look_is_due(start + Duration::from_millis(900)));
         assert!(wait.look_is_due(start + Duration::from_millis(1000)));
 
-        assert!(!wait.should_extend(1), "only the laptop's own display");
-        assert!(wait.should_extend(2), "plugged in, but mirrored or off");
-        assert!(!wait.should_extend(2), "Windows was already asked");
-        assert!(!wait.should_extend(1), "unplugged");
-        assert!(wait.should_extend(2), "plugged in again");
+        use HdmiWaitStep::{Attach, Extend, Keep};
+        assert_eq!(wait.next_step(false, 1), Keep, "only the laptop's display");
+        assert_eq!(wait.next_step(false, 2), Extend, "mirrored or off");
+        assert_eq!(wait.next_step(false, 2), Keep, "Windows was already asked");
+        assert_eq!(wait.next_step(false, 1), Keep, "unplugged");
+        assert_eq!(wait.next_step(false, 2), Extend, "plugged in again");
+        // The display change was missed or came too early: nothing else would turn HDMI on.
+        assert_eq!(wait.next_step(true, 2), Attach);
+        assert_eq!(
+            wait.next_step(true, 0),
+            Attach,
+            "even if Windows cannot count"
+        );
     }
 
     #[test]

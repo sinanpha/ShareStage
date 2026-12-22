@@ -66,6 +66,7 @@ use crate::paint::{
 };
 use crate::preview::{PreviewState, RecordingPreview};
 use crate::strings;
+use crate::text_input::TextInputState;
 use crate::theme::Theme;
 use crate::thumbnail::ThumbSlot;
 use crate::tray::create_sharestage_hicon;
@@ -1758,6 +1759,9 @@ fn open_switcher_window(storage: &Rc<HudStorage>) {
                 s.model.on_switcher_hidden();
             }
             s.model.pip_hovered = false;
+            if !unsafe { IsWindowVisible(s.switcher.hwnd).as_bool() } {
+                s.model.switcher_search = TextInputState::default();
+            }
             s.model.switcher_search.focused = true;
             s.model.privacy_add_input.focused = false;
             s.model.curtain_msg_input.focused = false;
@@ -4668,6 +4672,26 @@ mod tests {
         }
         hud.show_pill();
         assert!(unsafe { IsWindowVisible(pill).as_bool() });
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn the_switcher_opens_with_an_empty_search() {
+        let model = UiModel::new_for_test();
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        hud.open_switcher();
+        hud.model_mut().switcher_search.paste("Report");
+        // Already open (the hotkey again, or the other mode): what was typed stays.
+        hud.open_switcher();
+        assert_eq!(hud.model_mut().switcher_search.value, "Report");
+
+        hud.close_switcher();
+        hud.open_switcher();
+        // Left there, the next name typed was added to it and matched no window.
+        assert_eq!(hud.model_mut().switcher_search.value, "");
+        assert!(hud.model_mut().switcher_search.focused);
+        hud.close_switcher();
     }
 
     #[cfg(feature = "win-integration")]

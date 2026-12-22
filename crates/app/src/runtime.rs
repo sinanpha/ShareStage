@@ -33,7 +33,7 @@ use ui_hud::{
 };
 use win_platform::{
     apply_exclude_from_capture, connected_display_count, enumerate_monitors, extend_displays,
-    get_window_pid, get_window_title, is_app_window, is_window_minimized,
+    get_window_pid, get_window_title, is_app_window, is_window_hidden, is_window_minimized,
     move_window_between_monitors, park_minimized_window, pick_folder_dialog, pick_hdmi_monitor,
     release_left_parked_windows, restore_window, restore_window_no_activate, window_spot,
     CursorFence, ParkedWindow, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow,
@@ -418,6 +418,7 @@ pub struct ShareStageRuntime {
     /// When `last_foreground` became active, for the first second.
     foreground_new_since: Option<Instant>,
     cursor_fence: CursorFence,
+    hidden_sources: HiddenSources,
     /// HDMI is on but its display is not there yet.
     hdmi_wait: Option<HdmiWait>,
     last_teams_native_size: Option<(u32, u32)>,
@@ -544,6 +545,7 @@ impl ShareStageRuntime {
             foreground_gone_since: None,
             foreground_new_since: None,
             cursor_fence: CursorFence::default(),
+            hidden_sources: HiddenSources::default(),
             hdmi_wait: None,
             last_teams_native_size: None,
             last_teams_native_hwnd: None,
@@ -1293,6 +1295,7 @@ impl ShareStageRuntime {
             self.handle_stage_event(StageEvent::WindowClosed(hwnd));
         }
 
+        self.sync_hidden_sources(now);
         self.sync_parked_sources();
         // A window reopened from minimized becomes active before it is back on its display.
         if let Some(since) = self.foreground_new_since {
@@ -1843,6 +1846,26 @@ impl ShareStageRuntime {
     fn bring_back_parked_source(&mut self, hwnd: WindowId) {
         if let Some(i) = self.parked_sources.iter().position(|p| p.id() == hwnd) {
             self.parked_sources.remove(i).bring_back();
+        }
+    }
+
+    /// Treats a source its app hid (closed to the tray, or put away with the tabbed frame it is
+    /// in) like a minimized one. Windows tells nobody, and its picture stands still from then on.
+    fn sync_hidden_sources(&mut self, now: Instant) {
+        let sources = self.tracked_stage_hwnds();
+        self.hidden_sources.keep_only(&sources);
+        for hwnd in sources {
+            match self.hidden_sources.look(hwnd, is_window_hidden(hwnd), now) {
+                Some(HiddenChange::Hidden) => {
+                    tracing::info!("presented_window_hidden_by_its_app");
+                    self.handle_stage_event(StageEvent::WindowMinimized(hwnd));
+                }
+                // Back but minimized: the event for that comes when it is restored.
+                Some(HiddenChange::Shown) if !is_window_minimized(hwnd) => {
+                    self.handle_stage_event(StageEvent::WindowRestored(hwnd));
+                }
+                _ => {}
+            }
         }
     }
 
@@ -4042,7 +4065,49 @@ fn active_primary_secondary_hwnds(state: &StageState) -> (Option<WindowId>, Opti
 }
 
 fn is_window_gone(hwnd: WindowId) -> bool {
-    !is_window_alive(hwnd) || is_window_minimized(hwnd)
+    !is_window_alive(hwnd) || is_window_minimized(hwnd) || is_window_hidden(hwnd)
+}
+
+/// An app that rearranges its windows hides one for some tens of milliseconds: not a change.
+const HIDDEN_FOR_GOOD: Duration = Duration::from_millis(400);
+
+#[derive(Debug, PartialEq, Eq)]
+enum HiddenChange {
+    Hidden,
+    Shown,
+}
+
+/// The sources that are hidden, since when, and whether that was reported.
+#[derive(Default)]
+struct HiddenSources(Vec<(WindowId, Instant, bool)>);
+
+impl HiddenSources {
+    fn keep_only(&mut self, sources: &[WindowId]) {
+        self.0.retain(|(id, ..)| sources.contains(id));
+    }
+
+    fn look(&mut self, id: WindowId, hidden: bool, now: Instant) -> Option<HiddenChange> {
+        let known = self.0.iter().position(|(known, ..)| *known == id);
+        match (known, hidden) {
+            (None, true) => {
+                self.0.push((id, now, false));
+                None
+            }
+            (Some(i), true) => {
+                let (_, since, reported) = &mut self.0[i];
+                if *reported || now.saturating_duration_since(*since) < HIDDEN_FOR_GOOD {
+                    return None;
+                }
+                *reported = true;
+                Some(HiddenChange::Hidden)
+            }
+            (Some(i), false) => {
+                let (.., reported) = self.0.remove(i);
+                reported.then_some(HiddenChange::Shown)
+            }
+            (None, false) => None,
+        }
+    }
 }
 
 /// Whether Windows, not the user, just made another window active: it does so at once when the
@@ -6401,6 +6466,28 @@ mod tests {
             Attach,
             "even if Windows cannot count"
         );
+    }
+
+    #[test]
+    fn a_source_hidden_for_good_is_told_from_one_hidden_for_a_moment() {
+        let mut sources = HiddenSources::default();
+        let (id, start) = (WindowId(7), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(sources.look(id, false, at(0)), None);
+        // Hidden for a moment, as when tabs are switched.
+        assert_eq!(sources.look(id, true, at(10)), None);
+        assert_eq!(sources.look(id, true, at(300)), None);
+        assert_eq!(sources.look(id, false, at(310)), None);
+        // For good: told once, and once more when it is back.
+        assert_eq!(sources.look(id, true, at(1000)), None);
+        assert_eq!(sources.look(id, true, at(1400)), Some(HiddenChange::Hidden));
+        assert_eq!(sources.look(id, true, at(1500)), None);
+        assert_eq!(sources.look(id, false, at(9000)), Some(HiddenChange::Shown));
+        assert_eq!(sources.look(id, false, at(9100)), None);
+        // No longer presented: forgotten.
+        assert_eq!(sources.look(id, true, at(10_000)), None);
+        sources.keep_only(&[]);
+        assert_eq!(sources.look(id, true, at(20_000)), None);
     }
 
     #[test]

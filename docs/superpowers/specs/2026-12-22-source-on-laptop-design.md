@@ -11,6 +11,7 @@
 - Báo một dòng "Đã chuyển cửa sổ về máy tính để bạn thao tác".
 
 - Cửa sổ vừa mở lại từ thu nhỏ còn nằm ngoài mọi màn hình trong chốc lát: không coi là đang ở máy chiếu, đợi nó hiện ra rồi mới xét (trong giây đầu).
+- Cửa sổ đang chiếu bị chính app của nó ẩn đi (đóng xuống khay, hay thu nhỏ khung nhóm tab) quá 0,4 giây: xử lý như thu nhỏ, thanh nổi báo "Đang giữ hình" và có nút "Mở lại".
 - Đóng thanh nổi từ dock, thanh tác vụ hay Alt+F4: ẩn xuống khay như nút X, app vẫn mở lại được.
 
 ## Không làm

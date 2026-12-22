@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowPlacement,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
-    SW_RESTORE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WS_CAPTION, WS_EX_TOOLWINDOW,
+    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 
 struct OwnedHandle(HANDLE);
@@ -279,7 +279,14 @@ pub fn is_window_minimized(id: WindowId) -> bool {
     unsafe { IsWindow(Some(hwnd)).as_bool() && IsIconic(hwnd).as_bool() }
 }
 
-/// Restores a minimized window and brings it to the foreground.
+/// Returns `true` if `id` is a valid window its app has hidden, as when it goes to the tray.
+pub fn is_window_hidden(id: WindowId) -> bool {
+    window_id_to_hwnd(id).is_some_and(|hwnd| unsafe {
+        IsWindow(Some(hwnd)).as_bool() && !IsWindowVisible(hwnd).as_bool()
+    })
+}
+
+/// Restores a minimized or hidden window and brings it to the foreground.
 pub fn restore_window(id: WindowId) {
     let Some(hwnd) = window_id_to_hwnd(id) else {
         return;
@@ -288,6 +295,8 @@ pub fn restore_window(id: WindowId) {
         if IsWindow(Some(hwnd)).as_bool() {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
             }
             let _ = SetForegroundWindow(hwnd);
         }

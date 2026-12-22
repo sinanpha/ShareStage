@@ -78,7 +78,7 @@ const GLYPH_PIN: char = '\u{E718}';
 const GLYPH_PINNED: char = '\u{E840}';
 const GLYPH_PAUSE: char = '\u{E769}';
 const GLYPH_PLAY: char = '\u{E768}';
-const GLYPH_HIDE: char = '\u{ED1A}';
+const GLYPH_COVER: char = '\u{ED1A}';
 const GLYPH_MIC: char = '\u{E720}';
 const GLYPH_LINK: char = '\u{E71B}';
 const GLYPH_CHECK: char = '\u{E73E}';
@@ -2163,7 +2163,7 @@ fn paint_stage_buttons(
         } else {
             ButtonKind::Secondary
         };
-        draw_glyph_button(pm, cx, r, GLYPH_HIDE, kind, Target::PillCurtain);
+        draw_glyph_button(pm, cx, r, GLYPH_COVER, kind, Target::PillCurtain);
     }
     for (target, label, kind) in [
         (
@@ -2969,7 +2969,8 @@ fn paint_switcher_list(
                 let btn_y = (h - btn) * 0.5;
                 let hide = Target::SwitcherQuickHide(i);
                 let hide_r = at(parts.hide_x + 2.0, btn_y, btn, btn);
-                draw_row_icon(pm, cx, hide_r, GLYPH_HIDE, icon_ink, hide);
+                // The lock its app then has in the private list; the crossed eye is Cover's.
+                draw_row_icon(pm, cx, hide_r, GLYPH_LOCK, icon_ink, hide);
                 ring(hide, hide_r);
                 let pin = Target::SwitcherTogglePin(i);
                 let pin_r = at(parts.pin_x + 2.0, btn_y, btn, btn);

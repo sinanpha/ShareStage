@@ -284,7 +284,7 @@ define_strings! {
     TIP_MINIMIZE = "Thu nhỏ" | "Minimize" | "最小化" | "最小化" | "최소화";
     TIP_PIN_WINDOW = "Ghim lên đầu danh sách" | "Pin to the top of the list" | "置顶到列表顶部" | "リストの先頭にピン留め" | "목록 맨 위에 고정";
     TIP_UNPIN_WINDOW = "Bỏ ghim" | "Unpin" | "取消置顶" | "ピン留めを外す" | "고정 해제";
-    TIP_HIDE_APP = "Ẩn ứng dụng này xuống mục riêng tư" | "Move this app to the private list" | "将此应用移到私密列表" | "このアプリを非公開リストへ移動" | "이 앱을 비공개 목록으로 이동";
+    TIP_HIDE_APP = "Khóa ứng dụng này vào mục riêng tư" | "Lock this app in the private list" | "将此应用锁定到私密列表" | "このアプリを非公開リストにロック" | "이 앱을 비공개 목록에 잠그기";
     TIP_HIDE_TO_TRAY = "Ẩn xuống khay hệ thống" | "Hide to the system tray" | "隐藏到系统托盘" | "システムトレイに隠す" | "시스템 트레이로 숨기기";
     PILL_RECORD_PAUSED = "Tạm dừng" | "Paused" | "已暂停" | "一時停止" | "일시 중지";
     PILL_RECORD_FINALIZING = "Đang lưu" | "Saving" | "保存中" | "保存中" | "저장 중";

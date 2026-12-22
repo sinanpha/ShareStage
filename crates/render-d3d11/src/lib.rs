@@ -12,7 +12,7 @@ pub use hdmi_sink::HdmiSink;
 pub use pip::{PipDownsampler, PipRateLimiter, PIP_HEIGHT, PIP_WIDTH};
 pub use shaders::{compile_embedded_shaders, CompiledShaders};
 pub use sinks::{clamp_stage_client_size, clamp_stage_resolution};
-pub use teams_sink::TeamsStageSink;
+pub use teams_sink::{focus_next_app_window, TeamsStageSink};
 
 /// Errors returned by the D3D11 renderer, shader compiler, and output sinks.
 #[derive(Debug, thiserror::Error)]

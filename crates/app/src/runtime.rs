@@ -15,8 +15,8 @@ use record_mf::{
     AudioWarningKind, RecordError, RecordGate, RecorderEvent, RecorderOptions,
 };
 use render_d3d11::{
-    clamp_stage_resolution, CurtainStyle, D3d11Context, HdmiSink, PipDownsampler, RenderError,
-    RenderMode, RenderPlan, StageCompositor, TeamsStageSink,
+    clamp_stage_resolution, focus_next_app_window, CurtainStyle, D3d11Context, HdmiSink,
+    PipDownsampler, RenderError, RenderMode, RenderPlan, StageCompositor, TeamsStageSink,
 };
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -33,9 +33,10 @@ use ui_hud::{
 };
 use win_platform::{
     apply_exclude_from_capture, enumerate_monitors, get_window_pid, get_window_title,
-    is_window_minimized, move_window_between_monitors, pick_folder_dialog, pick_hdmi_monitor,
-    restore_window, restore_window_no_activate, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter,
-    WatchedWindow, WinEventHooks, WinHookEvent,
+    is_window_minimized, move_window_between_monitors, park_minimized_window, pick_folder_dialog,
+    pick_hdmi_monitor, restore_window, restore_window_no_activate, window_spot, ParkedWindow,
+    SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow, WinEventHooks, WinHookEvent,
+    WindowSpot,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -400,6 +401,11 @@ pub struct ShareStageRuntime {
     sink_hwnds: Arc<Mutex<Vec<isize>>>,
     auto_resume_safe_since: Option<Instant>,
     last_nonlive_title_poll: Option<Instant>,
+    /// Sources the user minimized while an output is on, kept playing at a screen corner.
+    parked_sources: Vec<ParkedWindow>,
+    /// Where each source window last was on screen.
+    source_spots: Vec<(WindowId, WindowSpot)>,
+    last_foreground: Option<WindowId>,
     last_teams_native_size: Option<(u32, u32)>,
     last_teams_native_hwnd: Option<WindowId>,
     last_teams_native_resize_at: Option<Instant>,
@@ -515,6 +521,9 @@ impl ShareStageRuntime {
             sink_hwnds,
             auto_resume_safe_since: None,
             last_nonlive_title_poll: None,
+            parked_sources: Vec::new(),
+            source_spots: Vec::new(),
+            last_foreground: None,
             last_teams_native_size: None,
             last_teams_native_hwnd: None,
             last_teams_native_resize_at: None,
@@ -914,7 +923,9 @@ impl ShareStageRuntime {
                     self.check_title_now_if_watched(hwnd);
                     self.check_record_title_now(hwnd);
                 }
-                WinHookEvent::ForegroundChanged(_) => {
+                WinHookEvent::ForegroundChanged(hwnd) => {
+                    let previous = self.last_foreground.replace(hwnd);
+                    self.handle_parked_source_activated(hwnd, previous);
                     self.force_update_cursor_guard();
                 }
                 lifecycle_ev => {
@@ -1133,6 +1144,14 @@ impl ShareStageRuntime {
             }
         }
 
+        // The corners a parked source may use changed with the displays.
+        self.parked_sources.retain(|parked| {
+            let still_parked = parked.park();
+            if !still_parked {
+                parked.put_away();
+            }
+            still_parked
+        });
         self.hud.invalidate_all();
     }
 
@@ -1236,6 +1255,7 @@ impl ShareStageRuntime {
             self.handle_stage_event(StageEvent::WindowClosed(hwnd));
         }
 
+        self.sync_parked_sources();
         self.check_auto_resume_after_shield(now);
         self.tick_recording(now);
         self.refresh_pip_preview();
@@ -1352,6 +1372,12 @@ impl ShareStageRuntime {
             &mut event,
             get_window_title,
         );
+        if let StageEvent::SelectPrimary { hwnd, .. } | StageEvent::SelectSecondary { hwnd, .. } =
+            &event
+        {
+            self.bring_back_parked_source(*hwnd);
+        }
+        let was_minimized = matches!(event, StageEvent::WindowMinimized(_));
         let prev_state = self.stage.state().clone();
         let is_select = matches!(
             event,
@@ -1558,6 +1584,9 @@ impl ShareStageRuntime {
         if may_show_on_projector {
             self.keep_sources_off_projector();
         }
+        if was_minimized {
+            self.park_minimized_sources();
+        }
 
         self.sync_hook_filter();
         self.sync_ui_stage_state();
@@ -1653,7 +1682,87 @@ impl ShareStageRuntime {
         }
         // Only now, so the audience sees the stage instead of the window leaving.
         self.keep_sources_off_projector();
+        self.park_minimized_sources();
         Ok(())
+    }
+
+    fn has_output(&self) -> bool {
+        self.gpu
+            .as_ref()
+            .is_some_and(|g| g.hdmi_sink.is_some() || g.teams_sink.is_some())
+    }
+
+    /// While HDMI or Meet is on, keeps sources the user minimized playing by parking them at a
+    /// screen corner. The window then counts as restored, which makes the stage live again.
+    fn park_minimized_sources(&mut self) {
+        if !self.has_output() {
+            return;
+        }
+        for hwnd in soft_minimized_hwnds(self.stage.state()) {
+            if !is_window_minimized(hwnd) {
+                continue;
+            }
+            if let Some(parked) = self.parked_sources.iter().find(|p| p.id() == hwnd) {
+                parked.park();
+                continue;
+            }
+            let Some((_, spot)) = self.source_spots.iter().find(|(id, _)| *id == hwnd) else {
+                continue;
+            };
+            match park_minimized_window(hwnd, *spot) {
+                Some(parked) => {
+                    tracing::info!("minimized_source_parked");
+                    self.parked_sources.push(parked);
+                }
+                None => tracing::info!("minimized_source_not_parked"),
+            }
+        }
+    }
+
+    /// The user went back to a parked source: return it to its place. When Windows only picked it
+    /// because the active window was closed or minimized, pass the focus on instead.
+    fn handle_parked_source_activated(&mut self, hwnd: WindowId, previous: Option<WindowId>) {
+        if !self.parked_sources.iter().any(|p| p.id() == hwnd) {
+            return;
+        }
+        let picked_by_windows =
+            previous.is_some_and(|p| p != hwnd && (!is_window_alive(p) || is_window_minimized(p)));
+        if picked_by_windows && focus_next_app_window(hwnd.0 as isize) {
+            return;
+        }
+        self.bring_back_parked_source(hwnd);
+    }
+
+    fn bring_back_parked_source(&mut self, hwnd: WindowId) {
+        if let Some(i) = self.parked_sources.iter().position(|p| p.id() == hwnd) {
+            self.parked_sources.remove(i).bring_back();
+        }
+    }
+
+    /// Remembers where the sources are, and minimizes for real those parked for nothing: no
+    /// output is on, or they are no longer presented.
+    fn sync_parked_sources(&mut self) {
+        let sources = self.tracked_stage_hwnds();
+        if !self.parked_sources.is_empty() {
+            let has_output = self.has_output();
+            self.parked_sources.retain(|parked| {
+                let keep = has_output && sources.contains(&parked.id());
+                if !keep {
+                    parked.put_away();
+                }
+                keep
+            });
+        }
+        self.source_spots.retain(|(id, _)| sources.contains(id));
+        for hwnd in sources {
+            if self.parked_sources.iter().any(|p| p.id() == hwnd) {
+                continue;
+            }
+            if let Some(spot) = window_spot(hwnd) {
+                self.source_spots.retain(|(id, _)| *id != hwnd);
+                self.source_spots.push((hwnd, spot));
+            }
+        }
     }
 
     /// While HDMI is on, moves a presented window that sits on the projector to the main display:
@@ -1895,6 +2004,7 @@ impl ShareStageRuntime {
         if !self.try_present_active_sinks(true) {
             return Err(RenderError::DeviceRemoved);
         }
+        self.park_minimized_sources();
         Ok(())
     }
 
@@ -3370,6 +3480,9 @@ impl Drop for ShareStageRuntime {
     fn drop(&mut self) {
         // 0. Finalize any active MP4 recording before tearing down hooks, HUD, or GPU.
         self.shutdown_active_recorder();
+        for parked in self.parked_sources.drain(..) {
+            parked.put_away();
+        }
         // 1. Delete tray icon while `hud.main_hwnd()` (`cc_hwnd`) is still valid.
         drop(self.tray.take());
         // 2. Unhook WinEvents and stop worker thread while `controller.hwnd` is still valid.
@@ -3770,6 +3883,25 @@ fn active_primary_secondary_hwnds(state: &StageState) -> (Option<WindowId>, Opti
     match layout {
         LiveLayout::Single(a) => (Some(a.hwnd), None),
         LiveLayout::Split { a, b, .. } => (Some(a.hwnd), Some(b.hwnd)),
+    }
+}
+
+/// The presented windows whose last frame is held because they were minimized.
+fn soft_minimized_hwnds(state: &StageState) -> Vec<WindowId> {
+    match state {
+        StageState::Frozen {
+            previous,
+            soft_minimize: true,
+        } => match previous {
+            LiveLayout::Single(a) => vec![a.hwnd],
+            LiveLayout::Split { a, b, .. } => vec![a.hwnd, b.hwnd],
+        },
+        StageState::Live(LiveLayout::Split { a, b, .. }) => [a, b]
+            .into_iter()
+            .filter(|s| s.feed == SlotFeed::SoftFrozen)
+            .map(|s| s.hwnd)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -5947,5 +6079,41 @@ mod tests {
         clear_source_moved_notice(&mut model);
         assert_eq!(model.output_notice, None);
         assert_eq!(model.status_banner, Some(other));
+    }
+
+    #[test]
+    fn only_sources_held_by_a_minimize_are_parked() {
+        let slot = |id, feed| core_domain::SlotState {
+            hwnd: WindowId(id),
+            process_name: "app.exe".into(),
+            title: "t".into(),
+            feed,
+        };
+        let single = || LiveLayout::Single(slot(1, SlotFeed::Live));
+        let ids =
+            |s: &StageState| -> Vec<u64> { soft_minimized_hwnds(s).iter().map(|h| h.0).collect() };
+        assert!(ids(&StageState::Standby).is_empty());
+        assert!(ids(&StageState::Live(single())).is_empty());
+        assert_eq!(
+            ids(&StageState::Frozen {
+                previous: single(),
+                soft_minimize: true
+            }),
+            [1]
+        );
+        // Frozen by the user: the held picture is what they asked for.
+        assert!(ids(&StageState::Frozen {
+            previous: single(),
+            soft_minimize: false
+        })
+        .is_empty());
+        assert_eq!(
+            ids(&StageState::Live(LiveLayout::Split {
+                a: slot(1, SlotFeed::Live),
+                b: slot(2, SlotFeed::SoftFrozen),
+                ratio: core_domain::SplitRatio::Even50
+            })),
+            [2]
+        );
     }
 }

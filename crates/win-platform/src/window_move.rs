@@ -30,7 +30,7 @@ fn covers(window: &RECT, monitor: &RECT) -> bool {
 
 /// Where a window of `size` goes on `to`: the same relative place it had on `from`, shrunk and
 /// shifted as needed to lie fully inside `to`.
-fn placed_on(window: &RECT, size: (i32, i32), from: &RECT, to: &RECT) -> RECT {
+pub(crate) fn placed_on(window: &RECT, size: (i32, i32), from: &RECT, to: &RECT) -> RECT {
     let axis = |pos: i32, len: i32, from_lo: i32, from_len: i32, to_lo: i32, to_len: i32| {
         let len = len.min(to_len);
         let offset = i64::from(pos - from_lo) * i64::from(to_len) / i64::from(from_len.max(1));
@@ -61,7 +61,7 @@ fn placed_on(window: &RECT, size: (i32, i32), from: &RECT, to: &RECT) -> RECT {
     }
 }
 
-fn monitor_rects(monitor: HMONITOR) -> Option<MONITORINFO> {
+pub(crate) fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -114,7 +114,7 @@ pub fn move_window_between_monitors(id: WindowId, from: &MonitorInfo, to: &Monit
             return false;
         }
         let (Some(from_info), Some(to_info), Some(rect)) =
-            (monitor_rects(from), monitor_rects(to), window_rect(hwnd))
+            (monitor_info(from), monitor_info(to), window_rect(hwnd))
         else {
             return false;
         };

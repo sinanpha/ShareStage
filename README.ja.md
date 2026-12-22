@@ -122,7 +122,7 @@ flowchart LR
 
 | 操作 | 既定のショートカット |
 | --- | --- |
-| ShareStage のウィンドウを開く／閉じる | `Ctrl+Alt+Space` |
+| ShareStage のウィンドウを開く | `Ctrl+Alt+Space` |
 | 画面の一時停止 / 再開 | `Ctrl+Alt+F` |
 | カーテンのオン / オフ | `Ctrl+Alt+B` |
 | HDMI プロジェクターのオン / オフ | `Ctrl+Alt+P` |

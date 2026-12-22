@@ -122,7 +122,7 @@ flowchart LR
 
 | 동작 | 기본 단축키 |
 | --- | --- |
-| ShareStage 창 열기/닫기 | `Ctrl+Alt+Space` |
+| ShareStage 창 열기 | `Ctrl+Alt+Space` |
 | 화면 고정 / 재개 | `Ctrl+Alt+F` |
 | 가림막 켜기 / 끄기 | `Ctrl+Alt+B` |
 | HDMI 프로젝터 켜기 / 끄기 | `Ctrl+Alt+P` |

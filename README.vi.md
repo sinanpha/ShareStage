@@ -122,7 +122,7 @@ flowchart LR
 
 | Thao tác | Phím mặc định |
 | --- | --- |
-| Mở hoặc đóng cửa sổ ShareStage | `Ctrl+Alt+Space` |
+| Mở cửa sổ ShareStage | `Ctrl+Alt+Space` |
 | Đóng băng / tiếp tục hình | `Ctrl+Alt+F` |
 | Bật / tắt màn che | `Ctrl+Alt+B` |
 | Bật / tắt máy chiếu HDMI | `Ctrl+Alt+P` |

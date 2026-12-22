@@ -118,7 +118,7 @@ flowchart LR
 
 | Action | Default shortcut |
 | --- | --- |
-| Open or close the ShareStage window | `Ctrl+Alt+Space` |
+| Open the ShareStage window | `Ctrl+Alt+Space` |
 | Freeze / resume the picture | `Ctrl+Alt+F` |
 | Privacy curtain on / off | `Ctrl+Alt+B` |
 | HDMI projector on / off | `Ctrl+Alt+P` |

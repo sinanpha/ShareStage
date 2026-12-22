@@ -122,7 +122,7 @@ flowchart LR
 
 | 操作 | 默认快捷键 |
 | --- | --- |
-| 打开或关闭 ShareStage 窗口 | `Ctrl+Alt+Space` |
+| 打开 ShareStage 窗口 | `Ctrl+Alt+Space` |
 | 冻结 / 恢复画面 | `Ctrl+Alt+F` |
 | 打开 / 关闭隐私幕布 | `Ctrl+Alt+B` |
 | 打开 / 关闭 HDMI 投影 | `Ctrl+Alt+P` |

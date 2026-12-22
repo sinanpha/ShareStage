@@ -16,7 +16,7 @@ use record_mf::{
 };
 use render_d3d11::{
     clamp_stage_resolution, focus_next_app_window, CurtainStyle, D3d11Context, HdmiSink,
-    PipDownsampler, RenderError, RenderMode, RenderPlan, StageCompositor, TeamsStageSink,
+    RenderError, RenderMode, RenderPlan, StageCompositor, TeamsStageSink,
 };
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -111,13 +111,6 @@ const TRAY_RETRY_EVERY: Duration = Duration::from_secs(2);
 
 /// Whether a missing tray icon should be (re)tried now: at once if never tried, then every
 /// [`TRAY_RETRY_EVERY`].
-/// The 30 Hz tick (frame pickup backup, pointer hiding over private windows) matters only
-/// while a picture is shown somewhere: on HDMI, in the Meet window or in the preview. Live
-/// with no output yet ticks at the idle rate; the title watchdog keeps its own 250 ms poll.
-fn live_needs_fast_ticks(live: bool, has_output: bool, preview_visible: bool) -> bool {
-    preview_visible || (live && has_output)
-}
-
 fn tray_retry_due(last_attempt: Option<Instant>, now: Instant) -> bool {
     last_attempt.is_none_or(|at| now.saturating_duration_since(at) >= TRAY_RETRY_EVERY)
 }
@@ -326,7 +319,6 @@ unsafe extern "system" fn controller_wndproc(
 struct GpuPipeline {
     d3d: D3d11Context,
     compositor: StageCompositor,
-    pip: PipDownsampler,
     wgc: WgcCaptureManager,
     hdmi_sink: Option<HdmiSink>,
     hdmi_monitor: Option<MonitorInfo>,
@@ -338,7 +330,6 @@ impl GpuPipeline {
     fn new(controller_hwnd: isize) -> Result<Self, RuntimeError> {
         let d3d = D3d11Context::new(cfg!(debug_assertions))?;
         let compositor = StageCompositor::new(&d3d)?;
-        let pip = PipDownsampler::new(&d3d)?;
         let wgc = WgcCaptureManager::new(
             d3d.device().clone(),
             controller_hwnd,
@@ -348,7 +339,6 @@ impl GpuPipeline {
         Ok(Self {
             d3d,
             compositor,
-            pip,
             wgc,
             hdmi_sink: None,
             hdmi_monitor: None,
@@ -498,7 +488,7 @@ impl ShareStageRuntime {
 
         let worker = BackgroundWorker::spawn(controller_hwnd, WM_APP_WORKER_DONE)?;
         // No GPU pipeline in Standby: the D3D11 device and driver cost ~30 MB of RAM.
-        // `ensure_gpu` creates it when a pick, a sink or the PiP preview needs it.
+        // `ensure_gpu` creates it when a pick or a sink needs it.
 
         let mut runtime = Self {
             config_path,
@@ -572,10 +562,8 @@ impl ShareStageRuntime {
             }
         }
 
-        // Started with Windows: only the bar, nobody asked for the window yet.
-        if start_minimized {
-            runtime.hud.show_pill();
-        } else {
+        // Started with Windows: only the tray icon, nobody asked for the window yet.
+        if !start_minimized {
             runtime.hud.open_switcher();
         }
         runtime.request_window_list_refresh();
@@ -626,7 +614,6 @@ impl ShareStageRuntime {
 
             if msg.message == WM_ENDSESSION && msg.wParam.0 != 0 {
                 self.shutdown_active_recorder();
-                self.persist_pill_position_if_changed();
                 self.quit_requested = true;
                 unsafe {
                     PostQuitMessage(0);
@@ -694,7 +681,6 @@ impl ShareStageRuntime {
         }
 
         self.shutdown_active_recorder();
-        self.persist_pill_position_if_changed();
     }
 
     fn drain_hud_commands(&mut self) {
@@ -708,14 +694,7 @@ impl ShareStageRuntime {
         for cmd in cmds {
             match cmd {
                 // "✕": to the tray, the app keeps running.
-                UiCommand::CloseWindow => {
-                    self.persist_pill_position_if_changed();
-                    self.hud.hide_to_tray();
-                }
-                // "—": to the taskbar (the window layer minimizes it).
-                UiCommand::MinimizeWindow => {
-                    self.persist_pill_position_if_changed();
-                }
+                UiCommand::CloseWindow => self.hud.hide_to_tray(),
                 // The window layer shows the list itself.
                 UiCommand::OpenChoiceMenu(_) => {}
                 UiCommand::OpenSwitcher => {
@@ -747,7 +726,6 @@ impl ShareStageRuntime {
                 }
                 UiCommand::ExitApp => {
                     self.shutdown_active_recorder();
-                    self.persist_pill_position_if_changed();
                     self.quit_requested = true;
                     unsafe {
                         PostQuitMessage(0);
@@ -923,7 +901,6 @@ impl ShareStageRuntime {
         if got_new_frame {
             self.sync_teams_native_size_if_needed();
             self.present_active_sinks(false);
-            self.refresh_pip_preview();
         }
     }
 
@@ -1304,7 +1281,6 @@ impl ShareStageRuntime {
         self.check_hdmi_wait(now);
         self.check_auto_resume_after_shield(now);
         self.tick_recording(now);
-        self.refresh_pip_preview();
         self.release_gpu_if_idle(now);
         self.sync_timer_interval();
     }
@@ -1337,8 +1313,7 @@ impl ShareStageRuntime {
         }
     }
 
-    /// Drops the GPU pipeline after `GPU_IDLE_RELEASE` in Standby with no sink and no
-    /// PiP preview, so an idle ShareStage holds no D3D11 device.
+    /// Drops the GPU pipeline after `GPU_IDLE_RELEASE` in Standby with no sink, so an idle ShareStage holds no D3D11 device.
     fn release_gpu_if_idle(&mut self, now: Instant) {
         let Some(gpu) = &self.gpu else {
             self.gpu_idle_since = None;
@@ -1347,8 +1322,7 @@ impl ShareStageRuntime {
         let needed = self.recovery.is_some()
             || stage_needs_gpu(self.stage.state())
             || gpu.hdmi_sink.is_some()
-            || gpu.teams_sink.is_some()
-            || self.hud.is_pip_visible();
+            || gpu.teams_sink.is_some();
         let (since, release) = gpu_idle_step(needed, self.gpu_idle_since, now);
         self.gpu_idle_since = since;
         if release {
@@ -1427,7 +1401,6 @@ impl ShareStageRuntime {
             StageEvent::WindowMinimized(hwnd) => Some(hwnd),
             _ => None,
         };
-        let prev_state = self.stage.state().clone();
         let is_select = matches!(
             event,
             StageEvent::SelectPrimary { .. } | StageEvent::SelectSecondary { .. }
@@ -1623,13 +1596,6 @@ impl ShareStageRuntime {
             self.auto_resume_safe_since = None;
         }
 
-        if entered_standby_or_shield(&prev_state, self.stage.state()) {
-            self.hud.set_pip_frame(None);
-            if let Some(gpu) = &mut self.gpu {
-                gpu.pip.reset_priming();
-            }
-        }
-
         if may_show_on_projector {
             self.keep_sources_off_projector();
         }
@@ -1655,7 +1621,6 @@ impl ShareStageRuntime {
             self.sync_teams_native_size_if_needed();
             let immediate = !matches!(self.stage.state(), StageState::Live(_));
             self.present_active_sinks(immediate);
-            self.refresh_pip_preview();
         }
         self.hud.invalidate_all();
     }
@@ -2242,54 +2207,6 @@ impl ShareStageRuntime {
             }
         }
         !removed
-    }
-
-    fn refresh_pip_preview(&mut self) {
-        if !self.hud.is_pip_visible() {
-            self.hud.set_pip_frame(None);
-            if let Some(gpu) = &mut self.gpu {
-                gpu.pip.reset_priming();
-            }
-            return;
-        }
-        // Standby has nothing to preview (the flyout shows its "preview off" text), so a
-        // hover alone must not bring up the GPU pipeline.
-        if self.gpu.is_none() && matches!(self.stage.state(), StageState::Standby) {
-            return;
-        }
-        if !self.ensure_gpu() {
-            return;
-        }
-
-        let curtain_style = map_curtain_style(&self.config.stage.curtain_style);
-        let state_snapshot = self.stage.state().clone();
-        let (maybe_rgba, device_removed) = {
-            let Some(gpu) = &mut self.gpu else {
-                return;
-            };
-            let plan = build_render_plan(
-                &state_snapshot,
-                &gpu.compositor,
-                &gpu.latest_frames,
-                curtain_style,
-            );
-            let rgba = gpu.pip.render_and_try_read_rgba(
-                &gpu.d3d,
-                &gpu.compositor,
-                &plan,
-                true,
-                Instant::now(),
-            );
-            (rgba, gpu.d3d.is_device_removed())
-        };
-
-        if device_removed {
-            self.begin_device_recovery();
-            return;
-        }
-        if let Some(rgba) = maybe_rgba {
-            self.hud.set_pip_frame(Some(rgba));
-        }
     }
 
     fn teardown_gpu_pipeline(&mut self) -> (bool, bool) {
@@ -2983,7 +2900,6 @@ impl ShareStageRuntime {
             self.gpu
                 .as_ref()
                 .is_some_and(|g| g.hdmi_sink.is_some() || g.teams_sink.is_some()),
-            self.hud.is_pip_visible(),
             self.record_machine.state(),
         );
         self.controller.set_timer_interval(interval);
@@ -3629,19 +3545,6 @@ impl ShareStageRuntime {
         }
         fallback.to_string()
     }
-
-    fn persist_pill_position_if_changed(&mut self) {
-        let pos = self.hud.pill_logical_position();
-        if pos != self.config.general.pill_position {
-            self.config.general.pill_position = pos;
-            self.hud.model_mut().config.general.pill_position = pos;
-            if let Err(err) = save_config_atomic(&self.config_path, &self.config) {
-                tracing::warn!(error = %err, "failed_to_persist_pill_position");
-            } else {
-                self.last_disk_config = self.config.clone();
-            }
-        }
-    }
 }
 
 impl Drop for ShareStageRuntime {
@@ -3912,14 +3815,6 @@ fn stage_slot_process_name(state: &StageState, hwnd: WindowId) -> Option<&str> {
             }
         }
     }
-}
-
-fn entered_standby_or_shield(prev: &StageState, next: &StageState) -> bool {
-    std::mem::discriminant(prev) != std::mem::discriminant(next)
-        && matches!(
-            next,
-            StageState::Standby | StageState::Curtain { .. } | StageState::AutoShielded { .. }
-        )
 }
 
 fn advance_recovery_on_failure(rec: &mut DeviceRecoveryState, now: Instant) -> bool {
@@ -4560,20 +4455,18 @@ fn hide_window_in_record_machine(
     )
 }
 
+/// The 30 Hz tick (frame pickup backup, pointer hiding over private windows) matters only
+/// while a live picture is shown somewhere: on HDMI or in the Meet window. Live with no
+/// output yet ticks at the idle rate; the title watchdog keeps its own 250 ms poll.
 fn desired_timer_interval_ms(
     has_recovery: bool,
     stage_state: &StageState,
     has_output: bool,
-    preview_visible: bool,
     _record_state: &RecordState,
 ) -> u32 {
     if has_recovery {
         TIMER_RECOVERY_MS
-    } else if live_needs_fast_ticks(
-        matches!(stage_state, StageState::Live(_)),
-        has_output,
-        preview_visible,
-    ) {
+    } else if has_output && matches!(stage_state, StageState::Live(_)) {
         TIMER_LIVE_MS
     } else {
         TIMER_IDLE_MS
@@ -4895,7 +4788,7 @@ fn clear_record_switch_failed_notice(model: &mut UiModel) {
     }
 }
 
-/// The tray's recording suffix: a user-paused recording reads as paused, like the bar.
+/// The tray's recording suffix: a user-paused recording reads as paused, as in the window.
 fn tray_record_text(record: &RecordState, user_paused: bool) -> Option<&'static strings::Text> {
     match record {
         RecordState::Idle => None,
@@ -5033,10 +4926,18 @@ mod tray_retry_tests {
 
     #[test]
     fn live_ticks_fast_only_while_a_picture_is_shown() {
-        assert!(live_needs_fast_ticks(true, true, false));
-        assert!(live_needs_fast_ticks(false, false, true));
-        assert!(!live_needs_fast_ticks(true, false, false));
-        assert!(!live_needs_fast_ticks(false, true, false));
+        let live = StageState::Live(LiveLayout::Single(SlotState {
+            hwnd: WindowId(1),
+            process_name: "p.exe".to_string(),
+            title: "Slides".to_string(),
+            feed: SlotFeed::Live,
+        }));
+        let interval = |stage: &StageState, has_output| {
+            desired_timer_interval_ms(false, stage, has_output, &RecordState::Idle)
+        };
+        assert_eq!(interval(&live, true), TIMER_LIVE_MS);
+        assert_eq!(interval(&live, false), TIMER_IDLE_MS);
+        assert_eq!(interval(&StageState::Standby, true), TIMER_IDLE_MS);
     }
 
     #[test]
@@ -6091,9 +5992,8 @@ mod tests {
             },
             output_path: PathBuf::from("notes.mp4"),
         };
-        assert!(!live_needs_fast_ticks(false, false, false));
         assert_eq!(
-            desired_timer_interval_ms(false, &StageState::Standby, false, false, &recording),
+            desired_timer_interval_ms(false, &StageState::Standby, false, &recording),
             TIMER_IDLE_MS
         );
         assert_eq!(TIMER_IDLE_MS, 250);

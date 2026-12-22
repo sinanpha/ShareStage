@@ -152,7 +152,7 @@ pub struct PickerWindowEntry {
     pub is_active_secondary: bool,
 }
 
-/// Pure, OS-independent UI model for Control Center, Floating Pill, PiP Flyout, and Quick Switcher.
+/// Pure, OS-independent UI model for the main window and the questions it asks.
 #[derive(Debug, Clone)]
 pub struct UiModel {
     pub tab: ControlCenterTab,
@@ -191,9 +191,6 @@ pub struct UiModel {
     pub privacy_add_input: TextInputState,
     pub curtain_msg_input: TextInputState,
     pub privacy_manage_open: bool,
-    pub pip_hovered: bool,
-    /// Bar opacity while the slider is being dragged (saved on release).
-    pub pill_opacity_drag: Option<u8>,
     pub busy_keys: HashSet<String>,
     pub status_banner: Option<String>,
     /// One-off hint about an output the user just tried to turn on (for example HDMI with no
@@ -206,7 +203,7 @@ pub struct UiModel {
     pub scroll_y: f32,
     /// How far the switcher's list is scrolled (logical units).
     pub switcher_scroll: f32,
-    /// The main window is on screen (and the bar out of sight behind it).
+    /// The main window is on screen (not minimized or in the tray).
     pub switcher_open: bool,
     /// The main window shows its Settings tab, not the one `switcher_mode` names.
     pub settings_open: bool,
@@ -265,7 +262,6 @@ pub enum UiEvent {
 #[allow(clippy::large_enum_variant)]
 pub enum UiCommand {
     CloseWindow,
-    MinimizeWindow,
     OpenSwitcher,
     OpenRecordSwitcher,
     CloseSwitcher,
@@ -323,15 +319,8 @@ pub enum Target {
     NavLanguage,
     /// Switcher footer: open Shortcuts with the "open the switcher" row recording a new key.
     SwitcherChangeShortcut,
-    PillStatusDot,
     PillFreeze,
     PillCurtain,
-    PillRecordChip,
-    /// Recording cluster on the bar: turns the microphone on or off, also mid-recording.
-    PillRecordMic,
-    /// Recording cluster on the bar: pauses or resumes the recording (⏸/▶).
-    PillRecordPause,
-    PillRecordStop,
     /// Switcher top row: HDMI projector on/off.
     SwitcherHdmi,
     /// Switcher top row: Meet window on/off.
@@ -357,8 +346,7 @@ pub enum Target {
     SwitcherHeaderStopRecord,
     /// Record tab header: pauses or resumes the recording.
     SwitcherHeaderPauseRecord,
-    PillSettings,
-    /// "—": folds the main window into the bar; on the bar, minimizes it to the taskbar.
+    /// "—": puts the main window away, down to its taskbar button.
     PillCollapse,
     PillResumeShield,
     PillRestoreMinimized,
@@ -381,8 +369,6 @@ pub enum Target {
     DisplayChooseTeamsRes,
     DisplayToggleHdmiTopmost,
     DisplayChooseCurtainStyle,
-    /// Display: cycle the floating bar opacity (100 → 85 → 70 → 55 %).
-    DisplayPillOpacitySlider,
     DisplayCurtainMsgInput,
     DisplayCurtainMsgSave,
     SettingsToggleAutostart,
@@ -476,8 +462,6 @@ impl UiModel {
                 focused: false,
             },
             privacy_manage_open: false,
-            pip_hovered: false,
-            pill_opacity_drag: None,
             busy_keys: HashSet::new(),
             status_banner: None,
             output_notice: None,
@@ -573,9 +557,9 @@ impl UiModel {
         !self.busy_keys.is_empty()
     }
 
-    /// The hover hint for the compact bar's icon button under the pointer (with its shortcut
+    /// The hover hint for the icon button under the pointer (with its shortcut
     /// when it has one), or `None` when the pointer is not on one.
-    pub fn pill_tooltip(&self) -> Option<String> {
+    pub fn button_hint(&self) -> Option<String> {
         let keys = &self.config.hotkeys;
         let (label, hotkey) = match self.hover? {
             Target::PillFreeze if matches!(self.stage_state, StageState::Frozen { .. }) => {
@@ -586,33 +570,9 @@ impl UiModel {
                 (strings::TIP_UNCOVER.get(), keys.toggle_curtain.as_str())
             }
             Target::PillCurtain => (strings::TIP_COVER.get(), keys.toggle_curtain.as_str()),
-            Target::PillRecordChip => {
-                let tip = match &self.record_status {
-                    RecordUiStatus::Recording { .. } if self.record_user_paused => {
-                        strings::TIP_RECORD_USER_PAUSED.get()
-                    }
-                    RecordUiStatus::AutoPausedPrivacy { .. } => strings::TIP_RECORD_PAUSED.get(),
-                    RecordUiStatus::Finalizing => strings::TIP_RECORD_FINALIZING.get(),
-                    RecordUiStatus::Recording { .. }
-                    | RecordUiStatus::Idle
-                    | RecordUiStatus::Saved { .. } => strings::TIP_RECORD_ACTIVE.get(),
-                };
-                (tip, "")
-            }
-            Target::PillRecordMic if self.config.recording.capture_mic => {
-                (strings::TIP_MIC_TURN_OFF.get(), "")
-            }
-            Target::PillRecordMic => (strings::TIP_MIC_TURN_ON.get(), ""),
-            Target::PillRecordPause if self.record_user_paused => {
-                (strings::TIP_RECORD_RESUME.get(), "")
-            }
-            Target::PillRecordPause => (strings::TIP_RECORD_PAUSE.get(), ""),
-            Target::PillRecordStop => (strings::TIP_RECORD_STOP.get(), keys.toggle_record.as_str()),
-            Target::PillSettings => (strings::PILL_BTN_SETTINGS.get(), ""),
-            Target::PillCollapse if self.switcher_open => (strings::TIP_FOLD.get(), ""),
             Target::PillCollapse => (strings::TIP_MINIMIZE.get(), ""),
             Target::Close => (strings::TIP_HIDE_TO_TRAY.get(), ""),
-            // The switcher's icon-only row buttons.
+            // The window list's icon-only row buttons.
             Target::SwitcherSplitSafe(_) => (strings::SWITCHER_MODE_SPLIT.get(), ""),
             Target::SwitcherTogglePin(i) => {
                 let id = self.filtered_safe_windows().get(i)?.info.id;
@@ -821,20 +781,6 @@ impl UiModel {
             }
             _ => None,
         }
-    }
-
-    /// The bar/flyout status text for a recording ("Đang quay: x", or "Tạm dừng: x" while the
-    /// user has paused a live recording); `None` when nothing is recorded. One source for every
-    /// surface so they cannot drift.
-    pub fn recording_status_text(&self) -> Option<String> {
-        Some(match self.recording_preview()? {
-            RecordingPreview::Live { title, .. } if self.record_user_paused => {
-                strings::pill_record_paused_label(&title)
-            }
-            RecordingPreview::Live { title, .. } | RecordingPreview::PrivacyPaused { title } => {
-                strings::pill_recording_label(&title)
-            }
-        })
     }
 
     /// Whether the Record tab shows its recording thumbnail. DWM draws the thumbnail above
@@ -1217,25 +1163,15 @@ impl UiModel {
                 }
             }
             UiEvent::MouseMove(x, y) => {
-                if self.pressed == Some(Target::DisplayPillOpacitySlider)
-                    && self.pill_opacity_drag.is_some()
-                {
-                    self.pill_opacity_drag = slider_value_at(rects, x);
-                    return Vec::new();
-                }
                 let hit = crate::layout::hit_test(rects, x, y);
                 self.hover = self.hover_under_confirm_card(hit);
-                self.pip_hovered = matches!(hit, Some(Target::PillStatusDot));
                 Vec::new()
             }
             UiEvent::MouseLeave => {
                 self.hover = None;
-                self.pip_hovered = false;
                 Vec::new()
             }
             UiEvent::CaptureChanged => {
-                // Capture lost mid-drag: the slider goes back to the saved value.
-                self.pill_opacity_drag = None;
                 self.pressed = None;
                 Vec::new()
             }
@@ -1268,9 +1204,6 @@ impl UiModel {
                 }
                 self.keyboard_focus = None;
                 self.pressed = hit;
-                if hit == Some(Target::DisplayPillOpacitySlider) {
-                    self.pill_opacity_drag = slider_value_at(rects, x);
-                }
                 self.sync_input_focus_from_target(hit);
                 if !matches!(hit, Some(Target::HotkeyRow(_))) {
                     self.recorder.action_id = None;
@@ -1278,16 +1211,6 @@ impl UiModel {
                 Vec::new()
             }
             UiEvent::MouseUp(x, y) => {
-                if self.pressed == Some(Target::DisplayPillOpacitySlider) {
-                    self.pressed = None;
-                    self.hover = crate::layout::hit_test(rects, x, y);
-                    let value = slider_value_at(rects, x).or(self.pill_opacity_drag.take());
-                    self.pill_opacity_drag = None;
-                    return match value {
-                        Some(v) => self.set_pill_opacity(v),
-                        None => Vec::new(),
-                    };
-                }
                 let pressed = self.pressed.take();
                 let released_on = crate::layout::hit_test(rects, x, y);
                 self.hover = self.hover_under_confirm_card(released_on);
@@ -1436,20 +1359,6 @@ impl UiModel {
                 return vec![UiCommand::RebindHotkey { action, chord }];
             }
             return Vec::new();
-        }
-
-        // Arrow keys move the focused bar-opacity slider.
-        if self.keyboard_focus == Some(Target::DisplayPillOpacitySlider)
-            && matches!(self.dialog, DialogState::None)
-            && (vk == VK_LEFT || vk == VK_RIGHT)
-        {
-            let cur = self.config.general.pill_opacity;
-            let next = if vk == VK_LEFT {
-                cur.saturating_sub(PILL_OPACITY_STEP)
-            } else {
-                cur.saturating_add(PILL_OPACITY_STEP)
-            };
-            return self.set_pill_opacity(next);
         }
 
         if vk == VK_ESCAPE {
@@ -1704,7 +1613,6 @@ impl UiModel {
         if self.settings_open {
             self.settings_open = false;
             self.recorder.action_id = None;
-            self.pill_opacity_drag = None;
             self.privacy_add_input.focused = false;
             self.privacy_add_input.clear_ime_composition();
             self.curtain_msg_input.focused = false;
@@ -1793,8 +1701,6 @@ impl UiModel {
         }
     }
 
-    /// Emits a `SaveConfig` command toggling whether the Floating Pill stays pinned on top.
-    /// Saves a pick from the language list: a language, or `None` to follow Windows.
     /// The options of a pick-list setting (`target` is its button), in menu order, as
     /// `(stored value, label)`. Empty for targets that are not pick lists.
     pub fn choices_for(&self, target: Target) -> Vec<(String, String)> {
@@ -1910,23 +1816,6 @@ impl UiModel {
         self.save_config_with(|cfg| cfg.general.language = code.to_string())
     }
 
-    /// The bar opacity to show now: the dragged value while the slider is held.
-    pub fn pill_opacity(&self) -> u8 {
-        // A hand-edited config may hold anything 0–255: show and use the slider's range.
-        self.pill_opacity_drag
-            .unwrap_or(self.config.general.pill_opacity)
-            .clamp(PILL_OPACITY_MIN, 100)
-    }
-
-    /// Saves bar opacity `percent` (clamped to the slider's range) if it changed.
-    pub fn set_pill_opacity(&mut self, percent: u8) -> Vec<UiCommand> {
-        let v = percent.clamp(PILL_OPACITY_MIN, 100);
-        if v == self.config.general.pill_opacity {
-            return Vec::new();
-        }
-        self.save_config_with(|cfg| cfg.general.pill_opacity = v)
-    }
-
     fn save_config_with(&mut self, mutate: impl FnOnce(&mut AppConfig)) -> Vec<UiCommand> {
         let mut next = self.config.clone();
         mutate(&mut next);
@@ -1941,7 +1830,8 @@ impl UiModel {
         {
             return Vec::new();
         }
-        // The main window's own buttons: "—" folds it into the bar, "✕" also hides the bar.
+        // The main window's own buttons: "—" puts it away, "✕" also takes its
+        // taskbar button.
         if self.switcher_open && matches!(target, Target::PillCollapse | Target::Close) {
             let mut cmds = Vec::with_capacity(2);
             self.close_switcher(&mut cmds);
@@ -1997,25 +1887,8 @@ impl UiModel {
             }
             Target::NavLanguage => vec![UiCommand::OpenChoiceMenu(target)],
 
-            Target::PillStatusDot => {
-                self.switcher_mode = SwitcherMode::Present;
-                vec![UiCommand::OpenSwitcher]
-            }
-            Target::PillRecordChip => {
-                self.switcher_mode = SwitcherMode::Record;
-                vec![UiCommand::OpenRecordSwitcher]
-            }
-            Target::PillRecordStop => {
-                if self.record_status.active_hwnd().is_none() {
-                    return Vec::new();
-                }
-                // Ask inside the Record tab of the switcher (opened if it is closed).
-                self.switcher_mode = SwitcherMode::Record;
-                self.request_stop_confirm();
-                vec![UiCommand::OpenRecordSwitcher]
-            }
-            Target::PillSettings => vec![UiCommand::OpenControlCenter],
-            Target::PillCollapse => vec![UiCommand::MinimizeWindow],
+            // Handled above while the main window is open; there is nothing to put away otherwise.
+            Target::PillCollapse => Vec::new(),
             Target::PillFreeze => vec![UiCommand::Stage(StageEvent::ToggleFreeze)],
             Target::PillCurtain => vec![UiCommand::Stage(StageEvent::ToggleCurtain)],
             Target::SwitcherHdmi => vec![UiCommand::ToggleHdmi],
@@ -2049,11 +1922,9 @@ impl UiModel {
                 };
                 Vec::new()
             }
-            Target::SwitcherToggleMic | Target::PillRecordMic => self.toggle_record_mic(),
+            Target::SwitcherToggleMic => self.toggle_record_mic(),
             Target::SwitcherHeaderStopRecord => self.request_stop_confirm(),
-            Target::SwitcherHeaderPauseRecord | Target::PillRecordPause => {
-                self.toggle_record_user_pause()
-            }
+            Target::SwitcherHeaderPauseRecord => self.toggle_record_user_pause(),
             Target::PresentTuckTeams => vec![UiCommand::TuckTeams],
             Target::PillResumeShield => {
                 vec![UiCommand::Stage(StageEvent::RequestResume {
@@ -2143,8 +2014,6 @@ impl UiModel {
                 self.hdmi_topmost = !self.hdmi_topmost;
                 vec![UiCommand::SetHdmiTopmost(self.hdmi_topmost)]
             }
-            // Set by dragging (mouse) or the arrow keys, not by a click.
-            Target::DisplayPillOpacitySlider => Vec::new(),
             Target::DisplayChooseCurtainStyle => vec![UiCommand::OpenChoiceMenu(target)],
             Target::DisplayCurtainMsgInput => {
                 self.curtain_msg_input.focused = true;
@@ -2321,20 +2190,12 @@ impl UiModel {
     }
 }
 
-/// Lowest bar opacity the slider allows (the bar must stay visible).
-pub const PILL_OPACITY_MIN: u8 = 30;
-/// Step of the arrow keys on the bar-opacity slider.
-pub const PILL_OPACITY_STEP: u8 = 5;
-
-/// Clicks that still work while a background job (e.g. a config save) is pending: collapsing
-/// the bar, and the recording controls — a quick Mic → Stop must never lose the Stop.
+/// Clicks that still work while a background job (e.g. a config save) is pending: putting the
+/// window away, and the recording controls — a quick Mic → Stop must never lose the Stop.
 fn clickable_while_busy(target: Target) -> bool {
     matches!(
         target,
         Target::PillCollapse
-            | Target::PillRecordStop
-            | Target::PillRecordMic
-            | Target::PillRecordPause
             | Target::SwitcherRecordSafe(_)
             | Target::SwitcherHeaderStopRecord
             | Target::SwitcherHeaderPauseRecord
@@ -2345,25 +2206,6 @@ fn clickable_while_busy(target: Target) -> bool {
             | Target::RecordConfirmNo
             | Target::RecordConfirmCard
     )
-}
-
-/// Slider value (percent, `PILL_OPACITY_MIN..=100`) at x position `x` on the opacity slider.
-fn slider_value_at(rects: &[LayoutRect], x: f32) -> Option<u8> {
-    let r = rects
-        .iter()
-        .find(|r| r.target == Target::DisplayPillOpacitySlider)?
-        .rect;
-    Some(slider_value_in(r.x, r.width, x))
-}
-
-/// Slider value for `x` on a track `track_x..track_x + track_w` (pixels), ends inset by
-/// half a knob so the extremes are easy to hit.
-pub fn slider_value_in(track_x: f32, track_w: f32, x: f32) -> u8 {
-    let inset = (track_w * 0.06).min(10.0);
-    let usable = (track_w - inset * 2.0).max(1.0);
-    let t = ((x - track_x - inset) / usable).clamp(0.0, 1.0);
-    let min = PILL_OPACITY_MIN as f32;
-    (min + t * (100.0 - min)).round() as u8
 }
 
 fn matches_query(info: &WindowInfo, query_lower: &str) -> bool {
@@ -2421,26 +2263,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bar_icon_hints_name_the_action_and_its_shortcut() {
+    fn icon_hints_name_the_action_and_its_shortcut() {
         let mut m = UiModel::new_for_test();
         m.config.hotkeys.toggle_freeze = "Ctrl+Alt+F".into();
         m.hover = Some(Target::PillFreeze);
-        let tip = m.pill_tooltip().expect("freeze hint");
+        let tip = m.button_hint().expect("freeze hint");
         assert!(tip.starts_with(strings::TIP_FREEZE.get()), "{tip}");
         assert!(tip.ends_with("Ctrl+Alt+F"), "{tip}");
         m.hover = Some(Target::Close);
         assert_eq!(
-            m.pill_tooltip().as_deref(),
+            m.button_hint().as_deref(),
             Some(strings::TIP_HIDE_TO_TRAY.get())
         );
-        m.hover = Some(Target::PillStatusDot);
-        assert_eq!(m.pill_tooltip(), None, "the chip has its preview instead");
+        m.hover = Some(Target::SwitcherSearchInput);
+        assert_eq!(m.button_hint(), None, "not an icon");
         m.hover = None;
-        assert_eq!(m.pill_tooltip(), None);
+        assert_eq!(m.button_hint(), None);
     }
-    use crate::layout::{
-        compute_control_center_layout, compute_pill_layout, compute_switcher_layout,
-    };
+    use crate::layout::{compute_control_center_layout, compute_switcher_layout};
 
     #[test]
     fn key_repeat_space_does_not_toggle_and_busy_blocks_close() {
@@ -2476,9 +2316,11 @@ mod tests {
         assert_eq!(m.config.stage.smart_cursor_privacy, initial_shield);
         assert!(m.is_busy());
 
-        // While busy, WindowCloseRequested and other clicks are blocked, but minimizing works.
+        // While busy, WindowCloseRequested and other clicks are blocked, but "—" works.
+        m.settings_open = true;
+        m.switcher_open = true;
         assert!(m.handle(UiEvent::WindowCloseRequested, &[]).is_empty());
-        let cc_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
+        let (_, _, cc_rects) = compute_switcher_layout(&m, 1.0);
         let min_rect = cc_rects
             .iter()
             .find(|r| r.target == Target::PillCollapse)
@@ -2489,7 +2331,7 @@ mod tests {
         assert!(m.handle(UiEvent::MouseDown(mx, my), &cc_rects).is_empty());
         assert_eq!(
             m.handle(UiEvent::MouseUp(mx, my), &cc_rects),
-            vec![UiCommand::MinimizeWindow]
+            vec![UiCommand::CloseSwitcher]
         );
 
         // WorkerCompleted clears busy and requests ReloadRealState.
@@ -2556,18 +2398,18 @@ mod tests {
         assert_eq!(cmds_idle, vec![UiCommand::ToggleTeams]);
 
         // Drag-out mouse release cancels click and clears `pressed`.
-        let (_, _, pill_rects) = compute_pill_layout(&m, 1.0);
-        let freeze_rect = pill_rects
+        let (_, _, title_rects) = compute_switcher_layout(&m, 1.0);
+        let freeze_rect = title_rects
             .iter()
             .find(|r| r.target == Target::PillFreeze)
-            .expect("pill freeze rect")
+            .expect("freeze rect")
             .rect;
         let fx = freeze_rect.x + freeze_rect.width * 0.5;
         let fy = freeze_rect.y + freeze_rect.height * 0.5;
-        m.handle(UiEvent::MouseDown(fx, fy), &pill_rects);
+        m.handle(UiEvent::MouseDown(fx, fy), &title_rects);
         assert_eq!(m.pressed, Some(Target::PillFreeze));
 
-        let cmds2 = m.handle(UiEvent::MouseUp(-10.0, -10.0), &pill_rects);
+        let cmds2 = m.handle(UiEvent::MouseUp(-10.0, -10.0), &title_rects);
         assert!(cmds2.is_empty());
         assert!(m.pressed.is_none());
     }
@@ -2658,7 +2500,7 @@ mod tests {
     }
 
     #[test]
-    fn hotkey_recorder_privacy_manage_and_pip_hover_work() {
+    fn hotkey_recorder_and_privacy_manage_work() {
         let mut m = UiModel::new_for_test();
         m.tab = ControlCenterTab::Hotkeys;
         let cc_rects = compute_control_center_layout(&m, 960.0, 640.0, 1.0);
@@ -2751,18 +2593,6 @@ mod tests {
             }
             other => panic!("expected SaveConfig with process, got {other:?}"),
         }
-
-        // Hovering PillStatusDot sets pip_hovered; MouseLeave clears it.
-        let (_, _, pill_rects) = compute_pill_layout(&m, 1.0);
-        let dot = pill_rects
-            .iter()
-            .find(|r| r.target == Target::PillStatusDot)
-            .unwrap()
-            .rect;
-        m.handle(UiEvent::MouseMove(dot.x + 4.0, dot.y + 4.0), &pill_rects);
-        assert!(m.pip_hovered);
-        m.handle(UiEvent::MouseLeave, &pill_rects);
-        assert!(!m.pip_hovered);
     }
 
     #[test]
@@ -3045,54 +2875,6 @@ mod tests {
     }
 
     #[test]
-    fn bar_buttons_open_the_window_on_the_right_tab_or_minimize() {
-        let mut m = UiModel::new_for_test();
-        let (_, _, pill_rects) = compute_pill_layout(&m, 1.0);
-
-        // Clicking source chip directly opens Quick Switcher (not Control Center).
-        let dot = pill_rects
-            .iter()
-            .find(|r| r.target == Target::PillStatusDot)
-            .expect("pill source chip")
-            .rect;
-        m.handle(UiEvent::MouseDown(dot.x + 8.0, dot.y + 8.0), &pill_rects);
-        assert_eq!(
-            m.handle(UiEvent::MouseUp(dot.x + 8.0, dot.y + 8.0), &pill_rects),
-            vec![UiCommand::OpenSwitcher]
-        );
-
-        // Clicking the Settings gear opens the main window on its Settings tab.
-        let gear = pill_rects
-            .iter()
-            .find(|r| r.target == Target::PillSettings)
-            .expect("pill settings")
-            .rect;
-        m.handle(UiEvent::MouseDown(gear.x + 8.0, gear.y + 8.0), &pill_rects);
-        assert_eq!(
-            m.handle(UiEvent::MouseUp(gear.x + 8.0, gear.y + 8.0), &pill_rects),
-            vec![UiCommand::OpenControlCenter]
-        );
-
-        // Clicking "—" minimizes the bar to the taskbar.
-        let collapse = pill_rects
-            .iter()
-            .find(|r| r.target == Target::PillCollapse)
-            .expect("pill collapse")
-            .rect;
-        m.handle(
-            UiEvent::MouseDown(collapse.x + 8.0, collapse.y + 8.0),
-            &pill_rects,
-        );
-        assert_eq!(
-            m.handle(
-                UiEvent::MouseUp(collapse.x + 8.0, collapse.y + 8.0),
-                &pill_rects
-            ),
-            vec![UiCommand::MinimizeWindow]
-        );
-    }
-
-    #[test]
     fn hdmi_display_and_meet_resolution_are_picked_from_lists() {
         let mut m = UiModel::new_for_test();
         assert_eq!(m.config.general.teams_stage_resolution, "native");
@@ -3209,10 +2991,6 @@ mod tests {
     #[test]
     fn hand_edited_odd_values_show_as_something_sensible() {
         let mut m = UiModel::new_for_test();
-        m.config.general.pill_opacity = 0;
-        assert_eq!(m.pill_opacity(), PILL_OPACITY_MIN);
-        m.config.general.pill_opacity = 250;
-        assert_eq!(m.pill_opacity(), 100);
         m.config.stage.curtain_style = "rainbow".into();
         assert_eq!(
             m.current_choice(Target::DisplayChooseCurtainStyle),
@@ -3233,71 +3011,6 @@ mod tests {
                 .replace("{name}", &nine)
         );
         assert_eq!(monitor_name("WeirdName"), "WeirdName");
-    }
-
-    #[test]
-    fn bar_opacity_defaults_to_85_and_follows_the_slider() {
-        let mut m = UiModel::new_for_test();
-        assert_eq!(m.config.general.pill_opacity, 85);
-        assert_eq!(m.pill_opacity(), 85);
-        // Ends of a 200 px track (inset 10 px) and its middle.
-        assert_eq!(slider_value_in(100.0, 200.0, 50.0), PILL_OPACITY_MIN);
-        assert_eq!(slider_value_in(100.0, 200.0, 110.0), PILL_OPACITY_MIN);
-        assert_eq!(slider_value_in(100.0, 200.0, 290.0), 100);
-        assert_eq!(slider_value_in(100.0, 200.0, 400.0), 100);
-        assert_eq!(slider_value_in(100.0, 200.0, 200.0), 65);
-
-        let slider = LayoutRect {
-            target: Target::DisplayPillOpacitySlider,
-            rect: core_domain::RectF {
-                x: 100.0,
-                y: 0.0,
-                width: 200.0,
-                height: 32.0,
-            },
-            focusable: true,
-        };
-        let rects = [slider];
-        // Drag: the bar previews the value, nothing is saved until release.
-        assert!(m.handle(UiEvent::MouseDown(200.0, 16.0), &rects).is_empty());
-        assert_eq!(m.pill_opacity(), 65);
-        assert!(m.handle(UiEvent::MouseMove(260.0, 90.0), &rects).is_empty());
-        let dragged = m.pill_opacity();
-        assert!(dragged > 65, "follows the pointer even off the track");
-        match m.handle(UiEvent::MouseUp(260.0, 90.0), &rects).as_slice() {
-            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.pill_opacity, dragged),
-            other => panic!("expected SaveConfig, got {other:?}"),
-        }
-        assert_eq!(m.pill_opacity_drag, None);
-
-        // Losing the mouse mid-drag goes back to the saved value.
-        m.busy_keys.clear();
-        m.handle(UiEvent::MouseDown(110.0, 16.0), &rects);
-        assert_eq!(m.pill_opacity(), PILL_OPACITY_MIN);
-        m.handle(UiEvent::CaptureChanged, &rects);
-        assert_eq!(m.pill_opacity(), 85);
-
-        // Arrow keys step by 5 when the slider has focus, within 30..=100.
-        m.keyboard_focus = Some(Target::DisplayPillOpacitySlider);
-        let key = |vk| UiEvent::KeyDown {
-            vk,
-            shift: false,
-            ctrl: false,
-            is_repeat: false,
-        };
-        match m.handle(key(VK_RIGHT), &rects).as_slice() {
-            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.pill_opacity, 90),
-            other => panic!("expected SaveConfig, got {other:?}"),
-        }
-        m.busy_keys.clear(); // the save finished
-        m.config.general.pill_opacity = 100;
-        assert!(m.handle(key(VK_RIGHT), &rects).is_empty(), "already at 100");
-        m.busy_keys.clear(); // the save finished
-        m.config.general.pill_opacity = 32;
-        match m.handle(key(VK_LEFT), &rects).as_slice() {
-            [UiCommand::SaveConfig(cfg)] => assert_eq!(cfg.general.pill_opacity, 30),
-            other => panic!("expected SaveConfig, got {other:?}"),
-        }
     }
 
     #[test]
@@ -3919,7 +3632,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_buttons_fold_the_window_into_the_bar_or_hide_it() {
+    fn the_window_buttons_put_the_window_away() {
         let mut m = UiModel::new_for_test();
         m.switcher_open = true;
         assert_eq!(
@@ -3934,12 +3647,6 @@ mod tests {
         assert!(!m
             .activate_target(Target::PillCurtain)
             .contains(&UiCommand::CloseSwitcher));
-        // On the bar, the same button minimizes.
-        m.switcher_open = false;
-        assert_eq!(
-            m.activate_target(Target::PillCollapse),
-            vec![UiCommand::MinimizeWindow]
-        );
     }
 
     #[test]
@@ -4343,7 +4050,7 @@ mod tests {
     }
 
     #[test]
-    fn pill_record_targets_emit_expected_commands_and_tooltips() {
+    fn record_statuses_and_folder_buttons() {
         let mut m = UiModel::new_for_test();
         assert!(!RecordUiStatus::Idle.is_active());
         assert_eq!(RecordUiStatus::Idle.active_hwnd(), None);
@@ -4355,35 +4062,6 @@ mod tests {
         assert_eq!(saved_status.active_hwnd(), None);
         assert_eq!(saved_status.elapsed_ms(), None);
 
-        assert_eq!(m.switcher_mode, SwitcherMode::Present);
-        assert_eq!(
-            m.activate_target(Target::PillRecordChip),
-            vec![UiCommand::OpenRecordSwitcher]
-        );
-        assert_eq!(m.switcher_mode, SwitcherMode::Record);
-        assert_eq!(
-            m.activate_target(Target::PillStatusDot),
-            vec![UiCommand::OpenSwitcher]
-        );
-        assert_eq!(m.switcher_mode, SwitcherMode::Present);
-        assert_eq!(
-            m.activate_target(Target::PillRecordChip),
-            vec![UiCommand::OpenRecordSwitcher]
-        );
-        m.record_status = RecordUiStatus::Recording {
-            hwnd: WindowId(101),
-            title: "Excel".to_string(),
-            elapsed_ms: 1_000,
-        };
-        // Stopping from the bar asks first, in the Record tab of the switcher.
-        assert_eq!(
-            m.activate_target(Target::PillRecordStop),
-            vec![UiCommand::OpenRecordSwitcher]
-        );
-        assert_eq!(m.switcher_mode, SwitcherMode::Record);
-        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
-        m.record_confirm = None;
-        m.record_status = RecordUiStatus::Idle;
         assert_eq!(
             m.activate_target(Target::SettingsChangeRecordDir),
             vec![UiCommand::PickRecordOutputDir]
@@ -4401,9 +4079,6 @@ mod tests {
         assert!(m.record_status.is_active());
         assert_eq!(m.record_status.active_hwnd(), Some(WindowId(101)));
         assert_eq!(m.record_status.elapsed_ms(), Some(12_000));
-        m.hover = Some(Target::PillRecordChip);
-        let tip_rec = m.pill_tooltip().expect("recording chip tooltip");
-        assert!(!tip_rec.is_empty() && !tip_rec.contains('!'));
 
         m.record_status = RecordUiStatus::AutoPausedPrivacy {
             hwnd: WindowId(101),
@@ -4414,22 +4089,11 @@ mod tests {
         assert!(m.record_status.is_active());
         assert_eq!(m.record_status.active_hwnd(), Some(WindowId(101)));
         assert_eq!(m.record_status.elapsed_ms(), Some(12_000));
-        let tip_paused = m.pill_tooltip().expect("paused chip tooltip");
-        assert!(!tip_paused.is_empty() && !tip_paused.contains('!'));
-        assert_ne!(tip_paused, tip_rec);
 
         m.record_status = RecordUiStatus::Finalizing;
         assert!(m.record_status.is_active());
         assert_eq!(m.record_status.active_hwnd(), None);
         assert_eq!(m.record_status.elapsed_ms(), None);
-        assert!(m.activate_target(Target::PillRecordStop).is_empty());
-        let tip_fin = m.pill_tooltip().expect("finalizing chip tooltip");
-        assert!(!tip_fin.is_empty() && !tip_fin.contains('!'));
-
-        m.hover = Some(Target::PillRecordStop);
-        let tip_stop = m.pill_tooltip().expect("stop button tooltip");
-        assert!(tip_stop.contains(&m.config.hotkeys.toggle_record));
-        assert!(!tip_stop.contains('!'));
     }
 
     #[test]
@@ -4459,10 +4123,7 @@ mod tests {
             m.handle(UiEvent::MouseUp(10.0, 10.0), &rects)
         };
 
-        assert_eq!(
-            click(&mut m, Target::PillRecordStop),
-            vec![UiCommand::OpenRecordSwitcher]
-        );
+        assert!(click(&mut m, Target::SwitcherHeaderStopRecord).is_empty());
         assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
         assert_eq!(
             click(&mut m, Target::RecordConfirmYes),
@@ -4471,15 +4132,10 @@ mod tests {
         assert_eq!(m.record_confirm, None);
         let before = m.config.recording.capture_mic;
         assert_eq!(
-            click(&mut m, Target::PillRecordMic),
-            vec![UiCommand::SaveConfig(m.config.clone())]
-        );
-        assert_eq!(m.config.recording.capture_mic, !before);
-        assert_eq!(
             click(&mut m, Target::SwitcherToggleMic),
             vec![UiCommand::SaveConfig(m.config.clone())]
         );
-        assert_eq!(m.config.recording.capture_mic, before);
+        assert_eq!(m.config.recording.capture_mic, !before);
         assert!(click(&mut m, Target::SwitcherRecordSafe(0)).is_empty());
         assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
         assert!(click(&mut m, Target::RecordConfirmNo).is_empty());
@@ -4493,7 +4149,7 @@ mod tests {
         );
 
         // Other clicks still wait for the save.
-        assert!(click(&mut m, Target::PillSettings).is_empty());
+        assert!(click(&mut m, Target::SwitcherHdmi).is_empty());
     }
 
     #[test]
@@ -4519,7 +4175,7 @@ mod tests {
         expect_flip(&mut m, Target::SwitcherToggleMic, "idle");
         assert!(m.config.recording.capture_mic);
 
-        // Recording and auto-paused: both the switcher toggle and the bar button work.
+        // Recording and auto-paused: it still works.
         for status in [
             RecordUiStatus::Recording {
                 hwnd: WindowId(101),
@@ -4536,35 +4192,15 @@ mod tests {
             m.record_status = status.clone();
             let ctx = format!("{status:?}");
             expect_flip(&mut m, Target::SwitcherToggleMic, &ctx);
-            expect_flip(&mut m, Target::PillRecordMic, &ctx);
-            expect_flip(&mut m, Target::PillRecordMic, &ctx);
+            expect_flip(&mut m, Target::SwitcherToggleMic, &ctx);
         }
 
-        // Saving the file: neither does anything.
+        // Saving the file: it does nothing.
         m.record_status = RecordUiStatus::Finalizing;
         let before = m.config.recording.capture_mic;
         assert!(m.activate_target(Target::SwitcherToggleMic).is_empty());
-        assert!(m.activate_target(Target::PillRecordMic).is_empty());
         assert!(m.toggle_record_mic().is_empty());
         assert_eq!(m.config.recording.capture_mic, before);
-
-        // The bar button's tooltip names what a click does.
-        m.record_status = RecordUiStatus::Recording {
-            hwnd: WindowId(101),
-            title: "Excel".to_string(),
-            elapsed_ms: 12_000,
-        };
-        m.hover = Some(Target::PillRecordMic);
-        m.config.recording.capture_mic = true;
-        assert_eq!(
-            m.pill_tooltip().as_deref(),
-            Some(strings::TIP_MIC_TURN_OFF.get())
-        );
-        m.config.recording.capture_mic = false;
-        assert_eq!(
-            m.pill_tooltip().as_deref(),
-            Some(strings::TIP_MIC_TURN_ON.get())
-        );
     }
 
     // ---- Record tab round 3: stay open, confirm card, chain mode, saved path ----
@@ -4741,24 +4377,11 @@ mod tests {
             Target::SwitcherToggleChain,
             Target::SwitcherHeaderStopRecord,
             Target::SwitcherHeaderPauseRecord,
-            Target::PillRecordPause,
         ] {
             assert!(m.activate_target(t).is_empty());
             assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
         }
         assert_eq!(m.switcher_mode, SwitcherMode::Record);
-    }
-
-    #[test]
-    fn bar_stop_opens_the_switcher_with_the_card() {
-        let mut m = record_two_rows();
-        m.switcher_mode = SwitcherMode::Present;
-        m.record_status = recording(101);
-        let cmds = m.activate_target(Target::PillRecordStop);
-        assert_eq!(m.switcher_mode, SwitcherMode::Record);
-        assert!(cmds.contains(&UiCommand::OpenRecordSwitcher));
-        assert!(!cmds.contains(&UiCommand::StopRecording));
-        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
     }
 
     #[test]
@@ -5087,81 +4710,40 @@ mod tests {
 
     #[test]
     fn pause_buttons_toggle_the_user_pause_without_closing_or_confirming() {
-        for t in [Target::PillRecordPause, Target::SwitcherHeaderPauseRecord] {
-            let mut m = record_two_rows();
-            m.record_status = recording(101);
-            assert_eq!(m.activate_target(t), vec![UiCommand::SetRecordPaused(true)]);
-            m.record_user_paused = true;
-            assert_eq!(
-                m.activate_target(t),
-                vec![UiCommand::SetRecordPaused(false)]
-            );
-            assert_eq!(m.record_confirm, None);
-            m.record_status = RecordUiStatus::AutoPausedPrivacy {
-                hwnd: WindowId(101),
-                title: "Excel".to_string(),
-                elapsed_ms: 5_000,
-                rule_label: String::new(),
-            };
-            assert_eq!(
-                m.activate_target(t),
-                vec![UiCommand::SetRecordPaused(false)]
-            );
-            m.record_status = RecordUiStatus::Finalizing;
-            assert!(m.activate_target(t).is_empty());
-            m.record_status = RecordUiStatus::Idle;
-            assert!(m.activate_target(t).is_empty());
-        }
+        let t = Target::SwitcherHeaderPauseRecord;
+        let mut m = record_two_rows();
+        m.record_status = recording(101);
+        assert_eq!(m.activate_target(t), vec![UiCommand::SetRecordPaused(true)]);
+        m.record_user_paused = true;
+        assert_eq!(
+            m.activate_target(t),
+            vec![UiCommand::SetRecordPaused(false)]
+        );
+        assert_eq!(m.record_confirm, None);
+        m.record_status = RecordUiStatus::AutoPausedPrivacy {
+            hwnd: WindowId(101),
+            title: "Excel".to_string(),
+            elapsed_ms: 5_000,
+            rule_label: String::new(),
+        };
+        assert_eq!(
+            m.activate_target(t),
+            vec![UiCommand::SetRecordPaused(false)]
+        );
+        m.record_status = RecordUiStatus::Finalizing;
+        assert!(m.activate_target(t).is_empty());
+        m.record_status = RecordUiStatus::Idle;
+        assert!(m.activate_target(t).is_empty());
     }
 
     #[test]
     fn stop_button_still_asks_while_paused() {
-        for t in [Target::PillRecordStop, Target::SwitcherHeaderStopRecord] {
-            let mut m = record_two_rows();
-            m.record_status = recording(101);
-            m.record_user_paused = true;
-            let cmds = m.activate_target(t);
-            assert!(!cmds.contains(&UiCommand::StopRecording));
-            assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
-        }
-    }
-
-    #[test]
-    fn pause_tooltip_follows_the_pause_state() {
+        let t = Target::SwitcherHeaderStopRecord;
         let mut m = record_two_rows();
         m.record_status = recording(101);
-        m.hover = Some(Target::PillRecordPause);
-        // Language-independent: the tip is the pause copy in some language, never the resume one.
-        let pause_tip = m.pill_tooltip().expect("pause tip");
-        assert!(strings::Lang::ALL
-            .iter()
-            .any(|l| pause_tip == strings::TIP_RECORD_PAUSE.in_lang(*l)));
         m.record_user_paused = true;
-        let resume_tip = m.pill_tooltip().expect("resume tip");
-        assert!(strings::Lang::ALL
-            .iter()
-            .any(|l| resume_tip == strings::TIP_RECORD_RESUME.in_lang(*l)));
-    }
-
-    #[test]
-    fn recording_status_text_and_chip_tip_follow_the_user_pause() {
-        let mut m = record_two_rows();
-        m.record_status = recording(101);
-        let live = m.recording_status_text().expect("text");
-        assert!(strings::Lang::ALL.iter().any(|l| live
-            == strings::PILL_RECORDING_TEMPLATE
-                .in_lang(*l)
-                .replace("{title}", "Excel")));
-        m.record_user_paused = true;
-        let paused = m.recording_status_text().expect("text");
-        assert!(strings::Lang::ALL.iter().any(|l| paused
-            == strings::PILL_RECORD_PAUSED_TEMPLATE
-                .in_lang(*l)
-                .replace("{title}", "Excel")));
-        m.hover = Some(Target::PillRecordChip);
-        let tip = m.pill_tooltip().expect("tip");
-        assert!(strings::Lang::ALL
-            .iter()
-            .any(|l| tip == strings::TIP_RECORD_USER_PAUSED.in_lang(*l)));
+        let cmds = m.activate_target(t);
+        assert!(!cmds.contains(&UiCommand::StopRecording));
+        assert_eq!(m.record_confirm, Some(RecordConfirm::Stop));
     }
 }

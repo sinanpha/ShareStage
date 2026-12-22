@@ -35,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const TEAMS_CLASS_NAME: &str = "ShareStageTeamsStageSink";
 /// The stage window's own AppUserModelID: the taskbar (and docks that group the same way)
-/// gives it a button of its own instead of grouping it with the bar under ShareStage, where a
+/// gives it a button of its own instead of grouping it with the main window under ShareStage, where a
 /// click on a two-window button only opens the thumbnails and a second click shows the stage.
 pub const STAGE_APP_ID: &str = "ShareStage.Stage";
 const MIN_STAGE_WIDTH: i32 = 320;
@@ -396,8 +396,8 @@ fn top_app_window_other_than(skip: HWND) -> Option<HWND> {
                 (&raw mut cloaked).cast::<c_void>(),
                 size_of::<u32>() as u32,
             );
-            // Tool windows and windows that never take activation (such as ShareStage's own
-            // bar) are skipped, as a minimize skips them.
+            // Tool windows and windows that never take activation
+            // are skipped, as a minimize skips them.
             if w != skip
                 && IsWindowVisible(w).as_bool()
                 && !IsIconic(w).as_bool()

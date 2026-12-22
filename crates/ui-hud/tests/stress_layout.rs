@@ -8,9 +8,9 @@ use core_domain::{
 };
 use tiny_skia::Pixmap;
 use ui_hud::{
-    compute_pill_layout, compute_switcher_layout, layout::SETTINGS_PAGES, model::RecordConfirm,
-    paint_floating_pill, paint_quick_switcher, strings, ControlCenterTab, LayoutRect,
-    PickerWindowEntry, RecordUiStatus, SwitcherMode, Theme, UiModel,
+    compute_switcher_layout, layout::SETTINGS_PAGES, model::RecordConfirm, paint_quick_switcher,
+    strings, ControlCenterTab, LayoutRect, PickerWindowEntry, RecordUiStatus, SwitcherMode, Theme,
+    UiModel,
 };
 
 const SCALES: [f32; 4] = [1.0, 1.25, 1.75, 3.0];
@@ -122,11 +122,6 @@ fn many_odd_windows_at_every_dpi_lay_out_inside_and_paint() {
             let mut pm = Pixmap::new(sw.ceil() as u32, sh.ceil() as u32).expect("switcher pixmap");
             paint_quick_switcher(&mut pm.as_mut(), &m, &srects, &theme, true, scale, None);
 
-            let (pw, ph, prects) = compute_pill_layout(&m, scale);
-            check_rects(&format!("pill n={n} x{scale}"), &prects, pw, ph);
-            let mut pm = Pixmap::new(pw.ceil() as u32, ph.ceil() as u32).expect("pill pixmap");
-            paint_floating_pill(&mut pm.as_mut(), &m, &prects, &theme, true, scale);
-
             m.settings_open = true;
             for tab in SETTINGS_PAGES {
                 m.tab = tab;
@@ -145,8 +140,7 @@ fn many_odd_windows_at_every_dpi_lay_out_inside_and_paint() {
 }
 
 #[test]
-fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_at_all_dpis_and_languages(
-) {
+fn recording_and_autoshielded_window_has_no_overlaps_at_all_dpis_and_languages() {
     let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
     let mut local_overlaps = Vec::new();
     let mut truncations = Vec::new();
@@ -303,7 +297,7 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                 }
 
                 // Combined StageState::AutoShielded + RecordUiStatus::{Recording, AutoPausedPrivacy, Saved}
-                // on both the bar and the Settings tab.
+                // on the Settings tab.
                 for (status_name, status) in [
                     (
                         "recording",
@@ -342,31 +336,6 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                         rule_label: "Gmail".to_string(),
                     };
                     m.record_status = status;
-
-                    let (pw, ph, prects) = compute_pill_layout(&m, scale);
-                    check_rects_into(
-                        &format!("pill-shield {lang:?} {status_name} n={n} x{scale}"),
-                        &prects,
-                        pw,
-                        ph,
-                        &mut local_overlaps,
-                    );
-                    if n == 80 {
-                        // The recording cluster's mic button in both states.
-                        for mic_on in [true, false] {
-                            m.config.recording.capture_mic = mic_on;
-                            let mut ppm = Pixmap::new(pw.ceil() as u32, ph.ceil() as u32)
-                                .expect("pill pixmap");
-                            paint_floating_pill(
-                                &mut ppm.as_mut(),
-                                &m,
-                                &prects,
-                                &theme,
-                                true,
-                                scale,
-                            );
-                        }
-                    }
 
                     m.settings_open = true;
                     for tab in SETTINGS_PAGES {

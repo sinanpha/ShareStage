@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use core_domain::{RectF, StageEvent, StageState, WindowId};
 use windows::core::PCWSTR;
@@ -24,28 +25,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
-    GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SendMessageW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW,
-    SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, GW_OWNER, HICON, HTCAPTION, HTCLIENT,
-    HWND_TOPMOST, ICON_BIG, ICON_SMALL, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MA_NOACTIVATE,
-    SC_MINIMIZE, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
-    WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_ACTIVATEAPP, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
-    WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SYSCHAR,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, PostMessageW, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA,
+    GW_OWNER, HICON, HTCAPTION, HTCLIENT, HWND_TOPMOST, ICON_BIG, ICON_SMALL, LWA_ALPHA,
+    MA_NOACTIVATE, SC_MINIMIZE, SC_RESTORE, SIZE_RESTORED, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE,
+    SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_ACTIVATEAPP, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DPICHANGED,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP,
+    WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    WM_WINDOWPOSCHANGING, WNDCLASS_STYLES, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::gfx::{style_acrylic_popup, style_mica_alt_window, DibSurface};
 use crate::layout::{
-    compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
-    compute_pip_layout, compute_preview_flyout_layout, compute_switcher_layout, fit_preview_flyout,
-    hit_test, LayoutRect, DIALOG_ALONE_SIZE, SWITCHER_ROW_H, TITLEBAR_HEIGHT,
+    compute_control_center_layout, compute_control_center_max_scroll,
+    compute_preview_flyout_layout, compute_switcher_layout, fit_preview_flyout, hit_test,
+    LayoutRect, DIALOG_ALONE_SIZE, SWITCHER_ROW_H, TITLEBAR_HEIGHT,
 };
 use crate::menu::{
     app_hinstance, dpi_scale_for_hwnd, lparam_xy, monitor_work_and_scale_at,
@@ -54,8 +55,7 @@ use crate::menu::{
 };
 use crate::model::{DialogState, SwitcherMode, Target, UiCommand, UiEvent, UiModel};
 use crate::paint::{
-    paint_dialog_alone, paint_floating_pill, paint_pip_flyout, paint_preview_flyout,
-    paint_quick_switcher, paint_tooltip, tooltip_size, PipFrameRef,
+    paint_dialog_alone, paint_preview_flyout, paint_quick_switcher, paint_tooltip, tooltip_size,
 };
 use crate::preview::{PreviewState, RecordingPreview};
 use crate::strings;
@@ -68,22 +68,24 @@ use crate::tray::create_sharestage_hicon;
 /// the tray icon and the hotkeys.
 pub const CONTROL_CENTER_CLASS: &str = "ShareStage.ControlCenter";
 
-/// Registered Win32 class name for ShareStage Floating Control Pill (used for single-instance wake).
-pub const PILL_CLASS: &str = "ShareStage.FloatingPill";
-const PIP_CLASS: &str = "ShareStage.PipFlyout";
-const SWITCHER_CLASS: &str = "ShareStage.QuickSwitcher";
+/// Registered Win32 class name for the main window (used for single-instance wake).
+pub const MAIN_WINDOW_CLASS: &str = "ShareStage.QuickSwitcher";
+const HINT_CLASS: &str = "ShareStage.Hint";
 const PREVIEW_CLASS: &str = "ShareStage.PreviewFlyout";
 
 const WM_APP_MENU_ACTION: u32 = WM_APP + 11;
 
-const PILL_DRAG_THRESHOLD_PX: i32 = 4;
+/// A click on the app's own taskbar button or tray icon first counts as a click outside and
+/// puts the open window away; the click itself, arriving within this time, must not open it
+/// again.
+const SAME_CLICK: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SurfaceKind {
     /// A question shown on its own (see [`show_dialog_alone`]).
     ControlCenter,
-    FloatingPill,
-    PipFlyout,
+    /// The name of the icon button under the pointer.
+    Hint,
     /// The main window: the Windows, Record and Settings tabs.
     QuickSwitcher,
     /// The live preview of the hovered or focused switcher row, beside the switcher.
@@ -112,52 +114,30 @@ impl WindowSlot {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PillDrag {
-    start_cursor_x: i32,
-    start_cursor_y: i32,
-    start_win_x: i32,
-    start_win_y: i32,
-    active: bool,
-}
-
 struct HudShared {
     model: UiModel,
     theme: Theme,
-    pip_rgba: Option<Vec<u8>>,
     pending_commands: Vec<UiCommand>,
     queued_menu_actions: Rc<RefCell<VecDeque<MenuAction>>>,
     active_menu: Option<AcrylicMenu>,
     cc: WindowSlot,
-    pill: WindowSlot,
-    pip: WindowSlot,
+    hint: WindowSlot,
     switcher: WindowSlot,
     preview: WindowSlot,
     /// The switcher row's live image in the preview flyout.
     preview_thumb: ThumbSlot,
     /// The recorded window's live image in the switcher's Record tab.
     switcher_thumb: ThumbSlot,
-    /// The recorded window's live image in the bar's PiP flyout.
-    pip_thumb: ThumbSlot,
     /// What the preview flyout shows: the window's title and its image's state.
     preview_content: Option<(String, PreviewState)>,
     /// The flyout's image and caption boxes (client px) as last placed: smaller than full
     /// size when there is not enough room beside the switcher.
     preview_boxes: (RectF, RectF),
     switcher_thumb_state: Option<PreviewState>,
-    pip_thumb_state: Option<PreviewState>,
     /// The `(source, rect)` each slot was last asked to show; with an `Unavailable` result
     /// it stops a frequently repainted surface from re-registering on every paint.
     preview_thumb_want: Option<(HWND, RECT)>,
     switcher_thumb_want: Option<(HWND, RECT)>,
-    pip_thumb_want: Option<(HWND, RECT)>,
-    /// Where the bar was put (logical px, top-left; persisted as `general.pill_position`).
-    /// The single source of truth for the bar's place: its on-screen origin is always derived
-    /// from this, `pill_logical_w` and its current width (see `anchored_pill_origin`).
-    pill_logical_pos: [i32; 2],
-    /// The bar's width (logical px) when `pill_logical_pos` was recorded.
-    pill_logical_w: i32,
-    pill_drag: Option<PillDrag>,
     /// A question is shown on its own (see [`show_dialog_alone`]).
     cc_dialog_alone: bool,
     app_icons: Vec<HICON>,
@@ -167,11 +147,8 @@ struct HudShared {
     suppress_syschar: bool,
     /// Wanted `WDA_EXCLUDEFROMCAPTURE` state; hidden windows pick it up when next shown.
     capture_excluded: bool,
-    /// The main window is open, so the bar is out of sight: see-through, and clicks go through
-    /// it (kept shown, so its taskbar button does not come and go).
-    bar_hidden: bool,
-    /// The bar-opacity slider is being dragged: the bar shows itself with the value meanwhile.
-    opacity_preview: bool,
+    /// When a click outside last put the main window away (see [`SAME_CLICK`]).
+    clicked_away: Option<Instant>,
 }
 
 struct HudStorage {
@@ -187,18 +164,17 @@ struct WindowTag {
 #[derive(Default)]
 struct PostActions {
     invalidate_cc: bool,
-    invalidate_pill: bool,
-    invalidate_pip: bool,
+    invalidate_hint: bool,
     invalidate_switcher: bool,
     close_control_center: bool,
-    minimize_control_center: bool,
     open_control_center: bool,
     open_switcher: bool,
     open_record_switcher: bool,
     close_switcher: bool,
+    /// With `close_switcher`: because something else was clicked.
+    clicked_away: bool,
     show_dialog: bool,
-    sync_pill_size: bool,
-    sync_pip_flyout: bool,
+    sync_hint: bool,
     sync_switcher_size: bool,
     reload_icons: bool,
     reapply_theme_dwm: bool,
@@ -213,7 +189,6 @@ impl PostActions {
         for cmd in cmds {
             match cmd {
                 UiCommand::CloseWindow => self.close_control_center = true,
-                UiCommand::MinimizeWindow => self.minimize_control_center = true,
                 UiCommand::OpenSwitcher => self.open_switcher = true,
                 UiCommand::OpenRecordSwitcher => self.open_record_switcher = true,
                 UiCommand::CloseSwitcher => self.close_switcher = true,
@@ -244,32 +219,10 @@ impl HudStorage {
 }
 
 impl HudShared {
-    /// The bar's top-left (physical px) for a `w × h` bar inside `work`, derived from where
-    /// it was put.
-    fn pill_origin(&self, w: i32, h: i32, work: (i32, i32, i32, i32)) -> (i32, i32) {
-        let px = |v: i32| (v as f32 * self.pill.scale).round() as i32;
-        anchored_pill_origin(
-            (px(self.pill_logical_pos[0]), px(self.pill_logical_pos[1])),
-            px(self.pill_logical_w),
-            w,
-            h,
-            work,
-        )
-    }
-
-    /// Records that the bar was put at top-left `(x, y)` while `w` wide (physical px at
-    /// `scale`).
-    fn set_pill_place(&mut self, x: i32, y: i32, w: i32, scale: f32) {
-        let logical = |v: i32| (v as f32 / scale).round() as i32;
-        self.pill_logical_pos = [logical(x), logical(y)];
-        self.pill_logical_w = logical(w);
-    }
-
     fn slot(&self, kind: SurfaceKind) -> &WindowSlot {
         match kind {
             SurfaceKind::ControlCenter => &self.cc,
-            SurfaceKind::FloatingPill => &self.pill,
-            SurfaceKind::PipFlyout => &self.pip,
+            SurfaceKind::Hint => &self.hint,
             SurfaceKind::QuickSwitcher => &self.switcher,
             SurfaceKind::PreviewFlyout => &self.preview,
         }
@@ -278,8 +231,7 @@ impl HudShared {
     fn slot_mut(&mut self, kind: SurfaceKind) -> &mut WindowSlot {
         match kind {
             SurfaceKind::ControlCenter => &mut self.cc,
-            SurfaceKind::FloatingPill => &mut self.pill,
-            SurfaceKind::PipFlyout => &mut self.pip,
+            SurfaceKind::Hint => &mut self.hint,
             SurfaceKind::QuickSwitcher => &mut self.switcher,
             SurfaceKind::PreviewFlyout => &mut self.preview,
         }
@@ -293,9 +245,8 @@ impl HudShared {
             SurfaceKind::ControlCenter => {
                 compute_control_center_layout(&self.model, client_w, client_h, scale)
             }
-            SurfaceKind::FloatingPill => compute_pill_layout(&self.model, scale).2,
             SurfaceKind::QuickSwitcher => compute_switcher_layout(&self.model, scale).2,
-            SurfaceKind::PipFlyout | SurfaceKind::PreviewFlyout => Vec::new(),
+            SurfaceKind::Hint | SurfaceKind::PreviewFlyout => Vec::new(),
         }
     }
 
@@ -327,13 +278,8 @@ impl HudShared {
             _ => None,
         };
         let (preview_image, preview_caption) = self.preview_boxes;
-        let (switcher_thumb_state, pip_thumb_state) =
-            (self.switcher_thumb_state, self.pip_thumb_state);
-        let rects = if kind != SurfaceKind::PipFlyout {
-            self.layout_rects_for(kind, w as f32, h as f32)
-        } else {
-            Vec::new()
-        };
+        let switcher_thumb_state = self.switcher_thumb_state;
+        let rects = self.layout_rects_for(kind, w as f32, h as f32);
 
         // Ensure DIB matches current client pixel dimensions.
         {
@@ -348,32 +294,12 @@ impl HudShared {
         }
 
         // Borrow dib and read-only state fields separately so we never clone UiModel.
-        let (model, theme, pip_bytes, slot) = match kind {
-            SurfaceKind::ControlCenter => (
-                &self.model,
-                &self.theme,
-                self.pip_rgba.as_deref(),
-                &mut self.cc,
-            ),
-            SurfaceKind::FloatingPill => (
-                &self.model,
-                &self.theme,
-                self.pip_rgba.as_deref(),
-                &mut self.pill,
-            ),
-            SurfaceKind::PipFlyout => (
-                &self.model,
-                &self.theme,
-                self.pip_rgba.as_deref(),
-                &mut self.pip,
-            ),
-            SurfaceKind::QuickSwitcher => (
-                &self.model,
-                &self.theme,
-                self.pip_rgba.as_deref(),
-                &mut self.switcher,
-            ),
-            SurfaceKind::PreviewFlyout => (&self.model, &self.theme, None, &mut self.preview),
+        let (model, theme) = (&self.model, &self.theme);
+        let slot = match kind {
+            SurfaceKind::ControlCenter => &mut self.cc,
+            SurfaceKind::Hint => &mut self.hint,
+            SurfaceKind::QuickSwitcher => &mut self.switcher,
+            SurfaceKind::PreviewFlyout => &mut self.preview,
         };
         let Some(dib) = slot.dib.as_mut() else {
             return;
@@ -385,46 +311,14 @@ impl HudShared {
             return;
         };
 
-        let pip_ref = pip_bytes
-            .filter(|b| b.len() == 240 * 135 * 4)
-            .map(|rgba| PipFrameRef {
-                width: 240,
-                height: 135,
-                rgba,
-            });
-
         match kind {
             SurfaceKind::ControlCenter => {
                 paint_dialog_alone(&mut pm, model, &rects, theme, scale);
             }
-            SurfaceKind::FloatingPill => {
-                paint_floating_pill(&mut pm, model, &rects, theme, has_backdrop, scale);
-            }
-            SurfaceKind::PipFlyout if !model.pip_hovered => {
-                if let Some(tip) = model.pill_tooltip() {
+            SurfaceKind::Hint => {
+                if let Some(tip) = model.button_hint() {
                     paint_tooltip(&mut pm, &tip, theme, has_backdrop, scale);
                 }
-            }
-            SurfaceKind::PipFlyout => {
-                let status = match model.recording_status_text() {
-                    Some(text) => text,
-                    None => match (model.hdmi_enabled, model.teams_enabled) {
-                        (true, true) => strings::PIP_OUTPUT_BOTH.get(),
-                        (true, false) => strings::PIP_OUTPUT_HDMI.get(),
-                        (false, true) => strings::PIP_OUTPUT_TEAMS.get(),
-                        (false, false) => strings::PIP_OUTPUT_NONE.get(),
-                    }
-                    .to_string(),
-                };
-                paint_pip_flyout(
-                    &mut pm,
-                    &status,
-                    pip_ref,
-                    theme,
-                    has_backdrop,
-                    scale,
-                    pip_thumb_state,
-                );
             }
             SurfaceKind::QuickSwitcher => {
                 paint_quick_switcher(
@@ -515,10 +409,8 @@ impl HudShared {
     }
 
     fn dispatch_ui_event(&mut self, kind: SurfaceKind, ev: UiEvent, post: &mut PostActions) {
-        let prev_pip = self.model.pip_hovered;
         let prev_hover = self.model.hover;
         let prev_switcher_mode = self.model.switcher_mode;
-        let prev_opacity_drag = self.model.pill_opacity_drag;
         let is_move = matches!(ev, UiEvent::MouseMove(..));
         let rects = self.layout_rects_for_hwnd(kind);
         let cmds = self.model.handle(ev, &rects);
@@ -527,8 +419,6 @@ impl HudShared {
         if is_move
             && cmds.is_empty()
             && self.model.hover == prev_hover
-            && self.model.pip_hovered == prev_pip
-            && self.model.pill_opacity_drag == prev_opacity_drag
             && self.model.switcher_mode == prev_switcher_mode
         {
             return;
@@ -545,101 +435,73 @@ impl HudShared {
         }
 
         match kind {
-            SurfaceKind::ControlCenter => {
-                self.model.pip_hovered = prev_pip;
-                post.invalidate_cc = true;
-            }
-            SurfaceKind::FloatingPill => {
-                post.invalidate_pill = true;
-                post.sync_pill_size = true;
-                // The flyout also carries the icon buttons' hover hints.
-                if self.model.pip_hovered != prev_pip || self.model.hover != prev_hover {
-                    post.sync_pip_flyout = true;
-                    post.invalidate_pip = true;
-                }
-            }
+            SurfaceKind::ControlCenter => post.invalidate_cc = true,
             SurfaceKind::QuickSwitcher => {
-                self.model.pip_hovered = false;
                 self.clamp_settings_scroll();
                 post.invalidate_switcher = true;
                 post.sync_switcher_size = true;
-                // The opacity slider shows its value on the bar.
-                post.sync_pill_size = true;
                 if self.model.hover != prev_hover {
-                    post.sync_pip_flyout = true;
-                    post.invalidate_pip = true;
+                    post.sync_hint = true;
+                    post.invalidate_hint = true;
                 }
             }
-            SurfaceKind::PipFlyout => post.invalidate_pip = true,
+            SurfaceKind::Hint => post.invalidate_hint = true,
             SurfaceKind::PreviewFlyout => {}
         }
     }
 }
 
-/// Owns the five ShareStage Win32 HUD windows: the main window with its three tabs
-/// (Acrylic), the small Floating Control Pill it folds into (Acrylic), the pill's Live PiP
-/// Flyout (Acrylic), the window list's Preview Flyout (Acrylic), and a window for a question
-/// shown on its own (Mica Alt), which also owns the tray icon and the hotkeys.
+/// Owns the four ShareStage Win32 HUD windows: the main window with its three tabs (Acrylic),
+/// the hover hint of its icon buttons, the window list's Preview Flyout (Acrylic), and a window
+/// for a question shown on its own (Mica Alt), which also owns the tray icon and the hotkeys.
 pub struct HudWindowSet {
     storage: Rc<HudStorage>,
 }
 
 impl HudWindowSet {
-    /// Creates all five ShareStage HUD windows (initially hidden) with `WDA_EXCLUDEFROMCAPTURE`
+    /// Creates all four ShareStage HUD windows (initially hidden) with `WDA_EXCLUDEFROMCAPTURE`
     /// and Windows 11 DWM Mica Alt / Acrylic attributes applied.
     pub fn create(model: UiModel, theme: Theme) -> windows::core::Result<Self> {
         register_class_once(CONTROL_CENTER_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
-        register_class_once(PILL_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
-        register_class_once(PIP_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
-        register_class_once(SWITCHER_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
+        register_class_once(HINT_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
+        register_class_once(MAIN_WINDOW_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
         register_class_once(PREVIEW_CLASS, WNDCLASS_STYLES(0), Some(hud_wndproc))?;
 
         let (work, scale) = primary_monitor_work_and_scale();
-        let pill_logical_pos = model.config.general.pill_position;
         let queued_menu_actions = Rc::new(RefCell::new(VecDeque::new()));
 
         let storage = Rc::new(HudStorage {
             inner: UnsafeCell::new(HudShared {
                 model,
                 theme,
-                pip_rgba: None,
                 pending_commands: Vec::new(),
                 queued_menu_actions,
                 active_menu: None,
                 cc: WindowSlot::new(scale),
-                pill: WindowSlot::new(scale),
-                pip: WindowSlot::new(scale),
+                hint: WindowSlot::new(scale),
                 switcher: WindowSlot::new(scale),
                 preview: WindowSlot::new(scale),
                 preview_thumb: ThumbSlot::default(),
                 switcher_thumb: ThumbSlot::default(),
-                pip_thumb: ThumbSlot::default(),
                 preview_content: None,
                 preview_boxes: {
                     let (_, _, image, caption) = compute_preview_flyout_layout(scale);
                     (image, caption)
                 },
                 switcher_thumb_state: None,
-                pip_thumb_state: None,
                 preview_thumb_want: None,
                 switcher_thumb_want: None,
-                pip_thumb_want: None,
-                pill_logical_pos,
-                // Set below from the bar's width once it is created.
-                pill_logical_w: 0,
-                pill_drag: None,
                 cc_dialog_alone: false,
                 app_icons: Vec::new(),
                 icon_guests: Vec::new(),
                 suppress_syschar: false,
                 capture_excluded: false,
-                bar_hidden: false,
-                opacity_preview: false,
+                clicked_away: None,
             }),
             in_mut: Cell::new(false),
         });
 
-        let mut created_hwnds: Vec<HWND> = Vec::with_capacity(5);
+        let mut created_hwnds: Vec<HWND> = Vec::with_capacity(4);
         let setup_res = (|| -> windows::core::Result<()> {
             let hinst = app_hinstance();
             let empty_title = to_wide_nul("");
@@ -683,79 +545,33 @@ impl HudWindowSet {
             let cc_scale = dpi_scale_for_hwnd(cc_hwnd);
             let cc_has_mica = style_mica_alt_window(cc_hwnd, theme.is_dark);
 
-            // 2. Floating Control Pill: Acrylic, no-activate, always on top.
-            //    Deliberately unowned: Windows hides owned popups while their owner (Control
-            //    Center) is minimized and re-shows them on restore, bypassing `UiModel`.
-            let (pill_w, pill_h, raw_pill_x, raw_pill_y, pill_auto) = {
-                let s = unsafe { &*storage.inner.get() };
-                let (pw, ph, _) = compute_pill_layout(&s.model, scale);
-                (
-                    pw.round() as i32,
-                    ph.round() as i32,
-                    (pill_logical_pos[0] as f32 * scale).round() as i32,
-                    (pill_logical_pos[1] as f32 * scale).round() as i32,
-                    s.model.config.general.pill_position_is_auto(),
-                )
-            };
-            // Never placed: bottom-right corner of the primary work area (12 logical px in).
-            let (pill_x, pill_y) = if pill_auto {
-                let margin = (12.0 * scale).round() as i32;
-                default_pill_origin(pill_w, pill_h, work, margin)
-            } else {
-                anchored_pill_origin((raw_pill_x, raw_pill_y), pill_w, pill_w, pill_h, work)
-            };
-            let pill_class_w = to_wide_nul(PILL_CLASS);
-            // An app window (taskbar button) that never takes focus from the presented app.
-            let pill_hwnd = unsafe {
-                CreateWindowExW(
-                    WS_EX_APPWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-                    PCWSTR(pill_class_w.as_ptr()),
-                    PCWSTR(cc_title_w.as_ptr()),
-                    WS_POPUP | WS_MINIMIZEBOX,
-                    pill_x,
-                    pill_y,
-                    pill_w,
-                    pill_h,
-                    None,
-                    None,
-                    Some(hinst),
-                    None,
-                )?
-            };
-            created_hwnds.push(pill_hwnd);
-            attach_tag(pill_hwnd, Rc::clone(&storage), SurfaceKind::FloatingPill);
-            win_platform::set_exclude_from_capture(pill_hwnd.0 as isize, exclude_from_capture)?;
-            let pill_has_acrylic = style_acrylic_popup(pill_hwnd, theme.is_dark);
-
-            // 3. PiP Flyout: Acrylic, topmost, toolwindow, no-activate.
-            let (pip_wf, pip_hf, _) = compute_pip_layout(scale);
-            let pip_w = pip_wf.round() as i32;
-            let pip_h = pip_hf.round() as i32;
-            let (pip_x, pip_y) = clamp_rect_origin(pill_x, pill_y + pill_h + 6, pip_w, pip_h, work);
-            let pip_class_w = to_wide_nul(PIP_CLASS);
-            let pip_hwnd = unsafe {
+            // 2. The hover hint: Acrylic, topmost, toolwindow, no-activate. Unowned, like the
+            //    main window's preview flyout: Windows hides owned popups while their owner is
+            //    minimized and re-shows them on restore, bypassing `UiModel`.
+            let hint_class_w = to_wide_nul(HINT_CLASS);
+            let hint_hwnd = unsafe {
                 CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                    PCWSTR(pip_class_w.as_ptr()),
+                    PCWSTR(hint_class_w.as_ptr()),
                     PCWSTR(empty_title.as_ptr()),
                     WS_POPUP,
-                    pip_x,
-                    pip_y,
-                    pip_w,
-                    pip_h,
-                    Some(pill_hwnd),
+                    work.0,
+                    work.1,
+                    1,
+                    1,
+                    None,
                     None,
                     Some(hinst),
                     None,
                 )?
             };
-            created_hwnds.push(pip_hwnd);
-            attach_tag(pip_hwnd, Rc::clone(&storage), SurfaceKind::PipFlyout);
-            win_platform::set_exclude_from_capture(pip_hwnd.0 as isize, exclude_from_capture)?;
-            let pip_has_acrylic = style_acrylic_popup(pip_hwnd, theme.is_dark);
+            created_hwnds.push(hint_hwnd);
+            attach_tag(hint_hwnd, Rc::clone(&storage), SurfaceKind::Hint);
+            win_platform::set_exclude_from_capture(hint_hwnd.0 as isize, exclude_from_capture)?;
+            let hint_has_acrylic = style_acrylic_popup(hint_hwnd, theme.is_dark);
 
-            // 4. The main window: Acrylic, topmost, toolwindow (activatable for IME/typing).
-            //    Unowned for the same reason as the Floating Pill.
+            // 3. The main window: Acrylic, topmost, with the app's taskbar button. Unowned:
+            //    it must not come and go with the window for a question on its own.
             let (sw_w, sw_h) = {
                 let s = unsafe { &*storage.inner.get() };
                 let (w, h, _) = compute_switcher_layout(&s.model, scale);
@@ -763,13 +579,13 @@ impl HudWindowSet {
             };
             let sw_x = work.0 + (work_w - sw_w) / 2;
             let sw_y = work.1 + (work_h - sw_h) / 2;
-            let sw_class_w = to_wide_nul(SWITCHER_CLASS);
+            let sw_class_w = to_wide_nul(MAIN_WINDOW_CLASS);
             let sw_hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                    WS_EX_TOPMOST | WS_EX_APPWINDOW,
                     PCWSTR(sw_class_w.as_ptr()),
-                    PCWSTR(empty_title.as_ptr()),
-                    WS_POPUP,
+                    PCWSTR(cc_title_w.as_ptr()),
+                    WS_POPUP | WS_MINIMIZEBOX,
                     sw_x,
                     sw_y,
                     sw_w,
@@ -785,7 +601,7 @@ impl HudWindowSet {
             win_platform::set_exclude_from_capture(sw_hwnd.0 as isize, exclude_from_capture)?;
             let sw_has_acrylic = style_acrylic_popup(sw_hwnd, theme.is_dark);
 
-            // 5. Preview flyout beside the switcher: Acrylic, topmost, toolwindow; it never
+            // 4. Preview flyout beside the switcher: Acrylic, topmost, toolwindow; it never
             //    takes focus and the mouse goes through it (layered + transparent). Windows
             //    composes the previewed window's live image onto it. Unowned like the switcher.
             let (pv_wf, pv_hf, _, _) = compute_preview_flyout_layout(scale);
@@ -821,15 +637,8 @@ impl HudWindowSet {
                 s.cc.scale = cc_scale;
                 s.cc.has_backdrop = cc_has_mica;
 
-                s.pill.hwnd = pill_hwnd;
-                s.pill.scale = dpi_scale_for_hwnd(pill_hwnd);
-                s.pill.has_backdrop = pill_has_acrylic;
-                let pill_scale = s.pill.scale;
-                s.set_pill_place(pill_x, pill_y, pill_w, pill_scale);
-
-                s.pip.hwnd = pip_hwnd;
-                s.pip.scale = s.pill.scale;
-                s.pip.has_backdrop = pip_has_acrylic;
+                s.hint.hwnd = hint_hwnd;
+                s.hint.has_backdrop = hint_has_acrylic;
 
                 s.switcher.hwnd = sw_hwnd;
                 s.switcher.scale = dpi_scale_for_hwnd(sw_hwnd);
@@ -866,11 +675,10 @@ impl HudWindowSet {
     /// Returns all HUD window IDs so `enumerate_shareable_windows` excludes ShareStage surfaces.
     pub fn all_hwnds(&self) -> Vec<WindowId> {
         let s = unsafe { &*self.storage.inner.get() };
-        let mut out = Vec::with_capacity(6);
+        let mut out = Vec::with_capacity(5);
         for hwnd in [
             s.cc.hwnd,
-            s.pill.hwnd,
-            s.pip.hwnd,
+            s.hint.hwnd,
             s.switcher.hwnd,
             s.preview.hwnd,
             s.active_menu.as_ref().map_or(HWND::default(), |m| m.hwnd()),
@@ -958,44 +766,23 @@ impl HudWindowSet {
         }
     }
 
-    /// `true` when the bar or the main window is on screen.
+    /// `true` when the main window is on screen.
     pub fn is_shown(&self) -> bool {
         main_shown(&self.storage)
     }
 
-    /// Hides the bar and the main window to the tray.
+    /// Hides the main window to the tray, its taskbar button included.
     pub fn hide_to_tray(&mut self) {
         hide_main(&self.storage);
     }
 
-    /// Shows the bar (always on top) without stealing foreground focus.
-    pub fn show_pill(&mut self) {
-        show_pill_window(&self.storage);
-    }
-
-    /// Hides the Floating Control Pill and dismisses any open Live PiP Flyout.
-    pub fn hide_pill(&mut self) {
-        hide_pill_window(&self.storage);
-    }
-
-    /// Returns `true` when the Floating Control Pill is currently visible.
-    pub fn is_pill_visible(&self) -> bool {
-        let pill_hwnd = unsafe { (*self.storage.inner.get()).pill.hwnd };
-        !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() }
-    }
-
-    /// Tray icon click: hides whatever is on screen, or opens the main window.
+    /// Tray icon click: hides the main window, or opens it.
     pub fn toggle_main(&mut self) {
         if main_shown(&self.storage) {
             hide_main(&self.storage);
-        } else {
+        } else if !take_same_click(&self.storage) {
             open_main_from_outside(&self.storage);
         }
-    }
-
-    /// Returns the remembered logical `[x, y]` screen position of the Floating Control Pill.
-    pub fn pill_logical_position(&self) -> [i32; 2] {
-        unsafe { (*self.storage.inner.get()).pill_logical_pos }
     }
 
     /// Opens the main window on its Windows tab, centred, or turns to it when it is open.
@@ -1008,73 +795,26 @@ impl HudWindowSet {
         open_main_window(&self.storage, MainTab::List(mode));
     }
 
-    /// Folds the main window into the bar.
+    /// Puts the main window away, down to its taskbar button.
     pub fn close_switcher(&mut self) {
-        fold_main_window(&self.storage, true);
-    }
-
-    /// Returns `true` when the PiP Flyout is visible.
-    pub fn is_pip_visible(&self) -> bool {
-        let pip = unsafe { (*self.storage.inner.get()).pip.hwnd };
-        !pip.is_invalid() && unsafe { IsWindowVisible(pip).as_bool() }
-    }
-
-    /// Updates the live `240x135` RGBA PiP frame and repaints the flyout while it is visible.
-    pub fn set_pip_frame(&mut self, rgba: Option<Vec<u8>>) {
-        let (pip_hwnd, repaint) = self
-            .storage
-            .with_mut(|s| {
-                s.pip_rgba = rgba;
-                (s.pip.hwnd, pip_frame_needs_repaint(s.pip_thumb_state))
-            })
-            .unwrap_or_default();
-        unsafe {
-            if repaint && !pip_hwnd.is_invalid() && IsWindowVisible(pip_hwnd).as_bool() {
-                let _ = InvalidateRect(Some(pip_hwnd), None, false);
-            }
-        }
+        fold_main_window(&self.storage, Fold::Taskbar);
     }
 
     /// Invalidates all HUD surfaces so the next `WM_PAINT` redraws from the latest `UiModel`.
     pub fn invalidate_all(&self) {
         end_dialog_alone_if_closed(&self.storage);
-        let (hwnds, need_pill_resize, show_flyout) = {
+        let (hwnds, switcher) = {
             let s = unsafe { &mut *self.storage.inner.get() };
             s.clamp_settings_scroll();
-            let pill_tip_target_present = s.model.pill_tooltip().is_some()
-                && s.model.hover.is_some_and(|target| {
-                    let rects = if s.model.switcher_open {
-                        compute_switcher_layout(&s.model, s.switcher.scale).2
-                    } else {
-                        compute_pill_layout(&s.model, s.pill.scale).2
-                    };
-                    rects.iter().any(|r| r.target == target)
-                });
-            if s.model.pill_tooltip().is_some() && !pill_tip_target_present {
-                s.model.hover = None;
-            }
-            (
-                [s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd],
-                !s.pill.hwnd.is_invalid(),
-                s.model.pip_hovered || pill_tip_target_present,
-            )
+            ([s.cc.hwnd, s.hint.hwnd, s.switcher.hwnd], s.switcher.hwnd)
         };
-        if need_pill_resize {
-            sync_pill_size(&self.storage);
-        }
-        if !hwnds[3].is_invalid() && unsafe { IsWindowVisible(hwnds[3]).as_bool() } {
+        if on_screen(switcher) {
             sync_switcher_size(&self.storage);
         }
         // The window list or a filter may have changed which window sits in the row.
         sync_switcher_preview(&self.storage);
-        if show_flyout {
-            sync_pip_flyout(&self.storage);
-        } else if !hwnds[2].is_invalid() && unsafe { IsWindowVisible(hwnds[2]).as_bool() } {
-            unsafe {
-                let _ = ShowWindow(hwnds[2], SW_HIDE);
-            }
-            sync_pip_thumb(&self.storage);
-        }
+        // The button under the pointer may be gone, or be named differently now.
+        sync_hint(&self.storage);
         for hwnd in hwnds {
             if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
                 unsafe {
@@ -1096,19 +836,13 @@ impl HudWindowSet {
             .storage
             .with_mut(|s| {
                 s.capture_excluded = exclude;
-                [
-                    s.cc.hwnd,
-                    s.pill.hwnd,
-                    s.pip.hwnd,
-                    s.switcher.hwnd,
-                    s.preview.hwnd,
-                ]
+                [s.cc.hwnd, s.hint.hwnd, s.switcher.hwnd, s.preview.hwnd]
             })
             .unwrap_or_default();
         for hwnd in hwnds {
             if !hwnd.is_invalid()
                 && unsafe { IsWindow(Some(hwnd)).as_bool() }
-                && (exclude || unsafe { IsWindowVisible(hwnd).as_bool() })
+                && (exclude || on_screen(hwnd))
             {
                 apply_capture_affinity(hwnd, exclude);
             }
@@ -1191,15 +925,8 @@ impl Drop for HudWindowSet {
                     [
                         std::mem::take(&mut s.preview_thumb),
                         std::mem::take(&mut s.switcher_thumb),
-                        std::mem::take(&mut s.pip_thumb),
                     ],
-                    [
-                        s.preview.hwnd,
-                        s.pip.hwnd,
-                        s.switcher.hwnd,
-                        s.pill.hwnd,
-                        s.cc.hwnd,
-                    ],
+                    [s.preview.hwnd, s.hint.hwnd, s.switcher.hwnd, s.cc.hwnd],
                     std::mem::take(&mut s.app_icons),
                 )
             })
@@ -1255,6 +982,19 @@ fn client_size_f32(hwnd: HWND) -> (f32, f32) {
     (w as f32, h as f32)
 }
 
+/// `true` while the user can see `hwnd` (Windows also calls a minimized window "visible").
+fn on_screen(hwnd: HWND) -> bool {
+    !hwnd.is_invalid() && unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+}
+
+fn hide_window(hwnd: HWND) {
+    if !hwnd.is_invalid() && unsafe { IsWindowVisible(hwnd).as_bool() } {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
 fn show_cc_window(hwnd: HWND) {
     if hwnd.is_invalid() {
         return;
@@ -1270,43 +1010,14 @@ fn show_cc_window(hwnd: HWND) {
     }
 }
 
-/// The bar's size and top-left (physical px) for its current layout, at the place it was put.
-fn pill_target_rect(storage: &Rc<HudStorage>, pill_hwnd: HWND) -> (i32, i32, i32, i32) {
-    let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
-    let s = unsafe { &*storage.inner.get() };
-    let (w, h, _) = compute_pill_layout(&s.model, s.pill.scale);
-    let (w, h) = (w.round() as i32, h.round() as i32);
-    let (x, y) = s.pill_origin(w, h, work);
-    (x, y, w, h)
-}
-
-fn show_pill_window(storage: &Rc<HudStorage>) {
-    let pill_hwnd = unsafe { (*storage.inner.get()).pill.hwnd };
-    if pill_hwnd.is_invalid() {
-        return;
-    }
-    sync_pill_size(storage);
-    unsafe {
-        if IsIconic(pill_hwnd).as_bool() {
-            let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
-        }
-        // After a restore from the taskbar: derived again at the bar's monitor.
-        let (x, y, w, h) = pill_target_rect(storage, pill_hwnd);
-        let _ = SetWindowPos(pill_hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
-        let _ = ShowWindow(pill_hwnd, SW_SHOWNOACTIVATE);
-        let _ = InvalidateRect(Some(pill_hwnd), None, false);
-    }
-}
-
 /// Shows the open dialog alone: a window the size of its card, centred over `anchor`. While
 /// the main window is open the dialog shows there instead.
 fn show_dialog_alone(storage: &Rc<HudStorage>, anchor: HWND) {
-    let (cc, sw, pill, alone, main_open) = unsafe {
+    let (cc, sw, alone, main_open) = unsafe {
         let s = &*storage.inner.get();
         (
             s.cc.hwnd,
             s.switcher.hwnd,
-            s.pill.hwnd,
             s.cc_dialog_alone,
             s.model.switcher_open,
         )
@@ -1335,7 +1046,7 @@ fn show_dialog_alone(storage: &Rc<HudStorage>, anchor: HWND) {
         && unsafe { IsWindowVisible(anchor).as_bool() }
         && unsafe { GetWindowRect(anchor, &mut around) }.is_ok();
     if !anchored {
-        let (work, _) = monitor_work_and_scale_for_hwnd(pill);
+        let (work, _) = main_window_screen(storage);
         around = RECT {
             left: work.0,
             top: work.1,
@@ -1402,69 +1113,32 @@ fn cancel_dialog_alone(storage: &Rc<HudStorage>) {
     }
 }
 
-/// "—" on the bar: minimizes it to the taskbar.
-fn minimize_bar(storage: &Rc<HudStorage>) {
-    // A dialog shown alone is set aside (as "Cancel") with the bar.
-    cancel_dialog_alone(storage);
-    let (pill, pip) = storage
-        .with_mut(|s| {
-            s.model.pip_hovered = false;
-            (s.pill.hwnd, s.pip.hwnd)
-        })
-        .unwrap_or_default();
-    unsafe {
-        if !pip.is_invalid() && IsWindowVisible(pip).as_bool() {
-            let _ = ShowWindow(pip, SW_HIDE);
-        }
-        sync_pip_thumb(storage);
-        if !pill.is_invalid() && IsWindowVisible(pill).as_bool() {
-            let _ = ShowWindow(pill, SW_SHOWMINNOACTIVE);
-        }
-    }
-}
-
-/// `true` when the main window or the bar is on screen.
+/// `true` when the main window is on screen.
 fn main_shown(storage: &Rc<HudStorage>) -> bool {
-    let (open, pill) = unsafe {
-        let s = &*storage.inner.get();
-        (s.model.switcher_open, s.pill.hwnd)
-    };
-    open || (!pill.is_invalid()
-        && unsafe { IsWindowVisible(pill).as_bool() && !IsIconic(pill).as_bool() })
+    unsafe { (*storage.inner.get()).model.switcher_open }
 }
 
-/// Hides the bar and the main window to the tray.
+/// Whether the click being handled is the one that just put the main window away.
+fn take_same_click(storage: &Rc<HudStorage>) -> bool {
+    storage
+        .with_mut(|s| s.clicked_away.take())
+        .flatten()
+        .is_some_and(|at| at.elapsed() < SAME_CLICK)
+}
+
+/// Hides the main window to the tray, its taskbar button included.
 fn hide_main(storage: &Rc<HudStorage>) {
     cancel_dialog_alone(storage);
-    hide_pill_window(storage);
-    fold_main_window(storage, false);
+    fold_main_window(storage, Fold::Tray);
+    // Already down at its taskbar button: that goes too.
+    hide_window(unsafe { (*storage.inner.get()).switcher.hwnd });
 }
 
-/// Opens the main window for someone who just opened the app (its tray icon, or starting it
-/// again), and has the app list the windows anew.
+/// Opens the main window for someone who just opened the app (its taskbar button, its tray
+/// icon, or starting it again), and has the app list the windows anew.
 fn open_main_from_outside(storage: &Rc<HudStorage>) {
     open_main_window(storage, MainTab::List(SwitcherMode::Present));
     storage.with_mut(|s| s.pending_commands.push(UiCommand::OpenSwitcher));
-}
-
-fn hide_pill_window(storage: &Rc<HudStorage>) {
-    let (pill_hwnd, pip_hwnd) = storage
-        .with_mut(|s| {
-            s.model.pip_hovered = false;
-            (s.pill.hwnd, s.pip.hwnd)
-        })
-        .unwrap_or_default();
-    if !pip_hwnd.is_invalid() && unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
-        unsafe {
-            let _ = ShowWindow(pip_hwnd, SW_HIDE);
-        }
-    }
-    sync_pip_thumb(storage);
-    if !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() } {
-        unsafe {
-            let _ = ShowWindow(pill_hwnd, SW_HIDE);
-        }
-    }
 }
 
 fn apply_capture_affinity(hwnd: HWND, exclude: bool) {
@@ -1512,10 +1186,10 @@ fn open_main_window(storage: &Rc<HudStorage>, tab: MainTab) {
         }
         s.model.switcher_open
     };
-    let (sw_hwnd, pip_hwnd) = storage
+    let (sw_hwnd, hint_hwnd) = storage
         .with_mut(|s| {
+            s.clicked_away = None;
             let m = &mut s.model;
-            m.pip_hovered = false;
             if !was_open {
                 m.switcher_search = TextInputState::default();
                 m.switcher_scroll = 0.0;
@@ -1540,17 +1214,12 @@ fn open_main_window(storage: &Rc<HudStorage>, tab: MainTab) {
                     m.keyboard_focus = None;
                 }
             }
-            (s.switcher.hwnd, s.pip.hwnd)
+            (s.switcher.hwnd, s.hint.hwnd)
         })
         .unwrap_or_default();
     // A question shown alone was dismissed, or carries on in the main window.
     end_dialog_alone(storage);
-    if !pip_hwnd.is_invalid() && unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
-        unsafe {
-            let _ = ShowWindow(pip_hwnd, SW_HIDE);
-        }
-    }
-    sync_pip_thumb(storage);
+    hide_window(hint_hwnd);
     if sw_hwnd.is_invalid() {
         return;
     }
@@ -1566,8 +1235,7 @@ fn open_main_window(storage: &Rc<HudStorage>, tab: MainTab) {
     }
 }
 
-/// Shows the main window centred on its screen, laid out for it, then puts the bar out of
-/// sight.
+/// Shows the main window centred on its screen, laid out for it.
 fn place_main_window(storage: &Rc<HudStorage>, sw_hwnd: HWND) {
     let (work, scale) = main_window_screen(storage);
     let (work_w, work_h) = ((work.2 - work.0).max(1), (work.3 - work.1).max(1));
@@ -1583,6 +1251,10 @@ fn place_main_window(storage: &Rc<HudStorage>, sw_hwnd: HWND) {
         .unwrap_or((1, 1));
     let (x, y) = (work.0 + (work_w - w) / 2, work.1 + (work_h - h) / 2);
     unsafe {
+        if IsIconic(sw_hwnd).as_bool() {
+            apply_capture_affinity(sw_hwnd, (*storage.inner.get()).capture_excluded);
+            let _ = ShowWindow(sw_hwnd, SW_SHOWNOACTIVATE);
+        }
         // Moved first: going to a screen with another DPI makes Windows resize the window.
         let _ = SetWindowPos(sw_hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         storage.with_mut(|s| {
@@ -1593,15 +1265,21 @@ fn place_main_window(storage: &Rc<HudStorage>, sw_hwnd: HWND) {
         let _ = InvalidateRect(Some(sw_hwnd), None, false);
         let _ = UpdateWindow(sw_hwnd);
     }
-    storage.with_mut(|s| s.bar_hidden = true);
-    // Shown (see-through) even when it was in the tray: it holds the taskbar button, and the
-    // main window folds back into it.
-    show_pill_window(storage);
 }
 
-/// Folds the main window away: into the bar, or with `show_bar` false to the tray (the caller
-/// hides the bar).
-fn fold_main_window(storage: &Rc<HudStorage>, show_bar: bool) {
+/// How the main window goes away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fold {
+    /// Asked for in the window itself: minimized, and the app under it gets the keyboard.
+    Taskbar,
+    /// Something else was clicked: minimized, leaving the focus where the click put it.
+    ClickedAway,
+    /// Hidden, its taskbar button included.
+    Tray,
+}
+
+/// Puts the open main window away. Nothing of it stays on screen.
+fn fold_main_window(storage: &Rc<HudStorage>, how: Fold) {
     let folded = storage
         .with_mut(|s| {
             if !s.model.switcher_open {
@@ -1613,33 +1291,33 @@ fn fold_main_window(storage: &Rc<HudStorage>, show_bar: bool) {
             s.model.switcher_search.clear_ime_composition();
             s.model.keyboard_focus = None;
             s.model.dialog = DialogState::None;
+            s.model.output_notice = None;
             s.model.hover = None;
             s.model.pressed = None;
             s.model.switcher_open = false;
-            s.bar_hidden = false;
-            Some((s.switcher.hwnd, s.pill.hwnd))
+            s.clicked_away = (how == Fold::ClickedAway).then(Instant::now);
+            Some(s.switcher.hwnd)
         })
         .flatten();
-    let Some((sw_hwnd, pill_hwnd)) = folded else {
+    let Some(sw_hwnd) = folded else {
         return;
     };
-    if show_bar {
-        // The bar is back before the main window goes.
-        show_pill_window(storage);
-        unsafe {
-            let _ = UpdateWindow(pill_hwnd);
-        }
-    } else {
-        sync_pill_size(storage);
-    }
-    sync_opacity_preview(storage);
+    let cmd = match how {
+        Fold::Tray => SW_HIDE,
+        // Minimizing the active window hands the keyboard to the app under it.
+        Fold::Taskbar if unsafe { GetForegroundWindow() } == sw_hwnd => SW_MINIMIZE,
+        Fold::Taskbar | Fold::ClickedAway => SW_SHOWMINNOACTIVE,
+    };
     unsafe {
-        let _ = ShowWindow(sw_hwnd, SW_HIDE);
+        let _ = ShowWindow(sw_hwnd, cmd);
     }
-    // The preview flyout and the Record tab thumbnail go with the main window.
+    // Its paint surface is several MB; every WM_PAINT redraws fully, so the next opening
+    // allocates a fresh one.
+    storage.with_mut(|s| s.switcher.dib = None);
+    // The flyouts and the Record tab thumbnail go with the main window.
     sync_switcher_preview(storage);
     sync_record_thumb(storage);
-    sync_pip_flyout(storage);
+    sync_hint(storage);
 }
 
 /// Whether the main window stays open although `other` (or, when null, another app) was
@@ -1654,119 +1332,6 @@ fn stays_open_beside(storage: &Rc<HudStorage>, other: HWND) -> bool {
         || !unsafe { IsWindowEnabled(sw).as_bool() }
         || (!other.is_invalid()
             && unsafe { GetWindow(other, GW_OWNER) }.is_ok_and(|owner| owner == sw))
-}
-
-fn sync_pill_size(storage: &Rc<HudStorage>) {
-    let (hwnd, opacity) = {
-        let s = unsafe { &*storage.inner.get() };
-        let hidden = s.bar_hidden && s.model.pill_opacity_drag.is_none();
-        (s.pill.hwnd, (!hidden).then(|| s.model.pill_opacity()))
-    };
-    if hwnd.is_invalid() {
-        return;
-    }
-    match opacity {
-        Some(percent) => apply_window_opacity(hwnd, percent),
-        None => apply_window_alpha(hwnd, 0),
-    }
-    if unsafe { IsIconic(hwnd).as_bool() } {
-        return;
-    }
-    // The bar grows and shrinks with its state (recording, a minimized source's Restore
-    // button): it is laid out again from where it was put, keeping its anchored edge and
-    // staying inside its monitor's work area, so it never drifts away from its place.
-    let mut cur_rc = RECT::default();
-    if unsafe { GetWindowRect(hwnd, &mut cur_rc) }.is_err() {
-        return;
-    }
-    let (cur_w, cur_h) = client_size_i32(hwnd);
-    let (mut nx, mut ny, target_w, target_h) = pill_target_rect(storage, hwnd);
-    // Mid-drag the bar follows the pointer (the drag records the place as it goes).
-    if unsafe { (*storage.inner.get()).pill_drag }.is_some_and(|d| d.active) {
-        let (work, _) = monitor_work_and_scale_for_hwnd(hwnd);
-        (nx, ny) = clamp_rect_origin(cur_rc.left, cur_rc.top, target_w, target_h, work);
-    }
-    if cur_w != target_w || cur_h != target_h || nx != cur_rc.left || ny != cur_rc.top {
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                nx,
-                ny,
-                target_w,
-                target_h,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-    }
-}
-
-/// While the bar-opacity slider is dragged, the bar shows itself with the value at its own
-/// place (see [`sync_pill_size`]): above the main window, in case they overlap.
-fn sync_opacity_preview(storage: &Rc<HudStorage>) {
-    let started = storage
-        .with_mut(|s| {
-            let dragging = s.model.pill_opacity_drag.is_some();
-            let was = std::mem::replace(&mut s.opacity_preview, dragging);
-            (dragging && !was).then_some(s.pill.hwnd)
-        })
-        .flatten();
-    if let Some(pill) = started {
-        unsafe {
-            let _ = SetWindowPos(
-                pill,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-            let _ = InvalidateRect(Some(pill), None, false);
-        }
-    }
-}
-
-/// The window alpha for an opacity setting in percent (kept between 30 % and fully opaque).
-fn opacity_alpha(percent: u8) -> u8 {
-    (u32::from(percent.clamp(30, 100)) * 255 / 100) as u8
-}
-
-/// Makes `hwnd` see-through at `percent` opacity (a layered window), or opaque again at 100 %.
-fn apply_window_opacity(hwnd: HWND, percent: u8) {
-    apply_window_alpha(hwnd, opacity_alpha(percent));
-}
-
-/// Sets `hwnd`'s alpha; at 0 clicks go through it to whatever is under it.
-fn apply_window_alpha(hwnd: HWND, alpha: u8) {
-    unsafe {
-        let mut ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        let layered = ex & WS_EX_LAYERED.0 != 0;
-        if (ex & WS_EX_TRANSPARENT.0 != 0) != (alpha == 0) {
-            ex ^= WS_EX_TRANSPARENT.0;
-            SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
-        }
-        if alpha == 255 {
-            if layered {
-                SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_LAYERED.0) as i32);
-            }
-            return;
-        }
-        if layered {
-            // Called on every pointer move: skip when the window already has this alpha.
-            let mut cur = 0u8;
-            let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
-            if GetLayeredWindowAttributes(hwnd, None, Some(&mut cur), Some(&mut flags)).is_ok()
-                && flags.contains(LWA_ALPHA)
-                && cur == alpha
-            {
-                return;
-            }
-        } else {
-            SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0) as i32);
-        }
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
-    }
 }
 
 fn sync_switcher_size(storage: &Rc<HudStorage>) {
@@ -1806,116 +1371,48 @@ fn sync_switcher_size(storage: &Rc<HudStorage>) {
     }
 }
 
-fn sync_pip_flyout(storage: &Rc<HudStorage>) {
-    let (pill_hwnd, pip_hwnd, switcher_open, pip_hovered, scale, tip) = {
+/// Shows the name of the icon button under the pointer beside it, or hides it.
+fn sync_hint(storage: &Rc<HudStorage>) {
+    let (sw_hwnd, hint_hwnd, scale, hint) = {
         let s = unsafe { &*storage.inner.get() };
-        let tip = s.model.pill_tooltip().zip(s.model.hover);
-        // While the main window is open hints go to its buttons, and the picture of what is on
-        // stage stays away (it would cover the list).
-        let open =
-            !s.switcher.hwnd.is_invalid() && unsafe { IsWindowVisible(s.switcher.hwnd).as_bool() };
-        let (hwnd, scale) = if open {
-            (s.switcher.hwnd, s.switcher.scale)
-        } else {
-            (s.pill.hwnd, s.pill.scale)
-        };
-        (
-            hwnd,
-            s.pip.hwnd,
-            open,
-            s.model.pip_hovered && !open,
-            scale,
-            tip,
-        )
+        let hint = s.model.button_hint().zip(s.model.hover);
+        // The button itself: it may be gone since the pointer came over it.
+        let hint = hint.and_then(|(text, target)| {
+            let btn = compute_switcher_layout(&s.model, s.switcher.scale)
+                .2
+                .into_iter()
+                .find(|r| r.target == target && r.rect.height > 0.0)?;
+            Some((text, btn.rect))
+        });
+        (s.switcher.hwnd, s.hint.hwnd, s.switcher.scale, hint)
     };
-    if pip_hwnd.is_invalid() {
+    if hint_hwnd.is_invalid() {
         return;
     }
-    let pill_visible = !pill_hwnd.is_invalid() && unsafe { IsWindowVisible(pill_hwnd).as_bool() };
-    let tip = if pip_hovered { None } else { tip };
-    if (!pip_hovered && tip.is_none()) || !pill_visible {
-        if unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
-            unsafe {
-                let _ = ShowWindow(pip_hwnd, SW_HIDE);
-            }
-        }
-        sync_pip_thumb(storage);
+    let mut win = RECT::default();
+    let placed =
+        hint.filter(|_| on_screen(sw_hwnd) && unsafe { GetWindowRect(sw_hwnd, &mut win) }.is_ok());
+    let Some((text, btn)) = placed else {
+        hide_window(hint_hwnd);
         return;
-    }
-
-    let mut pill_rc = RECT::default();
-    if unsafe { GetWindowRect(pill_hwnd, &mut pill_rc) }.is_err() {
-        return;
-    }
-    let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
-    let gap = (6.0 * scale).round() as i32;
-    let below_or_above = |h: i32| {
-        if pill_rc.bottom + gap + h <= work.3 {
-            pill_rc.bottom + gap
-        } else if pill_rc.top - gap - h >= work.1 {
-            pill_rc.top - gap - h
-        } else {
-            pill_rc.bottom + gap
-        }
     };
-
-    // A hover hint: small, centered under the button it names.
-    let (w, h, x, y) = if let Some((text, target)) = tip {
-        let btn = {
-            let s = unsafe { &*storage.inner.get() };
-            let rects = if switcher_open {
-                compute_switcher_layout(&s.model, scale).2
-            } else {
-                compute_pill_layout(&s.model, scale).2
-            };
-            rects
-                .iter()
-                .find(|r| r.target == target && r.rect.height > 0.0)
-                .map(|r| r.rect)
-        };
-        let Some(btn) = btn else {
-            storage.with_mut(|s| {
-                if s.model.hover == Some(target) {
-                    s.model.hover = None;
-                }
-            });
-            if unsafe { IsWindowVisible(pip_hwnd).as_bool() } {
-                unsafe {
-                    let _ = ShowWindow(pip_hwnd, SW_HIDE);
-                }
-            }
-            sync_pip_thumb(storage);
-            return;
-        };
-        let (tw, th) = tooltip_size(&text, scale);
-        let (tw, th) = (tw as i32, th as i32);
-        let btn_cx = (btn.x + btn.width / 2.0).round() as i32;
-        let y = if switcher_open {
-            // Under the button; over it near the window's bottom edge.
-            let under = pill_rc.top + (btn.y + btn.height).round() as i32 + gap / 2;
-            if under + th <= pill_rc.bottom.min(work.3) {
-                under
-            } else {
-                pill_rc.top + btn.y.round() as i32 - gap / 2 - th
-            }
-        } else {
-            below_or_above(th)
-        };
-        let (x, y) = clamp_rect_origin(pill_rc.left + btn_cx - tw / 2, y, tw, th, work);
-        (tw, th, x, y)
+    let (work, _) = monitor_work_and_scale_for_hwnd(sw_hwnd);
+    let gap = (3.0 * scale).round() as i32;
+    let (w, h) = tooltip_size(&text, scale);
+    let (w, h) = (w as i32, h as i32);
+    // Centred under the button; over it near the window's bottom edge.
+    let under = win.top + (btn.y + btn.height).round() as i32 + gap;
+    let y = if under + h <= win.bottom.min(work.3) {
+        under
     } else {
-        let (wf, hf, _) = compute_pip_layout(scale);
-        let (pw, ph) = (wf.round() as i32, hf.round() as i32);
-        let (x, y) = clamp_rect_origin(pill_rc.left, below_or_above(ph), pw, ph, work);
-        (pw, ph, x, y)
+        win.top + btn.y.round() as i32 - gap - h
     };
-
-    storage.with_mut(|s| {
-        s.pip.scale = scale;
-    });
+    let mid_x = win.left + (btn.x + btn.width / 2.0).round() as i32;
+    let (x, y) = clamp_rect_origin(mid_x - w / 2, y, w, h, work);
+    storage.with_mut(|s| s.hint.scale = scale);
     unsafe {
         let _ = SetWindowPos(
-            pip_hwnd,
+            hint_hwnd,
             Some(HWND_TOPMOST),
             x,
             y,
@@ -1923,10 +1420,8 @@ fn sync_pip_flyout(storage: &Rc<HudStorage>) {
             h,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        let _ = InvalidateRect(Some(pip_hwnd), None, false);
+        let _ = InvalidateRect(Some(hint_hwnd), None, false);
     }
-    // A hover hint uses the same window: the recorded window's image must not cover it.
-    sync_pip_thumb(storage);
 }
 
 /// `r` (physical px) as a Win32 `RECT`, rounded to whole pixels.
@@ -1994,7 +1489,7 @@ fn sync_switcher_preview(storage: &Rc<HudStorage>) {
     let entry = entry.filter(|(id, title, _)| {
         listed_title_is_current(win_platform::get_window_title(*id).as_deref(), title)
     });
-    let switcher_open = !sw_hwnd.is_invalid() && unsafe { IsWindowVisible(sw_hwnd).as_bool() };
+    let switcher_open = on_screen(sw_hwnd);
     let placed = entry
         .filter(|_| switcher_open)
         .and_then(|(id, title, row)| {
@@ -2105,7 +1600,7 @@ fn sync_record_thumb(storage: &Rc<HudStorage>) {
     if sw_hwnd.is_invalid() {
         return;
     }
-    let visible = visible && unsafe { IsWindowVisible(sw_hwnd).as_bool() };
+    let visible = visible && on_screen(sw_hwnd);
     let (want, paused) = match (visible, preview, rect) {
         (true, Some(RecordingPreview::Live { hwnd, .. }), Some(r)) => {
             (Some((window_hwnd(hwnd), r)), false)
@@ -2139,62 +1634,6 @@ fn sync_record_thumb(storage: &Rc<HudStorage>) {
     }
 }
 
-/// Whether a new output frame must repaint the bar's PiP flyout: not while the recorded
-/// window's live thumbnail covers the box (the frame is kept for when it stops).
-fn pip_frame_needs_repaint(pip_thumb_state: Option<PreviewState>) -> bool {
-    pip_thumb_state != Some(PreviewState::Live)
-}
-
-/// Shows the recorded window live in the bar's PiP flyout while it is hovered (or says why
-/// not), and repaints the flyout only when that changed.
-fn sync_pip_thumb(storage: &Rc<HudStorage>) {
-    let (pip_hwnd, hovered, preview, scale) = {
-        let s = unsafe { &*storage.inner.get() };
-        (
-            s.pip.hwnd,
-            s.model.pip_hovered,
-            s.model.recording_preview(),
-            s.pip.scale,
-        )
-    };
-    if pip_hwnd.is_invalid() {
-        return;
-    }
-    let active = hovered && unsafe { IsWindowVisible(pip_hwnd).as_bool() };
-    let (want, paused) = match (active, preview) {
-        (true, Some(RecordingPreview::Live { hwnd, .. })) => (
-            Some((window_hwnd(hwnd), win_rect(compute_pip_layout(scale).2))),
-            false,
-        ),
-        (true, Some(RecordingPreview::PrivacyPaused { .. })) => (None, true),
-        _ => (None, false),
-    };
-    let changed = storage
-        .with_mut(|s| {
-            let state = sync_thumb(
-                &mut s.pip_thumb,
-                &mut s.pip_thumb_want,
-                s.pip_thumb_state,
-                pip_hwnd,
-                want,
-            );
-            let state = if paused {
-                Some(PreviewState::PrivacyPaused)
-            } else {
-                state
-            };
-            let changed = s.pip_thumb_state != state;
-            s.pip_thumb_state = state;
-            changed
-        })
-        .unwrap_or(false);
-    if changed {
-        unsafe {
-            let _ = InvalidateRect(Some(pip_hwnd), None, false);
-        }
-    }
-}
-
 /// `true` for a live window of this process: a destroyed window's handle can come back as
 /// another app's window, which must not get ShareStage's icon.
 fn is_own_window(hwnd: HWND) -> bool {
@@ -2207,9 +1646,14 @@ fn is_own_window(hwnd: HWND) -> bool {
 }
 
 fn reload_control_center_icons(storage: &Rc<HudStorage>) {
-    let (hwnd, pill, scale, guests) = {
+    let (hwnd, main, scale, guests) = {
         let s = unsafe { &*storage.inner.get() };
-        (s.cc.hwnd, s.pill.hwnd, s.cc.scale, s.icon_guests.clone())
+        (
+            s.cc.hwnd,
+            s.switcher.hwnd,
+            s.cc.scale,
+            s.icon_guests.clone(),
+        )
     };
     if hwnd.is_invalid() {
         return;
@@ -2219,9 +1663,8 @@ fn reload_control_center_icons(storage: &Rc<HudStorage>) {
     for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
         let sz = unsafe { GetSystemMetricsForDpi(metric, dpi) }.max(16) as u32;
         if let Some(icon) = create_sharestage_hicon(sz) {
-            // Both forms carry the taskbar button, so both need the icon (and so do the
-            // windows with a button of their own).
-            for target in [hwnd, pill].into_iter().chain(guests.iter().copied()) {
+            // Every window with a taskbar button of its own needs the icon.
+            for target in [hwnd, main].into_iter().chain(guests.iter().copied()) {
                 if !is_own_window(target) {
                     continue;
                 }
@@ -2251,9 +1694,8 @@ fn reload_control_center_icons(storage: &Rc<HudStorage>) {
 
 fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
     let new_theme = Theme::from_system();
-    let (cc, pill, pip, switcher, preview) = {
+    let (cc, hint, switcher, preview) = {
         let mut out = (
-            HWND::default(),
             HWND::default(),
             HWND::default(),
             HWND::default(),
@@ -2261,19 +1703,12 @@ fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
         );
         storage.with_mut(|s| {
             s.theme = new_theme;
-            out = (
-                s.cc.hwnd,
-                s.pill.hwnd,
-                s.pip.hwnd,
-                s.switcher.hwnd,
-                s.preview.hwnd,
-            );
+            out = (s.cc.hwnd, s.hint.hwnd, s.switcher.hwnd, s.preview.hwnd);
         });
         out
     };
     let cc_mica = (!cc.is_invalid()).then(|| style_mica_alt_window(cc, new_theme.is_dark));
-    let pill_ac = (!pill.is_invalid()).then(|| style_acrylic_popup(pill, new_theme.is_dark));
-    let pip_ac = (!pip.is_invalid()).then(|| style_acrylic_popup(pip, new_theme.is_dark));
+    let hint_ac = (!hint.is_invalid()).then(|| style_acrylic_popup(hint, new_theme.is_dark));
     let sw_ac = (!switcher.is_invalid()).then(|| style_acrylic_popup(switcher, new_theme.is_dark));
     let pv_ac = (!preview.is_invalid()).then(|| style_acrylic_popup(preview, new_theme.is_dark));
 
@@ -2281,11 +1716,8 @@ fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
         if let Some(v) = cc_mica {
             s.cc.has_backdrop = v;
         }
-        if let Some(v) = pill_ac {
-            s.pill.has_backdrop = v;
-        }
-        if let Some(v) = pip_ac {
-            s.pip.has_backdrop = v;
+        if let Some(v) = hint_ac {
+            s.hint.has_backdrop = v;
         }
         if let Some(v) = sw_ac {
             s.switcher.has_backdrop = v;
@@ -2296,7 +1728,7 @@ fn reapply_theme_to_all_windows(storage: &Rc<HudStorage>) {
     });
     reload_control_center_icons(storage);
 
-    for hwnd in [cc, pill, pip, switcher, preview] {
+    for hwnd in [cc, hint, switcher, preview] {
         if !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -2400,14 +1832,16 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
         }
     }
 
-    // "✕" goes straight to the tray, without the bar showing in between.
+    // "✕" goes straight to the tray.
     if post.close_control_center {
         hide_main(storage);
     } else if post.close_switcher {
-        fold_main_window(storage, true);
-    }
-    if post.minimize_control_center {
-        minimize_bar(storage);
+        let how = if post.clicked_away {
+            Fold::ClickedAway
+        } else {
+            Fold::Taskbar
+        };
+        fold_main_window(storage, how);
     }
     if post.open_control_center {
         open_main_window(storage, MainTab::Settings);
@@ -2423,12 +1857,8 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
     if let Some(target) = post.open_choice_menu {
         show_choice_menu(storage, target);
     }
-    if post.sync_pill_size {
-        sync_pill_size(storage);
-        sync_opacity_preview(storage);
-    }
-    if post.sync_pip_flyout {
-        sync_pip_flyout(storage);
+    if post.sync_hint {
+        sync_hint(storage);
     }
     if post.sync_switcher_size {
         sync_switcher_size(storage);
@@ -2440,14 +1870,13 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
         reapply_theme_to_all_windows(storage);
     }
 
-    let (cc, pill, pip, switcher) = {
+    let (cc, hint, switcher) = {
         let s = unsafe { &*storage.inner.get() };
-        (s.cc.hwnd, s.pill.hwnd, s.pip.hwnd, s.switcher.hwnd)
+        (s.cc.hwnd, s.hint.hwnd, s.switcher.hwnd)
     };
     for (flag, hwnd) in [
         (post.invalidate_cc, cc),
-        (post.invalidate_pill, pill),
-        (post.invalidate_pip, pip),
+        (post.invalidate_hint, hint),
         (post.invalidate_switcher, switcher),
     ] {
         if flag && !hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
@@ -2456,33 +1885,6 @@ fn apply_post_actions(storage: &Rc<HudStorage>, post: PostActions) {
             }
         }
     }
-}
-
-/// Where the bar starts when the user never placed it: the bottom-right corner of the work
-/// area, `margin` px in from the right and bottom edges (never past the left/top edges).
-fn default_pill_origin(w: i32, h: i32, work: (i32, i32, i32, i32), margin: i32) -> (i32, i32) {
-    clamp_rect_origin(work.2 - w - margin, work.3 - h - margin, w, h, work)
-}
-
-/// Where the `new_w × h` bar goes, given the place it was put at: top-left `stored` while it
-/// was `stored_w` wide. A bar placed in the right half of `work` keeps its right edge (so a
-/// bar in the bottom-right corner stays flush there as it grows for a recording and shrinks
-/// back after); otherwise it keeps its left edge. Always kept inside `work`.
-fn anchored_pill_origin(
-    stored: (i32, i32),
-    stored_w: i32,
-    new_w: i32,
-    h: i32,
-    work: (i32, i32, i32, i32),
-) -> (i32, i32) {
-    let (sx, sy) = stored;
-    let in_right_half = 2 * sx + stored_w > work.0 + work.2;
-    let x = if in_right_half {
-        sx + stored_w - new_w
-    } else {
-        sx
-    };
-    clamp_rect_origin(x, sy, new_w, h, work)
 }
 
 /// Clamps a top-left `(x, y)` origin for a `w × h` rectangle smoothly inside `work = (left, top, right, bottom)`
@@ -2638,7 +2040,7 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     };
 
     // The app was started again: it opens as on a first start.
-    if kind == SurfaceKind::FloatingPill && msg != 0 && msg == win_platform::wake_message() {
+    if kind == SurfaceKind::QuickSwitcher && msg != 0 && msg == win_platform::wake_message() {
         open_main_from_outside(&storage);
         return LRESULT(0);
     }
@@ -2668,12 +2070,7 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 .unwrap_or(false);
             LRESULT(if drags { HTCAPTION } else { HTCLIENT } as isize)
         }
-        WM_MOUSEACTIVATE
-            if matches!(
-                kind,
-                SurfaceKind::FloatingPill | SurfaceKind::PipFlyout | SurfaceKind::PreviewFlyout
-            ) =>
-        {
+        WM_MOUSEACTIVATE if matches!(kind, SurfaceKind::Hint | SurfaceKind::PreviewFlyout) => {
             LRESULT(MA_NOACTIVATE as isize)
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -2698,10 +2095,8 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // The thumbnail states this surface paints are brought up to date first (outside
             // `with_mut`), so the paint below already shows them: a change invalidates the
             // window, which BeginPaint validates again, so it never loops.
-            match kind {
-                SurfaceKind::QuickSwitcher => sync_record_thumb(&storage),
-                SurfaceKind::PipFlyout => sync_pip_thumb(&storage),
-                _ => {}
+            if kind == SurfaceKind::QuickSwitcher {
+                sync_record_thumb(&storage);
             }
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -2734,30 +2129,6 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     reload_control_center_icons(&storage);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-                SurfaceKind::FloatingPill => {
-                    let (w, h) = storage
-                        .with_mut(|s| {
-                            s.pill.scale = new_scale;
-                            s.pill.dib = None;
-                            s.pip.scale = new_scale;
-                            s.pip.dib = None;
-                            let (wf, hf, _) = compute_pill_layout(&s.model, new_scale);
-                            let (w, h) = (wf.round() as i32, hf.round() as i32);
-                            s.set_pill_place(suggested.left, suggested.top, w, new_scale);
-                            (w, h)
-                        })
-                        .unwrap_or((320, 44));
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        suggested.left,
-                        suggested.top,
-                        w,
-                        h,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
                 SurfaceKind::QuickSwitcher => {
                     let (w, h) = storage
                         .with_mut(|s| {
@@ -2778,11 +2149,8 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     );
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-                SurfaceKind::PipFlyout => {
-                    storage.with_mut(|s| {
-                        s.pip.scale = new_scale;
-                        s.pip.dib = None;
-                    });
+                SurfaceKind::Hint => {
+                    storage.with_mut(|s| s.hint.dib = None);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 // Sized and placed from the switcher's scale by `sync_switcher_preview`.
@@ -2812,23 +2180,16 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             apply_post_actions(&storage, post);
             LRESULT(0)
         }
-        // Hiding the Control Center or the switcher frees its paint surface (several MB at
-        // their size); every WM_PAINT redraws fully, so the next show allocates a fresh one.
+        // A hidden window frees its paint surface; every WM_PAINT redraws fully, so the next
+        // show allocates a fresh one (the main window: see `fold_main_window`).
         WM_SHOWWINDOW
             if wp.0 == 0
                 && matches!(
                     kind,
-                    SurfaceKind::ControlCenter
-                        | SurfaceKind::QuickSwitcher
-                        | SurfaceKind::PreviewFlyout
+                    SurfaceKind::ControlCenter | SurfaceKind::PreviewFlyout
                 ) =>
         {
-            storage.with_mut(|s| {
-                s.slot_mut(kind).dib = None;
-                if kind == SurfaceKind::QuickSwitcher {
-                    s.model.output_notice = None;
-                }
-            });
+            storage.with_mut(|s| s.slot_mut(kind).dib = None);
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_ACTIVATE => {
@@ -2844,6 +2205,7 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     });
                 } else if !stays_open_beside(&storage, HWND(lp.0 as *mut c_void)) {
                     post.close_switcher = true;
+                    post.clicked_away = true;
                 }
             }
             apply_post_actions(&storage, post);
@@ -2852,7 +2214,7 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         // Another app was clicked while one of the main window's own menus had the focus.
         WM_ACTIVATEAPP if kind == SurfaceKind::QuickSwitcher && wp.0 == 0 => {
             if !stays_open_beside(&storage, HWND::default()) {
-                fold_main_window(&storage, true);
+                fold_main_window(&storage, Fold::ClickedAway);
             }
             DefWindowProcW(hwnd, msg, wp, lp)
         }
@@ -2863,6 +2225,33 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // Win+Down): it stays until answered.
             LRESULT(0)
         }
+        // The taskbar button. Its click comes just after the main window went away because of
+        // it: that click was meant to put it away.
+        WM_SYSCOMMAND
+            if kind == SurfaceKind::QuickSwitcher
+                && matches!(wp.0 as u32 & 0xFFF0, SC_MINIMIZE | SC_RESTORE) =>
+        {
+            let open = main_shown(&storage);
+            if wp.0 as u32 & 0xFFF0 == SC_MINIMIZE {
+                // An open question stays until answered.
+                if !stays_open_beside(&storage, HWND::default()) {
+                    fold_main_window(&storage, Fold::Taskbar);
+                }
+            } else if !open && !take_same_click(&storage) {
+                open_main_from_outside(&storage);
+            }
+            LRESULT(0)
+        }
+        // Restored without asking first (Alt+Tab, Win+D): it opens as from its taskbar button.
+        WM_SIZE
+            if kind == SurfaceKind::QuickSwitcher
+                && wp.0 as u32 == SIZE_RESTORED
+                && !main_shown(&storage)
+                && on_screen(hwnd) =>
+        {
+            let _ = PostMessageW(Some(hwnd), win_platform::wake_message(), wp, LPARAM(0));
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_CLOSE
             if kind == SurfaceKind::ControlCenter
                 && storage.with_mut(|s| s.cc_dialog_alone).unwrap_or(false) =>
@@ -2871,18 +2260,14 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             cancel_dialog_alone(&storage);
             LRESULT(0)
         }
-        WM_CLOSE if kind == SurfaceKind::QuickSwitcher => {
-            storage.with_mut(|s| s.pending_commands.push(UiCommand::CloseSwitcher));
-            let post = PostActions {
-                close_switcher: true,
-                ..PostActions::default()
-            };
-            apply_post_actions(&storage, post);
-            LRESULT(0)
-        }
-        // The bar too: closed from the taskbar or a dock it goes to the tray, like its X button.
-        // Destroying it would leave the app running with nothing to show.
-        WM_CLOSE if matches!(kind, SurfaceKind::ControlCenter | SurfaceKind::FloatingPill) => {
+        // Closed from the taskbar or with Alt+F4: to the tray, like its X button. Destroying it
+        // would leave the app running with nothing to show.
+        WM_CLOSE
+            if matches!(
+                kind,
+                SurfaceKind::ControlCenter | SurfaceKind::QuickSwitcher
+            ) =>
+        {
             let mut post = PostActions::default();
             storage.with_mut(|s| {
                 s.dispatch_ui_event(kind, UiEvent::WindowCloseRequested, &mut post);
@@ -2891,8 +2276,8 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_CLOSE => LRESULT(0),
-        // The preview flyout is layered and mouse-transparent, so it should never get input;
-        // if it does, it must not touch the switcher's hover or focus.
+        // The flyouts are not for clicking: input on one must not touch the main window's hover
+        // or focus.
         WM_MOUSEMOVE
         | WM_MOUSELEAVE
         | WM_LBUTTONDOWN
@@ -2905,89 +2290,21 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         | WM_IME_STARTCOMPOSITION
         | WM_IME_COMPOSITION
         | WM_IME_ENDCOMPOSITION
-            if kind == SurfaceKind::PreviewFlyout =>
+            if matches!(kind, SurfaceKind::Hint | SurfaceKind::PreviewFlyout) =>
         {
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_MOUSEMOVE => {
-            if kind == SurfaceKind::PipFlyout {
-                return LRESULT(0);
-            }
             let (x, y) = lparam_xy(lp);
-            let mut move_pill_to: Option<(i32, i32)> = None;
             let mut post = PostActions::default();
-
-            if kind == SurfaceKind::FloatingPill {
-                let mut pt = POINT::default();
-                let _ = GetCursorPos(&mut pt);
-                storage.with_mut(|s| {
-                    if let Some(mut drag) = s.pill_drag {
-                        let dx = pt.x - drag.start_cursor_x;
-                        let dy = pt.y - drag.start_cursor_y;
-                        if !drag.active
-                            && (dx.abs() >= PILL_DRAG_THRESHOLD_PX
-                                || dy.abs() >= PILL_DRAG_THRESHOLD_PX)
-                        {
-                            drag.active = true;
-                            s.pill_drag = Some(drag);
-                            s.model.pressed = None;
-                            // Dragging: no preview and no hover hint follow the bar.
-                            if s.model.pip_hovered || s.model.hover.is_some() {
-                                s.model.pip_hovered = false;
-                                s.model.hover = None;
-                                post.sync_pip_flyout = true;
-                            }
-                            post.set_capture = Some(hwnd);
-                        }
-                        if drag.active {
-                            let (work, scale) = monitor_work_and_scale_at(pt);
-                            let (cw, ch) = client_size_i32(hwnd);
-                            let (nx, ny) = clamp_rect_origin(
-                                drag.start_win_x + dx,
-                                drag.start_win_y + dy,
-                                cw,
-                                ch,
-                                work,
-                            );
-                            s.set_pill_place(nx, ny, cw, scale);
-                            s.model.config.general.pill_position = s.pill_logical_pos;
-                            move_pill_to = Some((nx, ny));
-                            return;
-                        }
-                    }
-
-                    if !s.pill.tracking {
-                        s.pill.tracking = true;
-                        post.track_leave = Some(hwnd);
-                    }
-                    s.dispatch_ui_event(
-                        SurfaceKind::FloatingPill,
-                        UiEvent::MouseMove(x as f32, y as f32),
-                        &mut post,
-                    );
-                });
-            } else {
-                storage.with_mut(|s| {
-                    let slot = s.slot_mut(kind);
-                    if !slot.tracking {
-                        slot.tracking = true;
-                        post.track_leave = Some(hwnd);
-                    }
-                    s.dispatch_ui_event(kind, UiEvent::MouseMove(x as f32, y as f32), &mut post);
-                });
-            }
-
-            if let Some((nx, ny)) = move_pill_to {
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    nx,
-                    ny,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
+            storage.with_mut(|s| {
+                let slot = s.slot_mut(kind);
+                if !slot.tracking {
+                    slot.tracking = true;
+                    post.track_leave = Some(hwnd);
+                }
+                s.dispatch_ui_event(kind, UiEvent::MouseMove(x as f32, y as f32), &mut post);
+            });
             apply_post_actions(&storage, post);
             LRESULT(0)
         }
@@ -3001,39 +2318,9 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            if kind == SurfaceKind::PipFlyout {
-                return LRESULT(0);
-            }
             let (x, y) = lparam_xy(lp);
             let mut post = PostActions::default();
-            let mut pt = POINT::default();
-            let mut win_rc = RECT::default();
-            if kind == SurfaceKind::FloatingPill {
-                let _ = GetCursorPos(&mut pt);
-                let _ = GetWindowRect(hwnd, &mut win_rc);
-            }
-
             storage.with_mut(|s| {
-                if kind == SurfaceKind::FloatingPill {
-                    let rects = s.layout_rects_for_hwnd(SurfaceKind::FloatingPill);
-                    let hit = hit_test(&rects, x as f32, y as f32);
-                    // Empty space (the grip) drags at once; any button drags once the
-                    // pointer moves past the threshold, otherwise it is a click.
-                    {
-                        let immediate = hit.is_none();
-                        s.pill_drag = Some(PillDrag {
-                            start_cursor_x: pt.x,
-                            start_cursor_y: pt.y,
-                            start_win_x: win_rc.left,
-                            start_win_y: win_rc.top,
-                            active: immediate,
-                        });
-                        if immediate {
-                            post.set_capture = Some(hwnd);
-                            return;
-                        }
-                    }
-                }
                 s.dispatch_ui_event(kind, UiEvent::MouseDown(x as f32, y as f32), &mut post);
                 if s.model.pressed.is_some() {
                     post.set_capture = Some(hwnd);
@@ -3043,24 +2330,12 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            if kind == SurfaceKind::PipFlyout {
-                return LRESULT(0);
-            }
             let (x, y) = lparam_xy(lp);
             let mut post = PostActions {
                 release_capture: true,
                 ..Default::default()
             };
             storage.with_mut(|s| {
-                if kind == SurfaceKind::FloatingPill {
-                    if let Some(drag) = s.pill_drag.take() {
-                        if drag.active {
-                            s.model.pressed = None;
-                            post.invalidate_pill = true;
-                            return;
-                        }
-                    }
-                }
                 s.dispatch_ui_event(kind, UiEvent::MouseUp(x as f32, y as f32), &mut post);
             });
             apply_post_actions(&storage, post);
@@ -3069,9 +2344,6 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_CAPTURECHANGED => {
             let mut post = PostActions::default();
             storage.with_mut(|s| {
-                if kind == SurfaceKind::FloatingPill {
-                    s.pill_drag = None;
-                }
                 s.dispatch_ui_event(kind, UiEvent::CaptureChanged, &mut post);
             });
             apply_post_actions(&storage, post);
@@ -3158,9 +2430,6 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
         }
         WM_KEYDOWN => {
-            if kind == SurfaceKind::PipFlyout {
-                return LRESULT(0);
-            }
             let vk = wp.0 as u16;
             let is_repeat = ((lp.0 >> 30) & 1) != 0;
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
@@ -3224,9 +2493,6 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_CHAR => {
-            if kind == SurfaceKind::PipFlyout {
-                return LRESULT(0);
-            }
             let code_unit = (wp.0 & 0xFFFF) as u16;
             let mut post = PostActions::default();
             storage.with_mut(|s| {
@@ -3241,9 +2507,6 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_IME_STARTCOMPOSITION => LRESULT(0),
         WM_IME_COMPOSITION => {
-            if kind == SurfaceKind::PipFlyout {
-                return DefWindowProcW(hwnd, msg, wp, lp);
-            }
             let flags = lp.0 as u32;
             let himc = ImmGetContext(hwnd);
             if himc.is_invalid() {
@@ -3289,13 +2552,8 @@ unsafe extern "system" fn hud_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bar_opacity_percent_maps_to_window_alpha() {
-        assert_eq!(opacity_alpha(100), 255);
-        assert_eq!(opacity_alpha(85), 216);
-        assert_eq!(opacity_alpha(10), 76); // never fainter than 30 %
-    }
+    #[cfg(feature = "win-integration")]
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_EXSTYLE, SWP_NOSIZE};
 
     #[test]
     fn post_actions_opens_switcher_for_present_and_record_commands() {
@@ -3312,28 +2570,21 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn switcher_mode_and_floating_bar_resize_track_recording_lifecycle() {
-        use crate::model::RecordUiStatus;
-        use std::path::PathBuf;
+    fn switcher_modes_and_tray_menu_actions_open_the_right_tab() {
         use windows::Win32::Graphics::Gdi::UpdateWindow;
 
         let model = UiModel::new_for_test();
         let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
         let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        let (cc_hwnd, pill_hwnd, sw_hwnd) = {
+        let (cc_hwnd, sw_hwnd) = {
             let s = unsafe { &*hud.storage.inner.get() };
-            (s.cc.hwnd, s.pill.hwnd, s.switcher.hwnd)
-        };
-        let win_w = |hwnd: HWND| -> i32 {
-            let mut rc = RECT::default();
-            unsafe { GetWindowRect(hwnd, &mut rc).expect("GetWindowRect") };
-            rc.right - rc.left
+            (s.cc.hwnd, s.switcher.hwnd)
         };
 
         // 1. Open switcher in Record mode, then switch back to Present, and close resets to Present.
         hud.open_switcher_in_mode(SwitcherMode::Record);
         assert_eq!(hud.model().switcher_mode, SwitcherMode::Record);
-        assert!(unsafe { IsWindowVisible(sw_hwnd).as_bool() });
+        assert!(on_screen(sw_hwnd));
         unsafe {
             let _ = UpdateWindow(sw_hwnd);
         }
@@ -3356,7 +2607,7 @@ mod tests {
             SendMessageW(sw_hwnd, WM_LBUTTONUP, None, Some(lp));
         }
         assert_eq!(hud.model().switcher_mode, SwitcherMode::Present);
-        assert!(unsafe { IsWindowVisible(sw_hwnd).as_bool() });
+        assert!(on_screen(sw_hwnd));
 
         // Re-open in Record mode while already open, then close -> resets to Present.
         hud.open_switcher_in_mode(SwitcherMode::Record);
@@ -3373,7 +2624,7 @@ mod tests {
             SendMessageW(cc_hwnd, WM_APP_MENU_ACTION, None, None);
         }
         assert_eq!(hud.model().switcher_mode, SwitcherMode::Record);
-        assert!(unsafe { IsWindowVisible(sw_hwnd).as_bool() });
+        assert!(on_screen(sw_hwnd));
         assert!(hud
             .drain_commands()
             .contains(&UiCommand::OpenRecordSwitcher));
@@ -3387,192 +2638,57 @@ mod tests {
             SendMessageW(cc_hwnd, WM_APP_MENU_ACTION, None, None);
         }
         assert!(hud.drain_commands().contains(&UiCommand::StopRecording));
-
-        // 3. Floating bar HWND grows/shrinks seamlessly across Idle -> Recording -> Saved -> Idle.
-        hud.show_pill();
-        let w_idle = win_w(pill_hwnd);
-        hud.model_mut().record_status = RecordUiStatus::Recording {
-            hwnd: WindowId(101),
-            title: "Excel".to_string(),
-            elapsed_ms: 42_000,
-        };
-        hud.invalidate_all();
-        let w_recording = win_w(pill_hwnd);
-        assert!(w_recording > w_idle, "{w_recording} > {w_idle}");
-
-        hud.model_mut().record_status = RecordUiStatus::Saved {
-            path: PathBuf::from(r"C:\Videos\ShareStage\demo.mp4"),
-        };
-        hud.invalidate_all();
-        // "Saved" lives in the Record tab: the bar is as wide as Idle.
-        assert_eq!(win_w(pill_hwnd), w_idle);
-
-        hud.model_mut().record_status = RecordUiStatus::Idle;
-        hud.invalidate_all();
-        assert_eq!(win_w(pill_hwnd), w_idle);
     }
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn sync_ignores_minimized_windows_and_hides_stale_recording_tooltip() {
-        use crate::model::RecordUiStatus;
-        use std::path::PathBuf;
-
+    fn refreshes_leave_the_minimized_window_alone_and_a_hint_goes_with_its_button() {
         let mut model = UiModel::new_for_test();
-        model.record_status = RecordUiStatus::Recording {
-            hwnd: WindowId(101),
-            title: "Excel".to_string(),
-            elapsed_ms: 15_000,
+        model.stage_state = core_domain::StageState::AutoShielded {
+            previous: core_domain::LiveLayout::Single(core_domain::SlotState {
+                hwnd: WindowId(1),
+                process_name: "p.exe".into(),
+                title: "Mail".into(),
+                feed: core_domain::SlotFeed::Live,
+            }),
+            slot: core_domain::SlotId::A,
+            rule_id: core_domain::RuleId::Process(0),
+            rule_label: "p.exe".into(),
         };
-        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
-        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        let (pill_hwnd, pip_hwnd) = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            (s.pill.hwnd, s.pip.hwnd)
-        };
-        let rect_of = |hwnd: HWND| {
-            let mut rc = RECT::default();
-            unsafe { GetWindowRect(hwnd, &mut rc).expect("GetWindowRect") };
-            rc
-        };
+        let (mut hud, switcher) = hud_with(model);
+        let hint = unsafe { (*hud.storage.inner.get()).hint.hwnd };
 
-        // 1. A minimized bar keeps its iconic bounds when the recording status changes.
-        hud.show_pill();
-        unsafe {
-            let _ = ShowWindow(pill_hwnd, SW_SHOWMINNOACTIVE);
-        }
-        assert!(unsafe { IsIconic(pill_hwnd).as_bool() });
-        let pill_iconic_rc = rect_of(pill_hwnd);
-        hud.model_mut().record_status = RecordUiStatus::Idle;
+        // Down at its taskbar button, a refresh neither moves nor sizes nor shows it.
+        hud.open_switcher();
+        hud.close_switcher();
+        assert!(unsafe { IsIconic(switcher).as_bool() });
+        let iconic = window_rect(switcher);
         hud.invalidate_all();
-        assert_eq!(rect_of(pill_hwnd), pill_iconic_rc);
-        hud.model_mut().record_status = RecordUiStatus::Recording {
-            hwnd: WindowId(101),
-            title: "Excel".to_string(),
-            elapsed_ms: 25_000,
+        assert!(unsafe { IsIconic(switcher).as_bool() });
+        assert_eq!(window_rect(switcher), iconic);
+
+        // A hint never outlives the window or its button.
+        let hover = |hud: &HudWindowSet, target| {
+            let at = middle_of(hud, target);
+            unsafe { SendMessageW(switcher, WM_MOUSEMOVE, None, Some(at)) };
         };
+        hud.open_switcher();
+        hover(&hud, Target::PillFreeze);
+        assert!(on_screen(hint));
+        hud.close_switcher();
+        assert!(!on_screen(hint), "gone with the window");
+        hud.open_switcher();
+        assert!(!on_screen(hint));
+        hover(&hud, Target::SwitcherTogglePin(0));
+        assert!(on_screen(hint));
+        hud.model_mut().windows.clear();
         hud.invalidate_all();
-        assert!(unsafe { IsIconic(pill_hwnd).as_bool() });
-        assert_eq!(rect_of(pill_hwnd), pill_iconic_rc);
-
-        // 2. Tooltip on PillRecordStop hides cleanly when PillRecordStop disappears.
-        hud.show_pill();
-        let stop_rect = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            s.layout_rects_for_hwnd(SurfaceKind::FloatingPill)
-                .into_iter()
-                .find(|r| r.target == Target::PillRecordStop)
-                .expect("PillRecordStop")
-                .rect
-        };
-        let lp = |x: f32, y: f32| {
-            LPARAM((((y as i32) & 0xFFFF) << 16) as isize | ((x as i32) & 0xFFFF) as isize)
-        };
-        unsafe {
-            SendMessageW(
-                pill_hwnd,
-                WM_MOUSEMOVE,
-                None,
-                Some(lp(
-                    stop_rect.x + stop_rect.width * 0.5,
-                    stop_rect.y + stop_rect.height * 0.5,
-                )),
-            );
-        }
-        assert_eq!(hud.model().hover, Some(Target::PillRecordStop));
-        assert!(hud.is_pip_visible());
-        assert!(unsafe { IsWindowVisible(pip_hwnd).as_bool() });
-
-        hud.model_mut().record_status = RecordUiStatus::Saved {
-            path: PathBuf::from(r"C:\Videos\ShareStage\demo.mp4"),
-        };
-        hud.invalidate_all();
-        assert_eq!(hud.model().hover, None);
-        assert!(!hud.is_pip_visible());
-        assert!(
-            !unsafe { IsWindowVisible(pip_hwnd).as_bool() },
-            "stale PillRecordStop tooltip must hide when switching to Saved"
-        );
-
-        // Saved has no recording buttons on the bar (it lays out like Idle).
-        {
-            let s = unsafe { &*hud.storage.inner.get() };
-            assert!(!s
-                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
-                .iter()
-                .any(|r| matches!(
-                    r.target,
-                    Target::PillRecordChip | Target::PillRecordMic | Target::PillRecordStop
-                )));
-        }
-
-        // Also verify hovering the mic -> Idle hides tooltip, and calling sync_pip_flyout
-        // directly with a stale missing target hides pip_hwnd rather than x=0.
-        hud.model_mut().record_status = RecordUiStatus::Recording {
-            hwnd: WindowId(101),
-            title: "Excel".to_string(),
-            elapsed_ms: 26_000,
-        };
-        hud.invalidate_all();
-        let mic_rect = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            s.layout_rects_for_hwnd(SurfaceKind::FloatingPill)
-                .into_iter()
-                .find(|r| r.target == Target::PillRecordMic)
-                .expect("PillRecordMic")
-                .rect
-        };
-        unsafe {
-            SendMessageW(
-                pill_hwnd,
-                WM_MOUSEMOVE,
-                None,
-                Some(lp(
-                    mic_rect.x + mic_rect.width * 0.5,
-                    mic_rect.y + mic_rect.height * 0.5,
-                )),
-            );
-        }
-        assert!(hud.is_pip_visible());
-
-        hud.model_mut().record_status = RecordUiStatus::Idle;
-        // Direct sync_pip_flyout with stale hover must hide pip_hwnd cleanly and clear hover.
-        sync_pip_flyout(&hud.storage);
-        assert_eq!(hud.model().hover, None);
-        assert!(!hud.is_pip_visible());
-        assert!(!unsafe { IsWindowVisible(pip_hwnd).as_bool() });
-
-        // Show tooltip on PillSettings, then switch hover to a stale recording target and verify invalidate_all hides it.
-        let gear_rect = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            s.layout_rects_for_hwnd(SurfaceKind::FloatingPill)
-                .into_iter()
-                .find(|r| r.target == Target::PillSettings)
-                .expect("PillSettings")
-                .rect
-        };
-        unsafe {
-            SendMessageW(
-                pill_hwnd,
-                WM_MOUSEMOVE,
-                None,
-                Some(lp(
-                    gear_rect.x + gear_rect.width * 0.5,
-                    gear_rect.y + gear_rect.height * 0.5,
-                )),
-            );
-        }
-        assert!(hud.is_pip_visible());
-        hud.model_mut().hover = Some(Target::PillRecordStop);
-        hud.invalidate_all();
-        assert_eq!(hud.model().hover, None);
-        assert!(!hud.is_pip_visible());
-        assert!(!unsafe { IsWindowVisible(pip_hwnd).as_bool() });
+        assert!(!on_screen(hint), "gone with the row");
     }
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn the_bar_keeps_its_place_and_the_app_hides_to_the_tray() {
+    fn the_app_goes_to_the_taskbar_or_the_tray() {
         use windows::Win32::UI::WindowsAndMessaging::{
             GetWindow, PeekMessageW, GW_OWNER, MSG, PM_REMOVE,
         };
@@ -3581,90 +2697,32 @@ mod tests {
         let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
         let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
         let cc_hwnd = hud.main_hwnd();
-        let (pill_hwnd, switcher_hwnd) = {
+        let (hint, preview, switcher) = {
             let s = unsafe { &*hud.storage.inner.get() };
-            (s.pill.hwnd, s.switcher.hwnd)
+            (s.hint.hwnd, s.preview.hwnd, s.switcher.hwnd)
         };
-        let rect = |h: HWND| {
-            let mut rc = RECT::default();
-            unsafe { GetWindowRect(h, &mut rc).expect("GetWindowRect") };
-            rc
-        };
-        let visible = |h: HWND| unsafe { IsWindowVisible(h).as_bool() };
+        // In the tray nothing is "visible", so there is no taskbar button either.
+        let in_tray = |h: HWND| !unsafe { IsWindowVisible(h).as_bool() };
+        let at_taskbar = |h: HWND| unsafe { IsWindowVisible(h).as_bool() && IsIconic(h).as_bool() };
 
         // The HUD windows must not be owned by one another: Windows hides owned
         // popups while their owner is minimized and re-shows them on restore, bypassing UiModel.
-        for popup in [pill_hwnd, switcher_hwnd] {
+        for popup in [hint, preview, switcher] {
             let owner = unsafe { GetWindow(popup, GW_OWNER) }.unwrap_or_default();
-            assert_ne!(
-                owner, cc_hwnd,
-                "HUD popup must not be owned by the tray owner"
-            );
+            assert!(owner.is_invalid(), "HUD windows have no owner");
         }
-        // One taskbar button for the app: the bar's.
+        // One taskbar button for the app: the main window's.
         let ex = |h: HWND| unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32;
-        assert_ne!(ex(pill_hwnd) & WS_EX_APPWINDOW.0, 0, "taskbar button");
-        assert_eq!(ex(pill_hwnd) & WS_EX_TOOLWINDOW.0, 0, "not a tool window");
-        assert_ne!(ex(switcher_hwnd) & WS_EX_TOOLWINDOW.0, 0);
+        assert_ne!(ex(switcher) & WS_EX_APPWINDOW.0, 0, "taskbar button");
+        assert_eq!(ex(switcher) & WS_EX_TOOLWINDOW.0, 0, "not a tool window");
+        for popup in [hint, preview] {
+            assert_ne!(ex(popup) & WS_EX_TOOLWINDOW.0, 0);
+        }
 
-        // The bar in the bottom-right corner.
-        hud.show_pill();
-        let (work, _) = monitor_work_and_scale_for_hwnd(pill_hwnd);
-        let bar = rect(pill_hwnd);
-        let (bw, bh) = (bar.right - bar.left, bar.bottom - bar.top);
-        let (cx, cy) = default_pill_origin(bw, bh, work, 12);
-        hud.storage.with_mut(|s| {
-            let scale = s.pill.scale;
-            s.set_pill_place(cx, cy, bw, scale);
-        });
-        sync_pill_size(&hud.storage);
-        let corner = rect(pill_hwnd);
-        hud.show_control_center();
-        hud.close_switcher();
-        let back = rect(pill_hwnd);
-        assert_eq!((back.left, back.top), (corner.left, corner.top));
-
-        // Recording widens the bar in the corner: it stays flush right, and after Stop it is
-        // back exactly in the corner; opening the main window and folding it leaves it there.
-        hud.model_mut().record_status = crate::model::RecordUiStatus::Recording {
-            hwnd: WindowId(101),
-            title: "Excel".to_string(),
-            elapsed_ms: 42_000,
-        };
-        hud.invalidate_all();
-        let rec = rect(pill_hwnd);
-        assert!(
-            rec.right - rec.left > back.right - back.left,
-            "wider while recording"
-        );
-        assert_eq!(
-            (rec.right, rec.top),
-            (back.right, back.top),
-            "flush right while recording"
-        );
-        hud.model_mut().record_status = crate::model::RecordUiStatus::Idle;
-        hud.invalidate_all();
-        let idle = rect(pill_hwnd);
-        assert_eq!(
-            (idle.left, idle.top, idle.right),
-            (back.left, back.top, back.right),
-            "back in the corner after Stop"
-        );
-        hud.show_control_center();
-        hud.close_switcher();
-        let again = rect(pill_hwnd);
-        assert_eq!(
-            (again.left, again.top),
-            (idle.left, idle.top),
-            "opening and folding keeps the bar's place"
-        );
-
-        // The tray icon hides whatever is on screen, and opens the main window from there.
+        // Nothing shows until asked for. The tray icon opens the window and hides it again.
+        assert!(!hud.is_shown() && in_tray(switcher));
         hud.toggle_main();
-        assert!(!hud.is_shown() && !visible(pill_hwnd));
-        hud.drain_commands();
-        hud.toggle_main();
-        assert!(visible(switcher_hwnd) && hud.is_shown());
+        assert!(hud.is_shown() && on_screen(switcher));
         assert!(!hud.model().settings_open);
         assert_eq!(
             hud.drain_commands(),
@@ -3672,28 +2730,26 @@ mod tests {
             "the app lists the windows anew"
         );
         hud.toggle_main();
-        assert!(!visible(switcher_hwnd) && !visible(pill_hwnd) && !hud.is_shown());
+        assert!(!hud.is_shown() && in_tray(switcher));
 
-        // "—" minimizes the bar to the taskbar; folding the main window brings it back.
-        hud.show_pill();
-        let mut post = PostActions::default();
-        post.apply_commands(&[UiCommand::MinimizeWindow]);
-        apply_post_actions(&hud.storage, post);
-        assert!(unsafe { IsIconic(pill_hwnd).as_bool() }, "bar minimized");
-        assert!(!hud.is_shown());
+        // "—" leaves only the taskbar button; "✕" takes that away too.
+        let press = |hud: &HudWindowSet, cmds: &[UiCommand]| {
+            let mut post = PostActions::default();
+            post.apply_commands(cmds);
+            apply_post_actions(&hud.storage, post);
+        };
+        hud.open_switcher();
+        press(&hud, &[UiCommand::CloseSwitcher]);
+        assert!(!hud.is_shown() && at_taskbar(switcher));
         hud.toggle_main();
-        assert!(visible(switcher_hwnd));
+        assert!(on_screen(switcher), "the tray icon opens it from there");
+        press(&hud, &[UiCommand::CloseSwitcher, UiCommand::CloseWindow]);
+        assert!(!hud.is_shown() && in_tray(switcher));
+        // Hiding to the tray also works from the taskbar.
+        hud.open_switcher();
         hud.close_switcher();
-        assert!(visible(pill_hwnd) && unsafe { !IsIconic(pill_hwnd).as_bool() });
-        let restored = rect(pill_hwnd);
-        assert_eq!((restored.left, restored.top), (corner.left, corner.top));
-
-        // "✕" on the main window hides the app to the tray, not into the bar.
-        hud.show_control_center();
-        let mut post = PostActions::default();
-        post.apply_commands(&[UiCommand::CloseSwitcher, UiCommand::CloseWindow]);
-        apply_post_actions(&hud.storage, post);
-        assert!(!visible(switcher_hwnd) && !visible(pill_hwnd));
+        hud.hide_to_tray();
+        assert!(in_tray(switcher));
 
         // Explorer delivers tray callbacks as *sent* messages that never reach GetMessageW;
         // the owner window's wndproc must re-queue them so the runtime pump can route them.
@@ -3734,85 +2790,6 @@ mod tests {
         assert_eq!(msg.lParam.0 & 0xFFFF, WM_LBUTTONUP as isize);
 
         drop(hud);
-    }
-
-    #[test]
-    fn default_bar_sits_in_the_bottom_right_corner_of_the_work_area() {
-        let work = (0, 0, 1920, 1032);
-        assert_eq!(
-            default_pill_origin(580, 44, work, 12),
-            (1920 - 580 - 12, 1032 - 44 - 12)
-        );
-        let right_mon = (1920, 0, 3840, 1040);
-        assert_eq!(
-            default_pill_origin(580, 44, right_mon, 18),
-            (3840 - 580 - 18, 1040 - 44 - 18)
-        );
-        // A bar wider than the work area still starts at the left edge.
-        assert_eq!(default_pill_origin(2000, 44, work, 12).0, 0);
-    }
-
-    #[test]
-    fn a_bar_in_the_right_half_keeps_its_right_edge_as_it_grows_and_shrinks() {
-        let work = (0, 0, 1920, 1032);
-        let (idle_w, rec_w, h) = (580, 744, 44);
-        let corner = default_pill_origin(idle_w, h, work, 12);
-        let right = corner.0 + idle_w;
-
-        // Wider while recording: still flush with the same right edge, same height.
-        let grown = anchored_pill_origin(corner, idle_w, rec_w, h, work);
-        assert_eq!(grown, (right - rec_w, corner.1));
-        // Back to idle: exactly where it was placed.
-        assert_eq!(
-            anchored_pill_origin(corner, idle_w, idle_w, h, work),
-            corner
-        );
-        // Placed while wide, shown narrow: the right edge still holds.
-        assert_eq!(
-            anchored_pill_origin(grown, rec_w, idle_w, h, work),
-            corner,
-            "stored while recording"
-        );
-        // Flush against the right edge: never pushed past it.
-        let flush = (1920 - idle_w, 300);
-        assert_eq!(
-            anchored_pill_origin(flush, idle_w, rec_w, h, work),
-            (1920 - rec_w, 300)
-        );
-        // Wider than the work area: starts at the left edge.
-        assert_eq!(anchored_pill_origin(corner, idle_w, 2500, h, work).0, 0);
-
-        // On a monitor to the right, halves are measured within that work area.
-        let right_mon = (1920, 0, 3840, 1040);
-        let at = (3840 - idle_w - 18, 600);
-        assert_eq!(
-            anchored_pill_origin(at, idle_w, rec_w, h, right_mon),
-            (3840 - 18 - rec_w, 600)
-        );
-    }
-
-    #[test]
-    fn a_bar_in_the_left_half_keeps_its_left_edge_and_stays_on_screen() {
-        let work = (0, 0, 1920, 1032);
-        let (idle_w, rec_w, h) = (580, 744, 44);
-        assert_eq!(
-            anchored_pill_origin((100, 40), idle_w, rec_w, h, work),
-            (100, 40)
-        );
-        assert_eq!(
-            anchored_pill_origin((100, 40), rec_w, idle_w, h, work),
-            (100, 40)
-        );
-        // A stored place partly off screen (e.g. a smaller monitor now) is clamped.
-        assert_eq!(
-            anchored_pill_origin((-50, 2000), idle_w, idle_w, h, work),
-            (0, 1032 - h)
-        );
-        let right_mon = (1920, 0, 3840, 1040);
-        assert_eq!(
-            anchored_pill_origin((1950, 20), idle_w, rec_w, h, right_mon),
-            (1950, 20)
-        );
     }
 
     #[test]
@@ -3881,7 +2858,8 @@ mod tests {
         let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
         let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
         let cc = hud.main_hwnd();
-        hud.show_pill();
+        hud.open_switcher();
+        hud.close_switcher();
         let meet = solid_window(COLORREF(0x202020), 200, 150, 900, 600, WINDOW_EX_STYLE(0));
 
         hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
@@ -3891,7 +2869,7 @@ mod tests {
         let scale = dpi_scale_for_hwnd(cc);
         let alone = rect_of(cc);
         assert!(unsafe { IsWindowVisible(cc).as_bool() });
-        assert!(!hud.model().switcher_open, "the bar stays the bar");
+        assert!(!hud.model().switcher_open, "the main window stays away");
         assert!(hud.model().dialog_fills_window);
         assert_eq!(alone.right - alone.left, (460.0 * scale).round() as i32);
         assert_eq!(alone.bottom - alone.top, (220.0 * scale).round() as i32);
@@ -3903,7 +2881,6 @@ mod tests {
             (mid_x - 650).abs() <= 2 && (mid_y - 450).abs() <= 2,
             "centred on Meet"
         );
-        assert!(!hud.is_pip_visible(), "no preview under a lone dialog");
 
         // Its buttons are clickable, the rest of the card drags it.
         let rects =
@@ -3975,41 +2952,12 @@ mod tests {
         assert!(!unsafe { IsWindowVisible(cc).as_bool() });
         hud.close_switcher();
 
-        // The bar's buttons act on the bar, not on the lone dialog.
-        let click_bar = |hud: &HudWindowSet, target: Target| {
-            let pill = unsafe { &*hud.storage.inner.get() }.pill.hwnd;
-            let r = unsafe { &*hud.storage.inner.get() }
-                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
-                .into_iter()
-                .find(|r| r.target == target)
-                .expect("bar button")
-                .rect;
-            let at = client_lp(r.x + r.width * 0.5, r.y + r.height * 0.5);
-            unsafe {
-                SendMessageW(pill, WM_MOUSEMOVE, None, Some(at));
-                SendMessageW(pill, WM_LBUTTONDOWN, None, Some(at));
-                SendMessageW(pill, WM_LBUTTONUP, None, Some(at));
-            }
-        };
-        // "—" sets the question aside (Cancel) and minimizes the bar.
-        hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
-        hud.show_dialog(meet.hwnd.0 as isize);
-        click_bar(&hud, Target::PillCollapse);
-        assert!(matches!(hud.model().dialog, DialogState::None));
-        assert!(!unsafe { IsWindowVisible(cc).as_bool() });
-        hud.show_pill();
-        let pill = unsafe { &*hud.storage.inner.get() }.pill.hwnd;
-        unsafe {
-            let _ = ShowWindow(pill, SW_RESTORE);
-        }
-
-        // The gear opens the main window, where the question carries on.
+        // Opened on the Settings tab instead, the question carries on in there.
         let switcher = unsafe { &*hud.storage.inner.get() }.switcher.hwnd;
         hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
         hud.show_dialog(meet.hwnd.0 as isize);
-        click_bar(&hud, Target::PillSettings);
-        assert!(unsafe { IsWindowVisible(switcher).as_bool() });
-        assert!(hud.model().settings_open);
+        hud.show_control_center();
+        assert!(on_screen(switcher));
         assert!(!unsafe { IsWindowVisible(cc).as_bool() }, "one window");
         assert!(matches!(hud.model().dialog, DialogState::CloseTeamsConfirm));
         assert!(!hud.model().dialog_fills_window);
@@ -4056,14 +3004,14 @@ mod tests {
         let model = UiModel::new_for_test();
         let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
         let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        hud.show_pill();
-        let pill = unsafe { &*hud.storage.inner.get() }.pill.hwnd;
+        hud.open_switcher();
+        let switcher = unsafe { &*hud.storage.inner.get() }.switcher.hwnd;
         let rects =
-            unsafe { &*hud.storage.inner.get() }.layout_rects_for_hwnd(SurfaceKind::FloatingPill);
+            unsafe { &*hud.storage.inner.get() }.layout_rects_for_hwnd(SurfaceKind::QuickSwitcher);
         let a = rects
             .iter()
-            .find(|r| r.target == Target::PillSettings)
-            .expect("settings button")
+            .find(|r| r.target == Target::PillCurtain)
+            .expect("cover button")
             .rect;
         let b = rects
             .iter()
@@ -4074,16 +3022,16 @@ mod tests {
             LPARAM((((y as i32) & 0xFFFF) << 16) as isize | ((x as i32) & 0xFFFF) as isize)
         };
         let move_to = |x: f32, y: f32| unsafe {
-            let _ = ValidateRect(Some(pill), None);
-            SendMessageW(pill, WM_MOUSEMOVE, None, Some(lp(x, y)));
-            GetUpdateRect(pill, None, false).as_bool()
+            let _ = ValidateRect(Some(switcher), None);
+            SendMessageW(switcher, WM_MOUSEMOVE, None, Some(lp(x, y)));
+            GetUpdateRect(switcher, None, false).as_bool()
         };
 
         assert!(
             move_to(a.x + 3.0, a.y + 3.0),
             "entering a button repaints its hover"
         );
-        assert_eq!(hud.model().hover, Some(Target::PillSettings));
+        assert_eq!(hud.model().hover, Some(Target::PillCurtain));
         assert!(
             !move_to(a.x + 6.0, a.y + 5.0),
             "moving within the same button changes nothing on screen"
@@ -4136,87 +3084,31 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn a_bar_that_grows_at_the_screen_edge_stays_on_screen() {
-        let model = UiModel::new_for_test();
-        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
-        let hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        let pill = unsafe { (*hud.storage.inner.get()).pill.hwnd };
-        let (work, _) = monitor_work_and_scale_for_hwnd(pill);
-        let mut rc = RECT::default();
-        unsafe { GetWindowRect(pill, &mut rc) }.expect("GetWindowRect");
-        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
-        // As if the bar was put where half of it hangs off the right edge (the bar's place is
-        // where it was put; its window follows that place).
-        unsafe {
-            SetWindowPos(
-                pill,
-                None,
-                work.2 - w / 2,
-                work.1 + 20,
-                w,
-                h,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-            .expect("SetWindowPos");
-        }
-        hud.storage.with_mut(|s| {
-            let scale = s.pill.scale;
-            s.set_pill_place(work.2 - w / 2, work.1 + 20, w, scale);
-        });
-
-        sync_pill_size(&hud.storage);
-
-        unsafe { GetWindowRect(pill, &mut rc) }.expect("GetWindowRect");
-        assert!(
-            rc.right <= work.2,
-            "bar right {} past work right {}",
-            rc.right,
-            work.2
-        );
-        assert!(rc.left >= work.0);
-        assert_eq!(rc.top, work.1 + 20, "only the overflowing direction moves");
-    }
-
-    #[cfg(feature = "win-integration")]
-    #[test]
     fn closing_a_window_from_outside_never_destroys_it() {
-        // The taskbar, a dock or Alt+F4 send WM_CLOSE. Destroying the bar left the app running
-        // with nothing to show, also when it was started again.
-        let model = UiModel::new_for_test();
-        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
-        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        let hwnds = |hud: &HudWindowSet| unsafe {
+        // The taskbar, a dock or Alt+F4 send WM_CLOSE. Destroying the main window would leave the
+        // app running with nothing to show, also when it is started again.
+        let (mut hud, switcher) = hud_with(UiModel::new_for_test());
+        let hwnds = unsafe {
             let s = &*hud.storage.inner.get();
-            [
-                s.pill.hwnd,
-                s.pip.hwnd,
-                s.preview.hwnd,
-                s.switcher.hwnd,
-                s.cc.hwnd,
-            ]
+            [s.hint.hwnd, s.preview.hwnd, s.switcher.hwnd, s.cc.hwnd]
         };
-        let [pill, .., switcher, _] = hwnds(&hud);
-        hud.show_pill();
         hud.open_switcher();
         hud.drain_commands();
         unsafe { SendMessageW(switcher, WM_CLOSE, None, None) };
-        assert!(!unsafe { IsWindowVisible(switcher).as_bool() });
-        hud.drain_commands();
-
-        unsafe { SendMessageW(pill, WM_CLOSE, None, None) };
         assert_eq!(
             hud.drain_commands(),
             vec![UiCommand::CloseWindow],
             "to the tray, like the X button"
         );
-        for hwnd in hwnds(&hud) {
+        for hwnd in hwnds {
             unsafe {
                 SendMessageW(hwnd, WM_CLOSE, None, None);
                 assert!(IsWindow(Some(hwnd)).as_bool());
             }
         }
-        hud.show_pill();
-        assert!(unsafe { IsWindowVisible(pill).as_bool() });
+        hud.hide_to_tray();
+        hud.open_switcher();
+        assert!(on_screen(switcher));
     }
 
     #[cfg(feature = "win-integration")]
@@ -4226,96 +3118,140 @@ mod tests {
         rc
     }
 
-    /// The bar's window alpha (255 when it is not layered).
+    /// The HUD (nothing shown yet) and its main window.
     #[cfg(feature = "win-integration")]
-    fn window_alpha(hwnd: HWND) -> u8 {
-        let mut alpha = 255u8;
-        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
-        unsafe {
-            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            if ex & WS_EX_LAYERED.0 != 0 {
-                GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags))
-                    .expect("GetLayeredWindowAttributes");
-            }
-        }
-        alpha
+    fn hud_with(model: UiModel) -> (HudWindowSet, HWND) {
+        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
+        let hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
+        let switcher = unsafe { (*hud.storage.inner.get()).switcher.hwnd };
+        (hud, switcher)
     }
 
-    /// A HUD with the bar shown at a corner of its work area.
+    /// The middle of a main window button, as a mouse message has it.
     #[cfg(feature = "win-integration")]
-    fn hud_with_bar_at(right: bool, bottom: bool) -> (HudWindowSet, HWND, HWND) {
-        let model = UiModel::new_for_test();
-        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
-        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        let (pill, switcher) = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            (s.pill.hwnd, s.switcher.hwnd)
-        };
-        hud.show_pill();
-        let (work, _) = monitor_work_and_scale_for_hwnd(pill);
-        let (w, h) = client_size_i32(pill);
-        hud.storage.with_mut(|s| {
-            let scale = s.pill.scale;
-            let x = if right { work.2 - w - 40 } else { work.0 + 40 };
-            let y = if bottom { work.3 - h - 40 } else { work.1 + 40 };
-            s.set_pill_place(x, y, w, scale);
-        });
-        sync_pill_size(&hud.storage);
-        (hud, pill, switcher)
+    fn middle_of(hud: &HudWindowSet, target: Target) -> LPARAM {
+        let r = unsafe { &*hud.storage.inner.get() }
+            .layout_rects_for_hwnd(SurfaceKind::QuickSwitcher)
+            .into_iter()
+            .find(|r| r.target == target)
+            .expect("button")
+            .rect;
+        let (x, y) = ((r.x + r.width / 2.0) as i32, (r.y + r.height / 2.0) as i32);
+        LPARAM(((y & 0xFFFF) << 16) as isize | (x & 0xFFFF) as isize)
     }
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn the_main_window_opens_centred_and_folds_back_into_the_bar() {
-        let through =
-            |h: HWND| unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0 };
-        for (right, bottom) in [(false, false), (true, true)] {
-            let (mut hud, pill, switcher) = hud_with_bar_at(right, bottom);
-            let bar = window_rect(pill);
-            for settings in [false, true] {
-                let at = format!("right={right} bottom={bottom} settings={settings}");
-                if settings {
-                    hud.show_control_center();
-                } else {
-                    hud.open_switcher();
-                }
-                assert_eq!(hud.model().settings_open, settings);
-                let (work, scale) = main_window_screen(&hud.storage);
-                let rc = window_rect(switcher);
-                let (cx, cy) = ((work.0 + work.2) / 2, (work.1 + work.3) / 2);
-                assert!(((rc.left + rc.right) / 2 - cx).abs() <= 1, "{at}: {rc:?}");
-                assert!(((rc.top + rc.bottom) / 2 - cy).abs() <= 1, "{at}: {rc:?}");
-                assert!(rc.top >= work.1 && rc.bottom <= work.3, "{at}");
-                assert_eq!(unsafe { (*hud.storage.inner.get()).switcher.scale }, scale);
+    fn the_main_window_opens_centred_and_leaves_nothing_on_screen() {
+        let (mut hud, switcher) = hud_with(UiModel::new_for_test());
+        // From the tray, then twice from the taskbar button.
+        for settings in [false, true, false] {
+            if settings {
+                hud.show_control_center();
+            } else {
+                hud.open_switcher();
+            }
+            assert_eq!(hud.model().settings_open, settings);
+            assert!(on_screen(switcher));
+            let (work, scale) = main_window_screen(&hud.storage);
+            let rc = window_rect(switcher);
+            let (cx, cy) = ((work.0 + work.2) / 2, (work.1 + work.3) / 2);
+            assert!(((rc.left + rc.right) / 2 - cx).abs() <= 1, "{rc:?}");
+            assert!(((rc.top + rc.bottom) / 2 - cy).abs() <= 1, "{rc:?}");
+            assert!(rc.top >= work.1 && rc.bottom <= work.3);
+            assert_eq!(unsafe { (*hud.storage.inner.get()).switcher.scale }, scale);
 
-                // One window to look at: the bar is see-through and lets clicks through, but
-                // stays shown (its taskbar button does not flicker).
-                assert!(unsafe { IsWindowVisible(pill) }.as_bool());
-                assert_eq!(window_alpha(pill), 0, "{at}");
-                assert!(through(pill), "{at}");
-                hud.invalidate_all();
-                assert_eq!(
-                    window_alpha(pill),
-                    0,
-                    "a refresh keeps the bar out of sight"
-                );
+            // Turning to another tab moves nothing.
+            hud.open_switcher_in_mode(SwitcherMode::Record);
+            assert_eq!(window_rect(switcher), rc);
 
-                // Turning to another tab moves nothing.
-                hud.open_switcher_in_mode(SwitcherMode::Record);
-                assert_eq!(window_rect(switcher), rc, "{at}");
+            hud.close_switcher();
+            assert!(!hud.model().switcher_open && !hud.model().settings_open);
+            for id in hud.all_hwnds() {
+                let hwnd = HWND(id.0 as usize as *mut c_void);
+                assert!(!on_screen(hwnd), "nothing is left on screen");
+            }
+            assert!(unsafe { (*hud.storage.inner.get()).switcher.dib.is_none() });
+        }
+    }
 
-                hud.close_switcher();
-                assert!(!unsafe { IsWindowVisible(switcher) }.as_bool());
-                assert!(!hud.model().switcher_open && !hud.model().settings_open);
-                assert_eq!(window_rect(pill), bar, "{at}");
-                assert_eq!(
-                    window_alpha(pill),
-                    opacity_alpha(hud.model().pill_opacity()),
-                    "{at}"
-                );
-                assert!(!through(pill), "{at}");
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn the_taskbar_button_opens_the_window_and_puts_it_away() {
+        let (mut hud, switcher) = hud_with(UiModel::new_for_test());
+        let button = |cmd: u32| unsafe {
+            SendMessageW(
+                switcher,
+                WM_SYSCOMMAND,
+                Some(WPARAM(cmd as usize)),
+                Some(LPARAM(0)),
+            );
+        };
+        hud.open_switcher();
+        button(SC_MINIMIZE);
+        assert!(!hud.is_shown() && unsafe { IsIconic(switcher).as_bool() });
+        hud.drain_commands();
+        button(SC_RESTORE);
+        assert!(hud.is_shown() && on_screen(switcher));
+        assert_eq!(
+            hud.drain_commands(),
+            vec![UiCommand::OpenSwitcher],
+            "the app lists the windows anew"
+        );
+
+        // Clicking the button of the open window: the click first counts as one outside and
+        // puts the window away, then the taskbar asks to restore it. It stays away.
+        let click_away = || unsafe {
+            SendMessageW(switcher, WM_ACTIVATEAPP, Some(WPARAM(0)), Some(LPARAM(0)));
+        };
+        click_away();
+        assert!(!hud.is_shown());
+        button(SC_RESTORE);
+        assert!(!hud.is_shown() && !on_screen(switcher));
+        // The next click opens it.
+        button(SC_RESTORE);
+        assert!(hud.is_shown());
+
+        // The tray icon does the same.
+        click_away();
+        hud.toggle_main();
+        assert!(!hud.is_shown());
+        hud.toggle_main();
+        assert!(hud.is_shown());
+
+        // A later click is a new one.
+        click_away();
+        hud.storage
+            .with_mut(|s| s.clicked_away = Instant::now().checked_sub(SAME_CLICK));
+        button(SC_RESTORE);
+        assert!(hud.is_shown());
+
+        // An open question is not put out of sight.
+        hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
+        button(SC_MINIMIZE);
+        assert!(on_screen(switcher));
+    }
+
+    #[cfg(feature = "win-integration")]
+    #[test]
+    fn restored_by_windows_itself_the_window_opens_as_from_its_button() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, MSG, PM_REMOVE,
+        };
+        let (mut hud, switcher) = hud_with(UiModel::new_for_test());
+        hud.open_switcher();
+        hud.close_switcher();
+        hud.drain_commands();
+        unsafe {
+            let _ = ShowWindow(switcher, SW_RESTORE);
+            let mut msg = MSG::default();
+            let wake = win_platform::wake_message();
+            while PeekMessageW(&mut msg, Some(switcher), wake, wake, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
             }
         }
+        assert!(hud.is_shown() && on_screen(switcher));
+        assert_eq!(hud.drain_commands(), vec![UiCommand::OpenSwitcher]);
     }
 
     #[cfg(feature = "win-integration")]
@@ -4324,7 +3260,7 @@ mod tests {
         use crate::thumbnail::tests::solid_window;
         use windows::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, WINDOW_EX_STYLE};
 
-        let (mut hud, pill, switcher) = hud_with_bar_at(false, false);
+        let (mut hud, switcher) = hud_with(UiModel::new_for_test());
         let other = solid_window(COLORREF(0x202020), 100, 100, 320, 180, WINDOW_EX_STYLE(0));
         let popup = solid_window(COLORREF(0x202020), 100, 100, 320, 180, WINDOW_EX_STYLE(0));
         unsafe {
@@ -4341,7 +3277,7 @@ mod tests {
         let app_left = || unsafe {
             SendMessageW(switcher, WM_ACTIVATEAPP, Some(WPARAM(0)), Some(LPARAM(0)));
         };
-        let open = || unsafe { IsWindowVisible(switcher) }.as_bool();
+        let open = || on_screen(switcher);
         let turn_to = |hud: &mut HudWindowSet, tab: usize| match tab {
             0 => hud.open_switcher(),
             1 => hud.open_switcher_in_mode(SwitcherMode::Record),
@@ -4358,11 +3294,6 @@ mod tests {
                     None => app_left(),
                 }
                 assert!(!open(), "tab {tab}: folded by a click outside");
-                assert_eq!(
-                    window_alpha(pill),
-                    opacity_alpha(hud.model().pill_opacity()),
-                    "the bar is back"
-                );
             }
 
             // Its own menu or dialog.
@@ -4382,7 +3313,7 @@ mod tests {
     #[cfg(feature = "win-integration")]
     #[test]
     fn the_main_window_opens_on_the_primary_screen_while_projecting() {
-        let (mut hud, _, _) = hud_with_bar_at(false, false);
+        let (mut hud, _) = hud_with(UiModel::new_for_test());
         hud.model_mut().hdmi_enabled = true;
         assert_eq!(
             main_window_screen(&hud.storage).0,
@@ -4393,21 +3324,30 @@ mod tests {
     #[cfg(feature = "win-integration")]
     #[test]
     fn starting_the_app_again_opens_the_main_window() {
-        let (mut hud, pill, switcher) = hud_with_bar_at(false, false);
-        hud.hide_to_tray();
-        hud.drain_commands();
+        let (mut hud, switcher) = hud_with(UiModel::new_for_test());
         unsafe {
-            SendMessageW(pill, win_platform::wake_message(), None, None);
+            SendMessageW(switcher, win_platform::wake_message(), None, None);
         }
-        assert!(unsafe { IsWindowVisible(switcher) }.as_bool());
+        assert!(on_screen(switcher));
         assert_eq!(hud.drain_commands(), vec![UiCommand::OpenSwitcher]);
+        // Started again while open: what was typed stays.
+        hud.storage
+            .with_mut(|s| s.model.switcher_search.paste("word"));
+        unsafe {
+            SendMessageW(switcher, win_platform::wake_message(), None, None);
+        }
+        assert!(on_screen(switcher));
+        let typed = hud
+            .storage
+            .with_mut(|s| s.model.switcher_search.value.clone());
+        assert_eq!(typed.as_deref(), Some("word"));
         hud.close_switcher();
     }
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn the_title_row_drags_the_main_window_and_the_bar_stays() {
-        let (mut hud, pill, switcher) = hud_with_bar_at(false, false);
+    fn the_title_row_drags_the_main_window() {
+        let (mut hud, switcher) = hud_with(UiModel::new_for_test());
         hud.open_switcher();
         let rc = window_rect(switcher);
         // The empty part of the title row drags the window; a tab and the list do not.
@@ -4417,7 +3357,6 @@ mod tests {
         };
         let scale = unsafe { (*hud.storage.inner.get()).switcher.scale };
         let px = |v: f32| (v * scale) as i32;
-        let bar = window_rect(pill);
         assert_eq!(
             hit(rc.left + px(6.0), rc.top + px(22.0)),
             HTCAPTION as isize
@@ -4447,18 +3386,16 @@ mod tests {
             )
             .expect("SetWindowPos");
         }
-        // It stays where it was put while open; the bar has its own place.
+        // It stays where it was put while open.
         hud.invalidate_all();
         let moved = window_rect(switcher);
         assert_eq!((moved.left, moved.top), (rc.left + 60, rc.top + 24));
-        hud.close_switcher();
-        assert_eq!(window_rect(pill), bar);
     }
 
     #[cfg(feature = "win-integration")]
     #[test]
     fn the_wheel_scrolls_the_switcher_list() {
-        let (mut hud, _, switcher) = hud_with_bar_at(false, false);
+        let (mut hud, switcher) = hud_with(UiModel::new_for_test());
         let entry = hud.model().windows[0].clone();
         hud.model_mut().windows = (0..40)
             .map(|i| {
@@ -4497,22 +3434,6 @@ mod tests {
         wheel(50);
         assert_eq!(hud.model().scroll_y, 0.0);
         hud.close_switcher();
-    }
-
-    #[cfg(feature = "win-integration")]
-    #[test]
-    fn the_main_window_opened_from_the_tray_folds_into_the_bar() {
-        let (mut hud, pill, switcher) = hud_with_bar_at(true, true);
-        hud.hide_to_tray();
-        hud.open_switcher();
-        assert!(unsafe { IsWindowVisible(switcher) }.as_bool());
-        assert_eq!(window_alpha(pill), 0);
-        hud.close_switcher();
-        assert!(unsafe { IsWindowVisible(pill) }.as_bool());
-        assert_eq!(
-            window_alpha(pill),
-            opacity_alpha(hud.model().pill_opacity())
-        );
     }
 
     #[cfg(feature = "win-integration")]
@@ -4590,10 +3511,7 @@ mod tests {
         }
         let open = unsafe { (*hud.storage.inner.get()).active_menu.is_some() };
         assert!(open, "the list opens");
-        assert!(
-            unsafe { IsWindowVisible(sw_hwnd) }.as_bool(),
-            "the window stays open under its list"
-        );
+        assert!(on_screen(sw_hwnd), "the window stays open under its list");
         // Picking "Pure black" (third option) saves it.
         unsafe {
             let s = &*hud.storage.inner.get();
@@ -4610,258 +3528,28 @@ mod tests {
 
     #[cfg(feature = "win-integration")]
     #[test]
-    fn hovering_a_bar_icon_shows_its_hint_under_it() {
+    fn hovering_an_icon_shows_its_hint_under_it() {
         let mut model = UiModel::new_for_test();
         model.config.hotkeys.toggle_curtain = "Ctrl+Alt+B".into();
-        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
-        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        hud.show_pill();
-        let (pill, pip, cover) = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            let cover = s
-                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
-                .into_iter()
-                .find(|r| r.target == Target::PillCurtain)
-                .expect("cover button")
-                .rect;
-            (s.pill.hwnd, s.pip.hwnd, cover)
-        };
-        let lp = |x: f32, y: f32| {
-            LPARAM((((y as i32) & 0xFFFF) << 16) as isize | ((x as i32) & 0xFFFF) as isize)
-        };
-        unsafe {
-            SendMessageW(
-                pill,
-                WM_MOUSEMOVE,
-                None,
-                Some(lp(
-                    cover.x + cover.width / 2.0,
-                    cover.y + cover.height / 2.0,
-                )),
-            );
-        }
-        let tip = hud.model().pill_tooltip().expect("a hint");
+        let (mut hud, switcher) = hud_with(model);
+        hud.open_switcher();
+        let hint = unsafe { (*hud.storage.inner.get()).hint.hwnd };
+        let cover = middle_of(&hud, Target::PillCurtain);
+        unsafe { SendMessageW(switcher, WM_MOUSEMOVE, None, Some(cover)) };
+        let tip = hud.model().button_hint().expect("a hint");
         assert!(tip.contains("Ctrl+Alt+B"), "{tip}");
-        assert!(unsafe { IsWindowVisible(pip).as_bool() }, "the hint shows");
-        let (mut bar, mut hint) = (RECT::default(), RECT::default());
-        unsafe {
-            let _ = GetWindowRect(pill, &mut bar);
-            let _ = GetWindowRect(pip, &mut hint);
-        }
-        let hint_cx = (hint.left + hint.right) / 2;
-        let btn_cx = bar.left + (cover.x + cover.width / 2.0) as i32;
-        assert!((hint_cx - btn_cx).abs() <= 2, "centered under the button");
-        assert!(hint.bottom - hint.top < 60, "a small hint, not the preview");
+        assert!(on_screen(hint), "the hint shows");
+        let (win, rc) = (window_rect(switcher), window_rect(hint));
+        let btn_cx = win.left + (cover.0 & 0xFFFF) as i32;
+        assert!(((rc.left + rc.right) / 2 - btn_cx).abs() <= 2, "centred");
+        assert!(
+            rc.top > win.top + (cover.0 >> 16) as i32,
+            "under the button"
+        );
 
         // Off the icons (on the grip), the hint goes away.
-        unsafe {
-            SendMessageW(pill, WM_MOUSEMOVE, None, Some(lp(6.0, cover.y + 4.0)));
-        }
-        assert!(!unsafe { IsWindowVisible(pip).as_bool() }, "the hint hides");
-    }
-
-    #[cfg(feature = "win-integration")]
-    #[test]
-    fn clicking_the_bar_gear_opens_the_settings_window() {
-        let model = UiModel::new_for_test();
-        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
-        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        hud.show_pill();
-        let (pill, switcher, gear) = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            let gear = s
-                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
-                .into_iter()
-                .find(|r| r.target == Target::PillSettings)
-                .expect("gear")
-                .rect;
-            (s.pill.hwnd, s.switcher.hwnd, gear)
-        };
-        let lp = LPARAM(
-            (((gear.y + gear.height / 2.0) as i32 & 0xFFFF) << 16) as isize
-                | ((gear.x + gear.width / 2.0) as i32 & 0xFFFF) as isize,
-        );
-        unsafe {
-            SendMessageW(pill, WM_LBUTTONDOWN, None, Some(lp));
-            SendMessageW(pill, WM_LBUTTONUP, None, Some(lp));
-        }
-        let cmds = hud.drain_commands();
-        assert!(cmds.contains(&UiCommand::OpenControlCenter), "{cmds:?}");
-        assert!(unsafe { IsWindowVisible(switcher) }.as_bool());
-        assert!(hud.model().settings_open);
-        assert_eq!(window_alpha(pill), 0, "the bar gives way");
-    }
-
-    #[cfg(feature = "win-integration")]
-    #[test]
-    #[ignore = "manual: moves the real mouse and clicks"]
-    fn a_real_click_on_the_bar_gear_leaves_the_settings_window_open() {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-            MOUSEINPUT,
-        };
-        use windows::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, PeekMessageW, SetCursorPos, TranslateMessage, MSG, PM_REMOVE,
-        };
-        let pump = |ms: u64| {
-            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-            while std::time::Instant::now() < end {
-                let mut msg = MSG::default();
-                unsafe {
-                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        };
-        let mut model = UiModel::new_for_test();
-        // As in the live app: see-through.
-        model.config.general.pill_opacity = 85;
-        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
-        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        hud.show_pill();
-        pump(300);
-        let (pill, switcher, gear) = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            let gear = s
-                .layout_rects_for_hwnd(SurfaceKind::FloatingPill)
-                .into_iter()
-                .find(|r| r.target == Target::PillSettings)
-                .expect("gear")
-                .rect;
-            (s.pill.hwnd, s.switcher.hwnd, gear)
-        };
-        let mut rc = RECT::default();
-        unsafe { GetWindowRect(pill, &mut rc) }.expect("GetWindowRect");
-        let x = rc.left + (gear.x + gear.width / 2.0) as i32;
-        let y = rc.top + (gear.y + gear.height / 2.0) as i32;
-        let click = |flags| INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        };
-        unsafe {
-            SetCursorPos(x, y).expect("SetCursorPos");
-        }
-        pump(150);
-        // A hand-speed click: the button stays down for a moment.
-        unsafe {
-            SendInput(
-                &[click(MOUSEEVENTF_LEFTDOWN)],
-                std::mem::size_of::<INPUT>() as i32,
-            );
-        }
-        pump(80);
-        unsafe {
-            SendInput(
-                &[click(MOUSEEVENTF_LEFTUP)],
-                std::mem::size_of::<INPUT>() as i32,
-            );
-        }
-        pump(600);
-        let cmds = hud.drain_commands();
-        eprintln!("commands after one real click: {cmds:?}");
-        assert!(
-            unsafe { IsWindowVisible(switcher) }.as_bool() && hud.model().settings_open,
-            "the settings stay open: {cmds:?}"
-        );
-    }
-
-    #[cfg(feature = "win-integration")]
-    #[test]
-    fn dragging_the_opacity_slider_previews_it_on_the_bar() {
-        let (mut hud, pill, switcher) = hud_with_bar_at(false, false);
-        let bar = window_rect(pill);
-        hud.show_control_center();
-        hud.model_mut().tab = crate::model::ControlCenterTab::Display;
-        let slider = unsafe { &*hud.storage.inner.get() }
-            .layout_rects_for_hwnd(SurfaceKind::QuickSwitcher)
-            .into_iter()
-            .find(|r| r.target == Target::DisplayPillOpacitySlider)
-            .expect("opacity slider rect")
-            .rect;
-        let send = |msg: u32, x: f32| unsafe {
-            let (x, y) = (x as i32, (slider.y + slider.height / 2.0) as i32);
-            let at = LPARAM(((y & 0xFFFF) << 16) as isize | (x & 0xFFFF) as isize);
-            SendMessageW(switcher, msg, None, Some(at));
-        };
-        assert_eq!(window_alpha(pill), 0);
-        send(WM_LBUTTONDOWN, slider.x + 1.0);
-        assert_eq!(
-            window_alpha(pill),
-            opacity_alpha(30),
-            "the bar shows the value at once"
-        );
-        assert_eq!(window_rect(pill), bar, "at its own place");
-        assert_eq!(window_alpha(switcher), 255, "the settings stay solid");
-        send(WM_MOUSEMOVE, slider.x + slider.width / 2.0);
-        let mid = window_alpha(pill);
-        assert!(
-            mid > opacity_alpha(30) && mid < 255,
-            "follows the pointer: {mid}"
-        );
-        send(WM_LBUTTONUP, slider.x + slider.width / 2.0);
-        assert_eq!(window_alpha(pill), 0, "out of sight again");
-        let saved = hud.drain_commands().into_iter().any(|c| {
-            matches!(c, UiCommand::SaveConfig(cfg) if opacity_alpha(cfg.general.pill_opacity) == mid)
-        });
-        assert!(saved, "the value is saved");
-        hud.close_switcher();
-    }
-
-    #[cfg(feature = "win-integration")]
-    #[test]
-    fn pip_flyout_stays_hidden_while_switcher_is_open() {
-        let model = UiModel::new_for_test();
-        let theme = Theme::dark([0x4C, 0xC2, 0xFF, 0xFF]);
-        let mut hud = HudWindowSet::create(model, theme).expect("HudWindowSet::create");
-        let (pill_hwnd, pip_hwnd) = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            (s.pill.hwnd, s.pip.hwnd)
-        };
-        hud.show_pill();
-        let dot = {
-            let s = unsafe { &*hud.storage.inner.get() };
-            s.layout_rects_for_hwnd(SurfaceKind::FloatingPill)
-                .into_iter()
-                .find(|r| r.target == Target::PillStatusDot)
-                .expect("pill status dot rect")
-        };
-        let (x, y) = (
-            (dot.rect.x + dot.rect.width / 2.0) as i32,
-            (dot.rect.y + dot.rect.height / 2.0) as i32,
-        );
-        let hover_dot = || unsafe {
-            SendMessageW(
-                pill_hwnd,
-                WM_MOUSEMOVE,
-                None,
-                Some(LPARAM(
-                    ((y & 0xFFFF) << 16) as isize | (x & 0xFFFF) as isize,
-                )),
-            );
-        };
-        let pip_visible = || unsafe { IsWindowVisible(pip_hwnd).as_bool() };
-
-        // The pointer stays on the pill's status dot after "Chọn cửa sổ…" opens the switcher:
-        // the next mouse move must not bring the PiP flyout back over the search box.
-        hud.open_switcher();
-        hover_dot();
-        assert!(
-            !pip_visible(),
-            "PiP flyout shown over the open Quick Switcher"
-        );
-
-        // Once the switcher is closed, hovering the dot shows the flyout again.
-        hud.close_switcher();
-        hover_dot();
-        assert!(pip_visible());
+        unsafe { SendMessageW(switcher, WM_MOUSEMOVE, None, Some(LPARAM(6 << 16 | 6))) };
+        assert!(!on_screen(hint), "the hint hides");
     }
 
     #[cfg(feature = "win-integration")]
@@ -4887,7 +3575,7 @@ mod tests {
             .into_iter()
             .map(|id| HWND(id.0 as usize as *mut c_void))
             .collect();
-        assert!(hwnds.len() >= 5, "expected at least 5 HUD windows");
+        assert!(hwnds.len() >= 4, "expected at least 4 HUD windows");
         assert!(hwnds.contains(&cc_hwnd));
 
         // Every HUD window must enforce WDA_EXCLUDEFROMCAPTURE.
@@ -4948,14 +3636,7 @@ mod tests {
             }
         }
 
-        // Exercise PiP visibility, pill position, show/hide, and real WM_PAINT + Alt-chord recording.
-        assert!(!hud.is_pip_visible());
-        let pos = hud.pill_logical_position();
-        assert!(pos[0] >= 0 && pos[1] >= 0);
-        hud.show_pill();
         hud.show_control_center();
-        assert!(!hud.is_pip_visible());
-        hud.set_pip_frame(Some(vec![128u8; 240 * 135 * 4]));
 
         // Trigger real WM_PAINT on every window (verifies DibSurface clear + redraw + blit).
         unsafe {
@@ -4992,16 +3673,10 @@ mod tests {
         hud.open_switcher();
         assert!(matches!(hud.model().dialog, DialogState::None));
         hud.invalidate_all();
-        hud.close_switcher();
-        assert!(!hud.is_pip_visible());
 
-        // The bar is always on top.
-        let pill_hwnd = unsafe { &*hud.storage.inner.get() }.pill.hwnd;
-        assert!(hud.is_pill_visible());
-        let ex = unsafe { GetWindowLongW(pill_hwnd, GWL_EXSTYLE) as u32 };
+        // The main window is always on top.
+        let ex = unsafe { GetWindowLongW(switcher_hwnd, GWL_EXSTYLE) as u32 };
         assert_ne!(ex & WS_EX_TOPMOST.0, 0);
-        hud.hide_pill();
-        assert!(!hud.is_pill_visible());
 
         // set_exclude_from_capture(false) switches visible HUD windows to WDA_NONE at once but
         // defers hidden ones until they are next shown: re-applying WDA_NONE to a hidden window
@@ -5020,7 +3695,7 @@ mod tests {
         }
         hud.set_exclude_from_capture(false);
         for &hwnd in &hwnds {
-            if unsafe { IsWindowVisible(hwnd).as_bool() } {
+            if on_screen(hwnd) {
                 assert_eq!(
                     affinity_of(hwnd),
                     0,
@@ -5034,6 +3709,7 @@ mod tests {
                 );
             }
         }
+        hud.close_switcher();
         assert!(!unsafe { IsWindowVisible(cc_hwnd).as_bool() });
         hud.model_mut().dialog = DialogState::CloseTeamsConfirm;
         hud.show_dialog(0);
@@ -5108,14 +3784,6 @@ mod tests {
         assert!(!listed_title_is_current(Some("OTP 123456"), "Notes"));
         assert!(!listed_title_is_current(None, "Notes"));
         assert!(listed_title_is_current(Some(""), ""));
-    }
-
-    #[test]
-    fn output_frames_repaint_the_pip_unless_the_live_thumbnail_covers_it() {
-        assert!(!pip_frame_needs_repaint(Some(PreviewState::Live)));
-        assert!(pip_frame_needs_repaint(None));
-        assert!(pip_frame_needs_repaint(Some(PreviewState::Unavailable)));
-        assert!(pip_frame_needs_repaint(Some(PreviewState::PrivacyPaused)));
     }
 
     /// Samples a screen point until `ok` holds or a second passes, without pumping messages:
@@ -5394,52 +4062,6 @@ mod tests {
         assert_eq!(thumb(&hud), (false, Some(PreviewState::PrivacyPaused)));
 
         hud.close_switcher();
-        assert_eq!(thumb(&hud), (false, None));
-    }
-
-    #[cfg(feature = "win-integration")]
-    #[test]
-    fn pip_flyout_shows_the_recorded_window_only_while_hovered() {
-        use crate::model::RecordUiStatus;
-        use windows::Win32::Graphics::Gdi::{GetUpdateRect, UpdateWindow};
-
-        let (mut hud, source) = preview_hud(core_domain::PrivacyDecision::Allowed);
-        hud.model_mut().record_status = RecordUiStatus::Recording {
-            hwnd: WindowId(source.hwnd.0 as usize as u64),
-            title: "Red test window".to_string(),
-            elapsed_ms: 1_000,
-        };
-        hud.show_pill();
-        let pip_hwnd = unsafe { (*hud.storage.inner.get()).pip.hwnd };
-        let thumb = |hud: &HudWindowSet| {
-            let s = unsafe { &*hud.storage.inner.get() };
-            (s.pip_thumb.is_registered(), s.pip_thumb_state)
-        };
-
-        hud.model_mut().pip_hovered = true;
-        hud.invalidate_all();
-        unsafe {
-            let _ = UpdateWindow(pip_hwnd);
-        }
-        assert!(unsafe { IsWindowVisible(pip_hwnd).as_bool() });
-        assert_eq!(thumb(&hud), (true, Some(PreviewState::Live)));
-
-        // New output frames are kept but do not repaint the flyout the live thumbnail
-        // covers; the registration stays the same.
-        hud.set_pip_frame(Some(vec![0u8; 240 * 135 * 4]));
-        assert!(
-            !unsafe { GetUpdateRect(pip_hwnd, None, false) }.as_bool(),
-            "a frame must not invalidate the PiP while the live thumbnail covers it"
-        );
-        assert!(unsafe { (*hud.storage.inner.get()).pip_rgba.is_some() });
-        unsafe {
-            let _ = UpdateWindow(pip_hwnd);
-        }
-        assert_eq!(thumb(&hud), (true, Some(PreviewState::Live)));
-
-        hud.model_mut().pip_hovered = false;
-        hud.invalidate_all();
-        assert!(!unsafe { IsWindowVisible(pip_hwnd).as_bool() });
         assert_eq!(thumb(&hud), (false, None));
     }
 }

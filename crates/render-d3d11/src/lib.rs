@@ -1,7 +1,6 @@
 pub mod compositor;
 pub mod device;
 pub mod hdmi_sink;
-pub mod pip;
 pub mod shaders;
 pub mod sinks;
 pub mod teams_sink;
@@ -9,7 +8,6 @@ pub mod teams_sink;
 pub use compositor::{CurtainStyle, RenderMode, RenderPlan, SingleFit, StageCompositor};
 pub use device::D3d11Context;
 pub use hdmi_sink::HdmiSink;
-pub use pip::{PipDownsampler, PipRateLimiter, PIP_HEIGHT, PIP_WIDTH};
 pub use shaders::{compile_embedded_shaders, CompiledShaders};
 pub use sinks::{clamp_stage_client_size, clamp_stage_resolution};
 pub use teams_sink::{focus_next_app_window, TeamsStageSink};

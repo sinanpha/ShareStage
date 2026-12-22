@@ -5,10 +5,9 @@ use core_domain::{
 };
 use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 use ui_hud::{
-    compute_control_center_layout, compute_pill_layout, compute_pip_layout,
-    compute_switcher_layout, model::RecordConfirm, paint_dialog_alone, paint_floating_pill,
-    paint_pip_flyout, paint_quick_switcher, ControlCenterTab, DialogState, PipFrameRef,
-    RecordUiStatus, SwitcherMode, Theme, UiModel,
+    compute_control_center_layout, compute_switcher_layout, model::RecordConfirm,
+    paint_dialog_alone, paint_quick_switcher, ControlCenterTab, DialogState, RecordUiStatus,
+    SwitcherMode, Theme, UiModel,
 };
 
 const DARK_ACCENT: [u8; 4] = [0x4C, 0xC2, 0xFF, 0xFF];
@@ -21,35 +20,6 @@ fn sample(vi: &str, en: &str) -> String {
         Ok(l) if l != "vi" => en.to_string(),
         _ => vi.to_string(),
     }
-}
-
-fn synthetic_pip_rgba() -> Vec<u8> {
-    let mut out = Vec::with_capacity(240 * 135 * 4);
-    for y in 0..135u32 {
-        for x in 0..240u32 {
-            // Crisp synthetic presentation slide preview: dark header + two content bars + gradient.
-            let (r, g, b) = if y < 22 {
-                (28u8, 52u8, 96u8)
-            } else if (20..108).contains(&x) && (36..115).contains(&y) {
-                (238u8, 244u8, 252u8)
-            } else if (122..220).contains(&x) && (36..115).contains(&y) {
-                let gx = ((x - 122) * 180 / 98) as u8;
-                let gy = ((y - 36) * 140 / 79) as u8;
-                (
-                    40u8.saturating_add(gx / 2),
-                    120u8.saturating_add(gy / 2),
-                    210u8,
-                )
-            } else {
-                let r = (24 + (x * 40 / 239)) as u8;
-                let g = (32 + (y * 45 / 134)) as u8;
-                let b = (56 + (x * 60 / 239)) as u8;
-                (r, g, b)
-            };
-            out.extend_from_slice(&[r, g, b, 255]);
-        }
-    }
-    out
 }
 
 fn composite_over_fallback(fg: &Pixmap, bg_rgba: [u8; 4]) -> Pixmap {
@@ -130,13 +100,6 @@ fn dump_png() {
     }
     ui_hud::text::record_truncations();
 
-    let pip_rgba = synthetic_pip_rgba();
-    let pip = PipFrameRef {
-        width: 240,
-        height: 135,
-        rgba: &pip_rgba,
-    };
-
     let themes = [
         ("dark", Theme::dark(DARK_ACCENT)),
         ("light", Theme::light(LIGHT_ACCENT)),
@@ -198,9 +161,10 @@ fn dump_png() {
                 );
             }
 
-            // Floating Pill (AutoShielded, Live, Standby).
+            // The title row's buttons while something needs a decision.
             {
                 let mut m = populated_model();
+                m.switcher_open = true;
                 m.stage_state = StageState::AutoShielded {
                     previous: LiveLayout::Single(SlotState {
                         hwnd: WindowId(102),
@@ -212,108 +176,12 @@ fn dump_png() {
                     rule_id: RuleId::TitleRegex(0),
                     rule_label: "Gmail".to_string(),
                 };
-                let (pw, ph, rects) = compute_pill_layout(&m, scale);
-                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
-                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
-                    &out_dir.join(format!("pill-{theme_name}-{scale_name}.png")),
-                    &out,
-                );
-            }
-            {
-                let mut m = populated_model();
-                m.hdmi_enabled = false;
-                m.teams_enabled = true;
-                let (pw, ph, rects) = compute_pill_layout(&m, scale);
-                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
-                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
-                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
-                save_png_rgba(
-                    &out_dir.join(format!("pill_live-{theme_name}-{scale_name}.png")),
-                    &out,
-                );
-            }
-            {
-                let m = UiModel::new_for_test();
-                let (pw, ph, rects) = compute_pill_layout(&m, scale);
-                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
-                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
-                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
-                save_png_rgba(
-                    &out_dir.join(format!("pill_standby-{theme_name}-{scale_name}.png")),
-                    &out,
-                );
-            }
-            // While recording, with the bar's mic button on and off.
-            for (mic_on, name) in [
-                (true, "pill_recording_mic_on_lit"),
-                (false, "pill_recording_mic_off"),
-            ] {
-                let mut m = populated_model();
-                m.config.recording.capture_mic = mic_on;
-                m.record_status = RecordUiStatus::Recording {
-                    hwnd: WindowId(101),
-                    title: sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel"),
-                    elapsed_ms: 205_000,
-                };
-                let (pw, ph, rects) = compute_pill_layout(&m, scale);
-                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
-                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
-                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
-                save_png_rgba(
-                    &out_dir.join(format!("{name}-{theme_name}-{scale_name}.png")),
-                    &out,
-                );
-            }
-            {
-                let mut m = populated_model();
-                m.record_status = RecordUiStatus::AutoPausedPrivacy {
-                    hwnd: WindowId(101),
-                    title: sample("Bao_cao_Q4.xlsx - Excel", "Q4_Report.xlsx - Excel"),
-                    elapsed_ms: 205_000,
-                    rule_label: "zalo.exe".to_string(),
-                };
-                let (pw, ph, rects) = compute_pill_layout(&m, scale);
-                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
-                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
-                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
-                save_png_rgba(
-                    &out_dir.join(format!("pill_record_paused-{theme_name}-{scale_name}.png")),
-                    &out,
-                );
-            }
-            {
-                let mut m = populated_model();
-                m.record_status = RecordUiStatus::Saved {
-                    path: std::path::PathBuf::from(r"C:\Users\Demo\Videos\ShareStage\demo.mp4"),
-                };
-                let (pw, ph, rects) = compute_pill_layout(&m, scale);
-                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
-                paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
-                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
-                save_png_rgba(
-                    &out_dir.join(format!("pill_record_saved-{theme_name}-{scale_name}.png")),
-                    &out,
-                );
-            }
-
-            // Live PiP Flyout.
-            {
-                let (pw, ph, _) = compute_pip_layout(scale);
-                let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
-                paint_pip_flyout(
-                    &mut fg.as_mut(),
-                    ui_hud::strings::PIP_OUTPUT_BOTH.get(),
-                    Some(pip),
-                    &theme,
-                    true,
-                    scale,
-                    None,
-                );
-                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
-                save_png_rgba(
-                    &out_dir.join(format!("pip-{theme_name}-{scale_name}.png")),
+                    &out_dir.join(format!("switcher_shielded-{theme_name}-{scale_name}.png")),
                     &out,
                 );
             }

@@ -248,8 +248,6 @@ define_strings! {
     DISPLAY_HDMI_TOPMOST_TITLE = "Luôn nổi trên thanh tác vụ màn phụ" | "Stay above the taskbar on the second display" | "在副屏任务栏上方显示" | "サブディスプレイのタスクバーより前面に表示" | "보조 디스플레이 작업 표시줄 위에 표시";
     DISPLAY_HDMI_TOPMOST_DESC = "Giữ màn chiếu HDMI không bị thanh tác vụ che khuất" | "The taskbar never covers the projector" | "任务栏不会遮挡投影画面" | "HDMI の表示がタスクバーに隠れないようにします" | "작업 표시줄이 발표 화면을 가리지 않음";
     DISPLAY_CURTAIN_STYLE_TITLE = "Kiểu màn che riêng tư" | "Privacy curtain style" | "隐私幕布样式" | "プライバシーカーテンのスタイル" | "가림 화면 스타일";
-    DISPLAY_PILL_OPACITY_TITLE = "Độ đậm của thanh nổi" | "Floating bar opacity" | "浮动栏不透明度" | "フローティングバーの不透明度" | "플로팅 바 불투명도";
-    DISPLAY_PILL_OPACITY_DESC = "Kéo để chỉnh độ trong" | "Drag to adjust" | "拖动调整透明度" | "ドラッグで透明度を調整" | "끌어서 투명도 조절";
     DISPLAY_CURTAIN_MIDNIGHT = "Xanh đêm" | "Midnight blue" | "午夜蓝" | "ミッドナイトブルー" | "미드나이트 블루";
     DISPLAY_CURTAIN_SLATE = "Màn chờ tối dịu" | "Soft dark screen" | "柔和深色" | "落ち着いたダーク" | "부드러운 어두운 화면";
     DISPLAY_CURTAIN_BLACK = "Đen thuần" | "Pure black" | "纯黑" | "真っ黒" | "완전한 검정";
@@ -272,23 +270,11 @@ define_strings! {
     SETTINGS_ABOUT_TITLE = "Thông tin ứng dụng" | "About" | "关于" | "バージョン情報" | "정보";
     SETTINGS_PRIVACY_PLEDGE = "Không kết nối mạng, không thu thập dữ liệu, không lưu ảnh màn hình" | "No network, no data collection, no screenshots stored" | "不联网、不收集数据、不保存截图" | "ネット接続なし、データ収集なし、スクリーンショット保存なし" | "네트워크 없음, 데이터 수집 없음, 스크린샷 저장 없음";
 
-    // Floating Control Pill & Live PiP Flyout
-    PILL_STANDBY = "Sẵn sàng chiếu" | "Ready to present" | "准备演示" | "準備完了" | "발표 준비됨";
-    PILL_PICK_WINDOW = "Chọn cửa sổ…" | "Pick a window…" | "选择窗口…" | "ウィンドウを選択…" | "창 선택…";
-    PILL_LIVE_PREFIX = "Đang chiếu" | "Presenting" | "正在演示" | "表示中" | "발표 중";
-    PILL_RECORDING_TEMPLATE = "Đang quay: {title}" | "Recording: {title}" | "正在录制：{title}" | "録画中: {title}" | "녹화 중: {title}";
+    // Stage and recording states, buttons and hover hints
     PREVIEW_MINIMIZED = "Cửa sổ đang thu nhỏ" | "Window is minimized" | "窗口已最小化" | "ウィンドウは最小化されています" | "창이 최소화됨";
     PREVIEW_UNAVAILABLE = "Không xem trước được" | "Preview unavailable" | "无法预览" | "プレビューできません" | "미리 볼 수 없음";
     PREVIEW_PRIVACY_PAUSED = "Đã tạm dừng vì riêng tư" | "Paused for privacy" | "因隐私已暂停" | "プライバシーのため一時停止" | "개인정보 보호로 일시 중지됨";
-    PILL_FROZEN = "Đang đóng băng" | "Frozen" | "已冻结" | "一時停止中" | "고정됨";
-    PILL_CURTAIN = "Đang che màn" | "Screen covered" | "屏幕已遮挡" | "画面を隠しています" | "화면 가림";
-    PILL_SHORT_SOFT_MINIMIZED = "Đang giữ hình" | "Holding frame" | "保留画面" | "画面を保持" | "화면 유지";
-    PILL_SHORT_AUTO_SHIELDED = "Đã tự che" | "Auto-covered" | "已自动遮挡" | "自動で非表示" | "자동 가림";
-    PILL_SHIELD_HINT = "Đã tự che vì phát hiện tab nhạy cảm — chuyển tab khác rồi chọn Tiếp tục" | "Covered automatically: a sensitive window was detected — switch away, then choose Resume" | "检测到敏感窗口，已自动遮挡 — 切换到其他窗口后选择“继续”" | "機密ウィンドウを検出したため自動で隠しました — 別のウィンドウに切り替えてから「再開」を選択" | "민감한 창이 감지되어 자동으로 가렸습니다 — 다른 창으로 전환한 뒤 재개를 선택하세요";
-    PILL_BTN_SWITCH = "Đổi" | "Switch" | "切换" | "切替" | "전환";
-    PILL_BTN_FREEZE = "Đóng băng" | "Freeze" | "冻结" | "一時停止" | "고정";
     PILL_BTN_RESUME = "Tiếp tục" | "Resume" | "继续" | "再開" | "재개";
-    PILL_BTN_CURTAIN = "Che" | "Cover" | "遮挡" | "隠す" | "가림";
     PILL_BTN_HDMI = "HDMI" | "HDMI" | "HDMI" | "HDMI" | "HDMI";
     PILL_BTN_TEAMS = "Meet" | "Meet" | "Meet" | "Meet" | "Meet";
     TIP_FREEZE = "Đóng băng khung hình" | "Freeze the picture" | "冻结画面" | "画面を一時停止" | "화면 고정";
@@ -296,34 +282,17 @@ define_strings! {
     TIP_COVER = "Che màn hình đang chiếu" | "Cover the presented screen" | "遮挡演示画面" | "表示中の画面を隠す" | "발표 화면 가리기";
     TIP_UNCOVER = "Mở màn che" | "Remove the cover" | "取消遮挡" | "カーテンを開ける" | "가림 해제";
     TIP_MINIMIZE = "Thu nhỏ" | "Minimize" | "最小化" | "最小化" | "최소화";
-    TIP_FOLD = "Thu về thanh nhỏ" | "Fold into the small bar" | "收起为小工具栏" | "小さいバーにたたむ" | "작은 바로 접기";
     TIP_PIN_WINDOW = "Ghim lên đầu danh sách" | "Pin to the top of the list" | "置顶到列表顶部" | "リストの先頭にピン留め" | "목록 맨 위에 고정";
     TIP_UNPIN_WINDOW = "Bỏ ghim" | "Unpin" | "取消置顶" | "ピン留めを外す" | "고정 해제";
     TIP_HIDE_APP = "Ẩn ứng dụng này xuống mục riêng tư" | "Move this app to the private list" | "将此应用移到私密列表" | "このアプリを非公開リストへ移動" | "이 앱을 비공개 목록으로 이동";
     TIP_HIDE_TO_TRAY = "Ẩn xuống khay hệ thống" | "Hide to the system tray" | "隐藏到系统托盘" | "システムトレイに隠す" | "시스템 트레이로 숨기기";
-    PILL_BTN_SETTINGS = "Cài đặt" | "Settings" | "设置" | "設定" | "설정";
     PILL_RECORD_PAUSED = "Tạm dừng" | "Paused" | "已暂停" | "一時停止" | "일시 중지";
     PILL_RECORD_FINALIZING = "Đang lưu" | "Saving" | "保存中" | "保存中" | "저장 중";
     PILL_RECORD_SAVED_OPEN = "Mở thư mục" | "Open folder" | "打开文件夹" | "フォルダーを開く" | "폴더 열기";
-    TIP_RECORD_ACTIVE = "Đang quay cửa sổ — bấm để mở bảng quay" | "Recording window — click to open recording controls" | "正在录制窗口 — 点击打开录制面板" | "ウィンドウを録画中 — クリックで録画パネルを開く" | "창 녹화 중 — 클릭하여 녹화 패널 열기";
-    TIP_RECORD_PAUSED = "Đang tạm dừng vì phát hiện nội dung riêng tư" | "Paused automatically for a private window title" | "检测到私密窗口标题，已自动暂停录制" | "非公開のウィンドウタイトルを検出したため自動一時停止中" | "비공개 창 제목이 감지되어 자동으로 일시 중지됨";
-    TIP_RECORD_USER_PAUSED = "Đang tạm dừng — bấm để mở bảng quay" | "Recording paused — click to open recording controls" | "录制已暂停 — 点击打开录制面板" | "録画を一時停止中 — クリックで録画パネルを開く" | "녹화 일시 중지됨 — 클릭하여 녹화 패널 열기";
-    TIP_RECORD_FINALIZING = "Đang hoàn tất và lưu file MP4" | "Finalizing and saving the MP4 file" | "正在完成并保存 MP4 文件" | "MP4 ファイルを仕上げて保存中" | "MP4 파일을 마무리하고 저장하는 중";
     RECORD_PAUSE = "Tạm dừng" | "Pause" | "暂停" | "一時停止" | "일시 중지";
     RECORD_RESUME = "Tiếp tục" | "Resume" | "继续" | "再開" | "계속";
-    PILL_RECORD_PAUSED_TEMPLATE = "Tạm dừng: {title}" | "Paused: {title}" | "已暂停：{title}" | "一時停止中: {title}" | "일시 중지됨: {title}";
     SWITCHER_RECORD_USER_PAUSED_TEMPLATE = "Tạm dừng · {elapsed} · {title}" | "Paused · {elapsed} · {title}" | "已暂停 · {elapsed} · {title}" | "一時停止中 · {elapsed} · {title}" | "일시 중지됨 · {elapsed} · {title}";
-    TIP_RECORD_PAUSE = "Tạm dừng quay" | "Pause recording" | "暂停录制" | "録画を一時停止" | "녹화 일시 중지";
-    TIP_RECORD_RESUME = "Quay tiếp" | "Resume recording" | "继续录制" | "録画を再開" | "녹화 계속";
-    TIP_RECORD_STOP = "Dừng quay" | "Stop recording" | "停止录制" | "録画を停止" | "녹화 중지";
-    TIP_MIC_TURN_OFF = "Mic đang bật · bấm để tắt" | "Mic is on · click to turn off" | "麦克风已开启 · 点击关闭" | "マイクはオンです · クリックでオフ" | "마이크 켜짐 · 눌러서 끄기";
-    TIP_MIC_TURN_ON = "Mic đang tắt · bấm để bật" | "Mic is off · click to turn on" | "麦克风已关闭 · 点击开启" | "マイクはオフです · クリックでオン" | "마이크 꺼짐 · 눌러서 켜기";
-    PIP_OUTPUT_BOTH = "Đang phát tới HDMI và Meet" | "Presenting to HDMI and Meet" | "正在输出到 HDMI 和 Meet" | "HDMI と Meet に出力中" | "HDMI와 Meet로 출력 중";
-    PIP_OUTPUT_HDMI = "Đang phát tới HDMI" | "Presenting to HDMI" | "正在输出到 HDMI" | "HDMI に出力中" | "HDMI로 출력 중";
-    PIP_OUTPUT_TEAMS = "Đang phát tới Meet" | "Presenting to Meet" | "正在输出到 Meet" | "Meet に出力中" | "Meet로 출력 중";
-    PIP_OUTPUT_NONE = "Chưa bật đầu ra trình chiếu" | "No presentation output on" | "未开启演示输出" | "出力先がオフです" | "켜진 발표 출력 없음";
     SWITCHER_MEET_NEXT_TEMPLATE = "Bước tiếp: vào Meet/Teams bấm Chia sẻ màn hình → chọn “{window}”" | "Next: in Meet or Teams, click Share screen → pick the “{window}” window" | "下一步：在 Meet 或 Teams 中点击共享屏幕 → 选择“{window}”窗口" | "次へ：Meet や Teams で画面を共有 → 「{window}」ウィンドウを選択" | "다음: Meet·Teams에서 화면 공유 → '{window}' 창 선택";
-    PIP_UNAVAILABLE = "Xem trước tạm tắt khi ở màn chờ" | "Preview paused while on standby" | "待机时暂停预览" | "待機中はプレビューを停止" | "대기 중에는 미리 보기 일시 중지";
 
     // Spotlight Quick Switcher
     SWITCHER_SEARCH_PLACEHOLDER = "Tìm cửa sổ cần chiếu…" | "Search for a window to present…" | "搜索要演示的窗口…" | "表示するウィンドウを検索…" | "발표할 창 검색…";
@@ -468,11 +437,6 @@ pub fn privacy_blocklist_desc(apps: usize) -> String {
     PRIVACY_BLOCKLIST_DESC_TEMPLATE.replace("{apps}", &apps.to_string())
 }
 
-/// Formats the Floating Pill live source label (`"Đang chiếu: {title}"`).
-pub fn pill_now_presenting(title: &str) -> String {
-    format!("{}: {title}", PILL_LIVE_PREFIX.get())
-}
-
 /// Formats the Quick Switcher locked privacy section header.
 pub fn switcher_locked_section(count: usize) -> String {
     SWITCHER_LOCKED_SECTION_TEMPLATE.replace("{n}", &count.to_string())
@@ -545,16 +509,6 @@ pub fn switcher_recording_status(title: &str, elapsed: &str) -> String {
     format_title_elapsed(SWITCHER_RECORD_STATUS_TEMPLATE.get(), title, elapsed)
 }
 
-/// Formats the bar's recording label (`"Đang quay: {title}"`).
-pub fn pill_recording_label(title: &str) -> String {
-    PILL_RECORDING_TEMPLATE.replace("{title}", title)
-}
-
-/// Formats the bar's label while the user has paused (`"Tạm dừng: {title}"`).
-pub fn pill_record_paused_label(title: &str) -> String {
-    PILL_RECORD_PAUSED_TEMPLATE.replace("{title}", title)
-}
-
 /// Formats the Record-tab status line while the user has paused.
 pub fn switcher_record_user_paused_status(title: &str, elapsed: &str) -> String {
     format_title_elapsed(SWITCHER_RECORD_USER_PAUSED_TEMPLATE.get(), title, elapsed)
@@ -583,24 +537,13 @@ mod tests {
     fn preview_strings_exist_in_every_language() {
         for lang in Lang::ALL {
             for t in [
-                &PILL_RECORDING_TEMPLATE,
                 &PREVIEW_MINIMIZED,
                 &PREVIEW_UNAVAILABLE,
                 &PREVIEW_PRIVACY_PAUSED,
             ] {
                 assert!(!t.in_lang(lang).is_empty());
             }
-            assert!(PILL_RECORDING_TEMPLATE.in_lang(lang).contains("{title}"));
         }
-        assert_eq!(
-            PILL_RECORDING_TEMPLATE
-                .in_lang(Lang::Vi)
-                .replace("{title}", "Deck"),
-            "Đang quay: Deck"
-        );
-        // The language is process-wide, so only check what holds in every language.
-        let label = pill_recording_label("Deck");
-        assert!(label.contains("Deck") && !label.contains("{title}"));
     }
 
     #[test]
@@ -708,21 +651,13 @@ mod tests {
             for s in [
                 RECORD_PAUSE.in_lang(lang),
                 RECORD_RESUME.in_lang(lang),
-                PILL_RECORD_PAUSED_TEMPLATE.in_lang(lang),
                 SWITCHER_RECORD_USER_PAUSED_TEMPLATE.in_lang(lang),
-                TIP_RECORD_PAUSE.in_lang(lang),
-                TIP_RECORD_RESUME.in_lang(lang),
             ] {
                 assert!(!s.is_empty(), "{lang:?}");
             }
-            assert!(PILL_RECORD_PAUSED_TEMPLATE
-                .in_lang(lang)
-                .contains("{title}"));
         }
         assert_eq!(RECORD_PAUSE.in_lang(Lang::Vi), "Tạm dừng");
         assert_eq!(RECORD_RESUME.in_lang(Lang::Vi), "Tiếp tục");
-        assert_eq!(TIP_RECORD_PAUSE.in_lang(Lang::Vi), "Tạm dừng quay");
-        assert_eq!(TIP_RECORD_RESUME.in_lang(Lang::Vi), "Quay tiếp");
         assert_eq!(
             format_title_elapsed(
                 SWITCHER_RECORD_USER_PAUSED_TEMPLATE.in_lang(Lang::Vi),
@@ -730,12 +665,6 @@ mod tests {
                 "03:25"
             ),
             "Tạm dừng · 03:25 · Excel"
-        );
-        assert_eq!(
-            PILL_RECORD_PAUSED_TEMPLATE
-                .in_lang(Lang::Vi)
-                .replace("{title}", "Excel"),
-            "Tạm dừng: Excel"
         );
     }
 
@@ -765,7 +694,6 @@ mod tests {
         let samples = [
             version("0.1.0"),
             privacy_blocklist_desc(12),
-            pill_now_presenting("Bao_cao_Q4.xlsx"),
             switcher_locked_section(2),
             unlock_confirm_title("Zalo"),
             unlock_confirm_body("Zalo"),

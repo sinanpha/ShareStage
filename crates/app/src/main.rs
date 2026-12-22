@@ -70,9 +70,10 @@ fn main() -> ExitCode {
         );
     }
 
-    let Some(_instance_guard) =
-        win_platform::SingleInstanceGuard::acquire("Local\\ShareStage.UI", ui_hud::PILL_CLASS)
-    else {
+    let Some(_instance_guard) = win_platform::SingleInstanceGuard::acquire(
+        "Local\\ShareStage.UI",
+        ui_hud::MAIN_WINDOW_CLASS,
+    ) else {
         return ExitCode::SUCCESS;
     };
 

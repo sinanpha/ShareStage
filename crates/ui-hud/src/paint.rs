@@ -1,21 +1,19 @@
 //! Pure `tiny-skia` + `DirectWrite` WinUI 3 painter for ShareStage surfaces.
 //!
-//! Renders Control Center (5 tabs + `ContentDialog`), Floating Control Pill,
-//! Live PiP Flyout, and Spotlight Quick Switcher without mutating system theme.
+//! Renders the main window (window list, Record and Settings tabs, `ContentDialog`), its hover
+//! hint and its preview flyout without mutating system theme.
 
-use core_domain::{LiveLayout, RectF, SplitRatio, StageState};
+use core_domain::{RectF, SplitRatio, StageState};
 use tiny_skia::{BlendMode, Paint, PixmapMut, Rect, Transform};
 
 use crate::gfx::{
-    blit_rgba_rounded, fill_circle, fill_rect, fill_rounded_rect, stroke_rounded_rect,
-    stroke_rounded_rect_inset,
+    fill_circle, fill_rect, fill_rounded_rect, stroke_rounded_rect, stroke_rounded_rect_inset,
 };
 use crate::layout::{
-    compute_pip_layout, compute_switcher_layout, dialog_card_rect, nav_logical_width,
-    record_confirm_card_rect, stage_split_ratio, switcher_plan, switcher_row_parts, LayoutRect,
-    SwitcherHeading, SwitcherItem, SwitcherPlan, NAV_TOP, PILL_COMPACT_GRIP_W, PILL_COMPACT_GRIP_X,
-    SETTINGS_PAGES, SETTINGS_RECORD_BTN_W, SWITCHER_FOOTER_H, SWITCHER_GROUP_H, SWITCHER_ROW_BTN,
-    TITLEBAR_HEIGHT, TITLE_GRIP_W, TITLE_GRIP_X,
+    compute_switcher_layout, dialog_card_rect, nav_logical_width, record_confirm_card_rect,
+    stage_split_ratio, switcher_plan, switcher_row_parts, LayoutRect, SwitcherHeading,
+    SwitcherItem, SwitcherPlan, NAV_TOP, SETTINGS_PAGES, SETTINGS_RECORD_BTN_W, SWITCHER_FOOTER_H,
+    SWITCHER_GROUP_H, SWITCHER_ROW_BTN, TITLEBAR_HEIGHT, TITLE_GRIP_W, TITLE_GRIP_X,
 };
 use crate::model::{
     ControlCenterTab, DialogState, PickerWindowEntry, RecordUiStatus, SwitcherMode, Target,
@@ -72,7 +70,6 @@ const GLYPH_MINIMIZE: char = '\u{E921}';
 const GLYPH_CLOSE: char = '\u{E8BB}';
 const GLYPH_PRESENT: char = '\u{E7F4}';
 const GLYPH_PRIVACY: char = '\u{EA18}';
-const GLYPH_SETTINGS: char = '\u{E713}';
 const GLYPH_SEARCH: char = '\u{E721}';
 const GLYPH_LOCK: char = '\u{E72E}';
 const GLYPH_CHEVRON_DOWN: char = '\u{E70D}';
@@ -86,14 +83,6 @@ const GLYPH_MIC: char = '\u{E720}';
 const GLYPH_LINK: char = '\u{E71B}';
 const GLYPH_CHECK: char = '\u{E73E}';
 const GLYPH_FOLDER: char = '\u{E8B7}';
-
-/// Borrowed straight-RGBA pixel slice for a live `240x135` PiP preview frame.
-#[derive(Debug, Clone, Copy)]
-pub struct PipFrameRef<'a> {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: &'a [u8],
-}
 
 #[derive(Clone, Copy)]
 struct PaintCtx<'a> {
@@ -763,24 +752,6 @@ fn draw_button(
     draw_text_centered(pm, FontFace::Regular, fs, &fitted, rect, text_color);
 }
 
-fn draw_tinted_pill(
-    pm: &mut PixmapMut<'_>,
-    cx: &PaintCtx<'_>,
-    rect: RectF,
-    bg: Rgba,
-    border: Rgba,
-    target: Target,
-) {
-    let rad = RADIUS_CONTROL * cx.scale;
-    fill_rounded_rect(pm, rect, rad, bg);
-    if cx.is_pressed(target) {
-        fill_rounded_rect(pm, rect, rad, cx.pal.pressed);
-    } else if cx.is_hovered(target) {
-        fill_rounded_rect(pm, rect, rad, cx.pal.hover);
-    }
-    stroke_rounded_rect_inset(pm, rect, rad, border);
-}
-
 fn draw_solid_colored_button_frame(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
@@ -1038,133 +1009,6 @@ fn draw_choice_card(
     );
 }
 
-/// The bar-opacity card: title and description, a slider and the value in percent.
-fn draw_opacity_slider_card(
-    pm: &mut PixmapMut<'_>,
-    cx: &PaintCtx<'_>,
-    model: &UiModel,
-    content_x: f32,
-    content_w: f32,
-    y: f32,
-) {
-    let target = Target::DisplayPillOpacitySlider;
-    let card_r = cx.snap(content_x, y, content_w, CARD_HEIGHT_DESC);
-    draw_settings_card(pm, cx, card_r, false);
-    let hit = crate::layout::pill_opacity_slider_rect(content_x, content_w, y);
-    let hit_r = cx.snap(hit.x, hit.y, hit.width, hit.height);
-    let text_x = card_r.x + cx.px(CARD_PADDING);
-    let max_w = (hit_r.x - cx.px(12.0) - text_x).max(20.0);
-    draw_card_text(
-        pm,
-        cx,
-        text_x,
-        card_r.y + card_r.height * 0.5,
-        max_w,
-        strings::DISPLAY_PILL_OPACITY_TITLE.get(),
-        Some((strings::DISPLAY_PILL_OPACITY_DESC.get(), cx.pal.text2)),
-    );
-
-    let value = model.pill_opacity();
-    let min = crate::model::PILL_OPACITY_MIN as f32;
-    let t = ((value as f32 - min) / (100.0 - min)).clamp(0.0, 1.0);
-    // Same inset as the value mapping, so the knob sits where the pointer is.
-    let inset = (hit_r.width * 0.06).min(cx.px(10.0));
-    let track_x = hit_r.x + inset;
-    let track_w = (hit_r.width - inset * 2.0).max(1.0);
-    let mid_y = hit_r.y + hit_r.height * 0.5;
-    let track_h = cx.px(4.0);
-    let track = RectF {
-        x: track_x,
-        y: mid_y - track_h * 0.5,
-        width: track_w,
-        height: track_h,
-    };
-    fill_rounded_rect(pm, track, track_h * 0.5, cx.pal.switch_off);
-    stroke_rounded_rect_inset(pm, track, track_h * 0.5, cx.pal.control_stroke);
-    let knob_x = track_x + track_w * t;
-    fill_rounded_rect(
-        pm,
-        RectF {
-            width: (knob_x - track_x).max(track_h),
-            ..track
-        },
-        track_h * 0.5,
-        cx.accent,
-    );
-    let active = cx.is_hovered(target) || cx.is_pressed(target);
-    let outer = cx.px(10.0);
-    let inner = if cx.is_pressed(target) {
-        cx.px(5.0)
-    } else if active {
-        cx.px(7.0)
-    } else {
-        cx.px(6.0)
-    };
-    fill_circle(pm, knob_x, mid_y, outer, cx.pal.control_stroke);
-    fill_circle(pm, knob_x, mid_y, outer - cx.px(1.0), cx.pal.control);
-    fill_circle(pm, knob_x, mid_y, inner, cx.accent);
-
-    let label = format!("{value}%");
-    let value_r = RectF {
-        x: hit_r.x + hit_r.width,
-        y: hit_r.y,
-        width: cx.px(crate::layout::OPACITY_VALUE_W),
-        height: hit_r.height,
-    };
-    draw_text_centered(
-        pm,
-        FontFace::Regular,
-        cx.fs(FS_BODY),
-        &label,
-        value_r,
-        cx.pal.text,
-    );
-}
-
-fn draw_pip_preview_box(
-    pm: &mut PixmapMut<'_>,
-    cx: &PaintCtx<'_>,
-    preview_r: RectF,
-    pip: Option<PipFrameRef<'_>>,
-    empty_label: &str,
-    placeholder_bg: Rgba,
-) {
-    let rad = RADIUS_CARD * cx.scale;
-    if let Some(frame) = pip {
-        blit_rgba_rounded(pm, frame.rgba, frame.width, frame.height, preview_r, rad);
-        stroke_rounded_rect_inset(pm, preview_r, rad, cx.pal.card_stroke);
-        return;
-    }
-
-    fill_rounded_rect(pm, preview_r, rad, placeholder_bg);
-    stroke_rounded_rect_inset(pm, preview_r, rad, cx.pal.card_stroke);
-    draw_glyph_centered(
-        pm,
-        cx.fs(22.0),
-        GLYPH_PRESENT,
-        preview_r.x + preview_r.width * 0.5,
-        preview_r.y + preview_r.height * 0.42,
-        cx.pal.text2,
-    );
-    let cfs = cx.fs(FS_CAPTION);
-    let fitted = fit_text(
-        FontFace::Regular,
-        cfs,
-        empty_label,
-        (preview_r.width - cx.px(16.0)).max(20.0),
-    );
-    let tw = text_width(FontFace::Regular, cfs, &fitted);
-    text_mid(
-        pm,
-        FontFace::Regular,
-        cfs,
-        preview_r.x + (preview_r.width - tw) * 0.5,
-        preview_r.y + preview_r.height * 0.72,
-        &fitted,
-        cx.pal.text2,
-    );
-}
-
 fn draw_text_input(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
@@ -1389,16 +1233,6 @@ fn draw_focus_ring(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, rects: &[LayoutRec
         height: r.height + 2.0 * g,
     };
     stroke_rounded_rect(pm, ring, rad + g, cx.pal.focus, g);
-}
-
-fn stage_dot_color(pal: &Palette, state: &StageState) -> Rgba {
-    match state {
-        StageState::Standby => pal.text3,
-        StageState::Live(_) => STATUS_LIVE,
-        StageState::Frozen { .. } => STATUS_FROZEN,
-        StageState::Curtain { .. } => pal.text2,
-        StageState::AutoShielded { .. } => pal.critical,
-    }
 }
 
 // ---------------------------------------------------------------- Control Center
@@ -1982,9 +1816,6 @@ fn paint_tab_display(
     );
     y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
-    draw_opacity_slider_card(pm, cx, model, content_x, content_w, y);
-    y += CARD_HEIGHT_DESC + SIBLING_GAP;
-
     draw_choice_card(
         pm,
         cx,
@@ -2268,96 +2099,17 @@ fn paint_content_dialog(
     }
 }
 
-// ---------------------------------------------------------------- Floating Pill
-
-/// Paints the compact Floating Control Pill.
-pub fn paint_floating_pill(
-    pm: &mut PixmapMut<'_>,
-    model: &UiModel,
-    rects: &[LayoutRect],
-    theme: &Theme,
-    has_acrylic: bool,
-    scale: f32,
-) {
-    let cx = PaintCtx::new(theme, model, scale);
-    fill_popup_backdrop(pm, &cx, has_acrylic);
-
-    paint_pill_controls(pm, &cx, model, rects);
-
-    draw_focus_ring(pm, &cx, rects);
-}
-
-/// The bar chip's text and colour: the recorded window while a recording is running or
-/// paused for privacy (whatever is on stage), otherwise the stage state.
-fn pill_status_label(model: &UiModel, pal: &Palette) -> (String, Rgba) {
-    if let Some(text) = model.recording_status_text() {
-        return (text, pal.text);
-    }
-    match &model.stage_state {
-        StageState::Standby => (strings::PILL_PICK_WINDOW.get().to_string(), pal.text2),
-        StageState::Live(LiveLayout::Single(s)) => {
-            let lbl = if !s.title.trim().is_empty() {
-                s.title.clone()
-            } else if !s.process_name.is_empty() {
-                s.process_name.clone()
-            } else {
-                strings::PILL_LIVE_PREFIX.get().to_string()
-            };
-            (lbl, pal.text)
-        }
-        StageState::Live(LiveLayout::Split { a, b, .. }) => {
-            (format!("{} + {}", a.title, b.title), pal.text)
-        }
-        StageState::Frozen {
-            soft_minimize: true,
-            ..
-        } => (
-            strings::PILL_SHORT_SOFT_MINIMIZED.get().to_string(),
-            pal.text,
-        ),
-        StageState::Frozen {
-            soft_minimize: false,
-            ..
-        } => (strings::PILL_FROZEN.get().to_string(), pal.text),
-        StageState::Curtain { .. } => (strings::PILL_CURTAIN.get().to_string(), pal.text),
-        StageState::AutoShielded { .. } => (
-            strings::PILL_SHORT_AUTO_SHIELDED.get().to_string(),
-            pal.text,
-        ),
-    }
-}
-
-/// The bar chip's dot: record red while recording, amber while auto-paused for privacy,
-/// otherwise the stage state's colour.
-fn pill_status_dot_color(model: &UiModel, cx: &PaintCtx<'_>) -> Rgba {
-    match &model.record_status {
-        RecordUiStatus::Recording { .. } if !model.record_user_paused => {
-            if cx.is_dark {
-                RECORD_RED_DARK_DOT
-            } else {
-                RECORD_RED
-            }
-        }
-        RecordUiStatus::Recording { .. } | RecordUiStatus::AutoPausedPrivacy { .. } => {
-            if cx.is_dark {
-                STATUS_FROZEN
-            } else {
-                CAUTION_AMBER_LIGHT
-            }
-        }
-        _ => stage_dot_color(cx.pal, &model.stage_state),
-    }
-}
+// ---------------------------------------------------------------- Title row
 
 /// The drag grip at the start of a row: two columns of three dots around `mid_y`.
-fn paint_grip(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, mid_x: f32, mid_y: f32, dx: f32, dy: f32) {
+fn paint_grip(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, mid_x: f32, mid_y: f32) {
     let r_dot = (1.5 * cx.scale).max(1.0);
     for col in [-1.0f32, 1.0] {
         for row in [-1.0f32, 0.0, 1.0] {
             fill_circle(
                 pm,
-                cx.px(mid_x) + col * cx.px(dx),
-                mid_y + row * cx.px(dy),
+                cx.px(mid_x) + col * cx.px(3.0),
+                mid_y + row * cx.px(5.0),
                 r_dot,
                 cx.pal.text2,
             );
@@ -2373,10 +2125,10 @@ fn paint_title_row(
     rects: &[LayoutRect],
 ) {
     let mid_y = cx.px(TITLEBAR_HEIGHT * 0.5);
-    paint_grip(pm, cx, TITLE_GRIP_X + TITLE_GRIP_W * 0.5, mid_y, 3.0, 5.0);
+    paint_grip(pm, cx, TITLE_GRIP_X + TITLE_GRIP_W * 0.5, mid_y);
     draw_main_tabs(pm, cx, model, rects);
-    paint_stage_buttons(pm, cx, model, rects, true);
-    paint_window_buttons(pm, cx, rects, 6.0, 20.0);
+    paint_stage_buttons(pm, cx, model, rects);
+    paint_window_buttons(pm, cx, rects);
     fill_rect(
         pm,
         RectF {
@@ -2389,38 +2141,21 @@ fn paint_title_row(
     );
 }
 
-/// Freeze, Cover and the button for a stage that needs a decision; `labelled` in the title
-/// row, icons on the bar.
+/// Freeze and Cover as icons (hovering names them), and the button for a stage that needs a
+/// decision.
 fn paint_stage_buttons(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
     model: &UiModel,
     rects: &[LayoutRect],
-    labelled: bool,
 ) {
     if let Some(r) = find_rect(rects, Target::PillFreeze) {
-        let (kind, lbl, glyph) = match &model.stage_state {
-            StageState::Frozen { .. } => (
-                ButtonKind::Primary,
-                strings::PILL_BTN_RESUME.get(),
-                GLYPH_PLAY,
-            ),
-            StageState::Live(_) => (
-                ButtonKind::Secondary,
-                strings::PILL_BTN_FREEZE.get(),
-                GLYPH_PAUSE,
-            ),
-            _ => (
-                ButtonKind::Disabled,
-                strings::PILL_BTN_FREEZE.get(),
-                GLYPH_PAUSE,
-            ),
+        let (kind, glyph) = match &model.stage_state {
+            StageState::Frozen { .. } => (ButtonKind::Primary, GLYPH_PLAY),
+            StageState::Live(_) => (ButtonKind::Secondary, GLYPH_PAUSE),
+            _ => (ButtonKind::Disabled, GLYPH_PAUSE),
         };
-        if labelled {
-            draw_button(pm, cx, r, lbl, kind, Target::PillFreeze);
-        } else {
-            draw_glyph_button(pm, cx, r, glyph, kind, Target::PillFreeze);
-        }
+        draw_glyph_button(pm, cx, r, glyph, kind, Target::PillFreeze);
     }
     if let Some(r) = find_rect(rects, Target::PillCurtain) {
         let kind = if matches!(model.stage_state, StageState::Curtain { .. }) {
@@ -2428,18 +2163,7 @@ fn paint_stage_buttons(
         } else {
             ButtonKind::Secondary
         };
-        if labelled {
-            draw_button(
-                pm,
-                cx,
-                r,
-                strings::PILL_BTN_CURTAIN.get(),
-                kind,
-                Target::PillCurtain,
-            );
-        } else {
-            draw_glyph_button(pm, cx, r, GLYPH_HIDE, kind, Target::PillCurtain);
-        }
+        draw_glyph_button(pm, cx, r, GLYPH_HIDE, kind, Target::PillCurtain);
     }
     for (target, label, kind) in [
         (
@@ -2459,25 +2183,18 @@ fn paint_stage_buttons(
     }
 }
 
-/// The window buttons at the end of a row, after a divider `gap` before them.
-fn paint_window_buttons(
-    pm: &mut PixmapMut<'_>,
-    cx: &PaintCtx<'_>,
-    rects: &[LayoutRect],
-    gap: f32,
-    divider_h: f32,
-) {
+/// "—" and "✕" at the end of the title row, after a divider.
+fn paint_window_buttons(pm: &mut PixmapMut<'_>, cx: &PaintCtx<'_>, rects: &[LayoutRect]) {
     let buttons = [
-        (Target::PillSettings, GLYPH_SETTINGS),
         (Target::PillCollapse, GLYPH_MINIMIZE),
         (Target::Close, GLYPH_CLOSE),
     ];
     if let Some(first) = buttons.iter().find_map(|(t, _)| find_rect(rects, *t)) {
-        let div_h = cx.px(divider_h);
+        let div_h = cx.px(20.0);
         fill_rect(
             pm,
             RectF {
-                x: (first.x - cx.px(gap)).round(),
+                x: (first.x - cx.px(6.0)).round(),
                 y: (first.y + (first.height - div_h) * 0.5).round(),
                 width: 1.0,
                 height: div_h,
@@ -2486,207 +2203,11 @@ fn paint_window_buttons(
         );
     }
     for (target, glyph) in buttons {
-        draw_pill_icon_button(pm, cx, rects, target, glyph);
+        draw_window_button(pm, cx, rects, target, glyph);
     }
 }
 
-/// Paints the floating bar's row.
-fn paint_pill_controls(
-    pm: &mut PixmapMut<'_>,
-    cx: &PaintCtx<'_>,
-    model: &UiModel,
-    rects: &[LayoutRect],
-) {
-    let label_fs = FS_CAPTION;
-    if let Some(dot_r) = find_rect(rects, Target::PillStatusDot) {
-        let mid_y = dot_r.y + dot_r.height * 0.5;
-        paint_grip(
-            pm,
-            cx,
-            PILL_COMPACT_GRIP_X + PILL_COMPACT_GRIP_W * 0.5,
-            mid_y,
-            2.5,
-            4.0,
-        );
-        let rad = RADIUS_CONTROL * cx.scale;
-        fill_rounded_rect(pm, dot_r, rad, cx.pal.control);
-        if cx.is_pressed(Target::PillStatusDot) {
-            fill_rounded_rect(pm, dot_r, rad, cx.pal.pressed);
-        } else if cx.is_hovered(Target::PillStatusDot) {
-            fill_rounded_rect(pm, dot_r, rad, cx.pal.hover);
-        }
-        stroke_rounded_rect_inset(pm, dot_r, rad, cx.pal.control_stroke);
-
-        let r_dot = 4.0 * cx.scale;
-        let dot_cx = dot_r.x + cx.px(12.0);
-        fill_circle(pm, dot_cx, mid_y, r_dot, pill_status_dot_color(model, cx));
-
-        let (status_label, label_col) = pill_status_label(model, cx.pal);
-
-        let label_x = dot_cx + r_dot + cx.px(7.0);
-        let max_w = (dot_r.x + dot_r.width - cx.px(22.0) - label_x).max(16.0);
-        let fitted = fit_text(FontFace::Regular, cx.fs(label_fs), &status_label, max_w);
-        text_mid(
-            pm,
-            FontFace::Regular,
-            cx.fs(label_fs),
-            label_x,
-            mid_y,
-            &fitted,
-            label_col,
-        );
-
-        draw_glyph_centered(
-            pm,
-            cx.fs(10.0),
-            GLYPH_CHEVRON_DOWN,
-            dot_r.x + dot_r.width - cx.px(12.0),
-            mid_y,
-            cx.pal.text2,
-        );
-    }
-
-    paint_stage_buttons(pm, cx, model, rects, false);
-
-    if let Some(r) = find_rect(rects, Target::PillRecordChip) {
-        let fs = cx.fs(label_fs);
-        let (red_fg, amber_fg) = if cx.is_dark {
-            (RECORD_RED_DARK_DOT, STATUS_FROZEN)
-        } else {
-            (RECORD_RED, CAUTION_AMBER_LIGHT)
-        };
-        match &model.record_status {
-            RecordUiStatus::Recording { elapsed_ms, .. } => {
-                let tint_bg = if cx.is_dark {
-                    [196, 43, 28, 48]
-                } else {
-                    [196, 43, 28, 24]
-                };
-                let tint_border = if cx.is_dark {
-                    [255, 107, 107, 120]
-                } else {
-                    [196, 43, 28, 110]
-                };
-                draw_tinted_pill(pm, cx, r, tint_bg, tint_border, Target::PillRecordChip);
-                let elapsed = strings::format_elapsed_hms(*elapsed_ms);
-                draw_leading_mark_text_centered(
-                    pm,
-                    cx,
-                    r,
-                    fs,
-                    LeadingMark::Dot {
-                        radius: 3.5 * cx.scale,
-                        color: red_fg,
-                    },
-                    &elapsed,
-                    timer_ink(model, cx.pal.text),
-                );
-            }
-            RecordUiStatus::AutoPausedPrivacy { elapsed_ms, .. } => {
-                let tint_bg = [252, 185, 0, 36];
-                let tint_border = if cx.is_dark {
-                    [252, 185, 0, 120]
-                } else {
-                    [157, 93, 0, 110]
-                };
-                draw_tinted_pill(pm, cx, r, tint_bg, tint_border, Target::PillRecordChip);
-                let elapsed = strings::format_elapsed_hms(*elapsed_ms);
-                draw_leading_mark_text_centered(
-                    pm,
-                    cx,
-                    r,
-                    fs,
-                    LeadingMark::Glyph {
-                        ch: GLYPH_PRIVACY,
-                        fs: cx.fs(11.5),
-                        color: amber_fg,
-                    },
-                    &elapsed,
-                    cx.pal.text,
-                );
-            }
-            RecordUiStatus::Finalizing => {
-                draw_tinted_pill(
-                    pm,
-                    cx,
-                    r,
-                    cx.pal.control,
-                    cx.pal.control_stroke,
-                    Target::PillRecordChip,
-                );
-                let fitted = fit_text(
-                    FontFace::Regular,
-                    fs,
-                    strings::PILL_RECORD_FINALIZING.get(),
-                    (r.width - cx.px(10.0)).max(8.0),
-                );
-                draw_text_centered(pm, FontFace::Regular, fs, &fitted, r, cx.pal.text2);
-            }
-            RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => {}
-        }
-    }
-
-    if let Some(r) = find_rect(rects, Target::PillRecordPause) {
-        draw_lit_toggle(
-            pm,
-            cx,
-            r,
-            Target::PillRecordPause,
-            model.record_user_paused,
-            matches!(model.record_status, RecordUiStatus::Finalizing),
-            if model.record_user_paused {
-                GLYPH_PLAY
-            } else {
-                GLYPH_PAUSE
-            },
-            "",
-        );
-    }
-
-    if let Some(r) = find_rect(rects, Target::PillRecordMic) {
-        // A lit toggle: accent fill when on, a plain button with a dimmed mic when off.
-        draw_lit_toggle(
-            pm,
-            cx,
-            r,
-            Target::PillRecordMic,
-            model.config.recording.capture_mic,
-            matches!(model.record_status, RecordUiStatus::Finalizing),
-            GLYPH_MIC,
-            "",
-        );
-    }
-
-    if let Some(r) = find_rect(rects, Target::PillRecordStop) {
-        let finalizing = matches!(model.record_status, RecordUiStatus::Finalizing);
-        let kind = if finalizing {
-            ButtonKind::Disabled
-        } else {
-            ButtonKind::Secondary
-        };
-        draw_button(pm, cx, r, "", kind, Target::PillRecordStop);
-        let sq_side = cx.px(9.0).max(4.0);
-        let sq_col = if finalizing {
-            cx.pal.text_on_accent_disabled
-        } else if cx.is_dark {
-            RECORD_RED_DARK_DOT
-        } else {
-            RECORD_RED
-        };
-        draw_stop_square(
-            pm,
-            r.x + r.width * 0.5,
-            r.y + r.height * 0.5,
-            sq_side,
-            1.5 * cx.scale,
-            sq_col,
-        );
-    }
-
-    paint_window_buttons(pm, cx, rects, 4.0, 16.0);
-}
-
-/// An icon-only Freeze or Cover button on the compact bar, in the labelled button's colors.
+/// An icon-only Freeze or Cover button.
 fn draw_glyph_button(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
@@ -2713,7 +2234,7 @@ fn draw_glyph_button(
 }
 
 /// Paints a square icon-only window button: only the glyph shows until hovered.
-fn draw_pill_icon_button(
+fn draw_window_button(
     pm: &mut PixmapMut<'_>,
     cx: &PaintCtx<'_>,
     rects: &[LayoutRect],
@@ -2747,81 +2268,6 @@ fn draw_pill_icon_button(
         r.x + r.width * 0.5,
         r.y + r.height * 0.5,
         glyph_col,
-    );
-}
-
-// ---------------------------------------------------------------- PiP Flyout
-
-/// The PiP status bar's dot: record red (as on the bar) while the flyout shows the recorded
-/// window (`overlay` is set only while recording); otherwise live green with an output frame.
-fn pip_status_dot_color(has_frame: bool, overlay: Option<PreviewState>, cx: &PaintCtx<'_>) -> Rgba {
-    match overlay {
-        Some(_) if cx.is_dark => RECORD_RED_DARK_DOT,
-        Some(_) => RECORD_RED,
-        None if has_frame => STATUS_LIVE,
-        None => cx.pal.text3,
-    }
-}
-
-/// Paints the Live PiP Flyout (`256x175` logical with `240x135` rounded preview and status bar).
-pub fn paint_pip_flyout(
-    pm: &mut PixmapMut<'_>,
-    status_text: &str,
-    pip: Option<PipFrameRef<'_>>,
-    theme: &Theme,
-    has_acrylic: bool,
-    scale: f32,
-    overlay: Option<PreviewState>,
-) {
-    let scale = normalize_scale(scale);
-    let cx = PaintCtx::without_interaction(theme, scale);
-    fill_popup_backdrop(pm, &cx, has_acrylic);
-
-    let (_, _, preview_r) = compute_pip_layout(scale);
-    match overlay {
-        // Windows composes the live window over this black box; no frame is blitted.
-        Some(PreviewState::Live) => {
-            let rad = RADIUS_CARD * scale;
-            fill_rounded_rect(pm, preview_r, rad, [0, 0, 0, 255]);
-            stroke_rounded_rect_inset(pm, preview_r, rad, cx.pal.card_stroke);
-        }
-        Some(state) => draw_pip_preview_box(
-            pm,
-            &cx,
-            preview_r,
-            None,
-            placeholder_text(state).unwrap_or_default(),
-            cx.pal.card,
-        ),
-        None => draw_pip_preview_box(
-            pm,
-            &cx,
-            preview_r,
-            pip,
-            strings::PIP_UNAVAILABLE.get(),
-            cx.pal.card,
-        ),
-    }
-
-    let bar_top = preview_r.y + preview_r.height;
-    let bar_h = (pm.height() as f32 - bar_top).max(16.0);
-    let bar_mid = bar_top + bar_h * 0.5;
-    let dot_r = 3.5 * scale;
-    let dot_cx = preview_r.x + cx.px(6.0);
-    let dot_col = pip_status_dot_color(pip.is_some(), overlay, &cx);
-    fill_circle(pm, dot_cx, bar_mid, dot_r, dot_col);
-
-    let tx = dot_cx + dot_r + cx.px(8.0);
-    let max_w = (preview_r.x + preview_r.width - tx).max(20.0);
-    let fitted = fit_text(FontFace::Regular, cx.fs(FS_CAPTION), status_text, max_w);
-    text_mid(
-        pm,
-        FontFace::Regular,
-        cx.fs(FS_CAPTION),
-        tx,
-        bar_mid,
-        &fitted,
-        cx.pal.text,
     );
 }
 
@@ -2866,7 +2312,7 @@ pub fn paint_preview_flyout(
     draw_text_centered(pm, FontFace::Regular, cfs, &fitted, caption, cx.pal.text2);
 }
 
-// ---------------------------------------------------------------- Bar hover hint
+// ---------------------------------------------------------------- Hover hint
 
 /// Physical `(width, height)` of the hover hint showing `text` at `scale`.
 pub fn tooltip_size(text: &str, scale: f32) -> (f32, f32) {
@@ -2876,7 +2322,7 @@ pub fn tooltip_size(text: &str, scale: f32) -> (f32, f32) {
     (w.ceil(), (26.0 * scale).round())
 }
 
-/// Paints the small hover hint under a compact-bar icon button.
+/// Paints the small hover hint beside an icon button.
 pub fn paint_tooltip(
     pm: &mut PixmapMut<'_>,
     text: &str,
@@ -3010,6 +2456,7 @@ fn draw_pin_toggle(
     cx: &PaintCtx<'_>,
     rect: RectF,
     pinned: bool,
+    ink: Rgba,
     target: Target,
 ) {
     let rad = RADIUS_CONTROL * cx.scale;
@@ -3036,10 +2483,8 @@ fn draw_pin_toggle(
     }
     let (glyph, ink) = if pinned {
         (GLYPH_PINNED, cx.accent)
-    } else if cx.is_pressed(target) {
-        (GLYPH_PIN, cx.pal.text)
     } else {
-        (GLYPH_PIN, cx.pal.text2)
+        (GLYPH_PIN, ink)
     };
     draw_glyph_centered(
         pm,
@@ -3430,7 +2875,12 @@ fn paint_switcher_list(
                 let is_live = !record_tab && (entry.is_active_primary || entry.is_active_secondary);
                 let of_row = |t: Option<Target>| t.and_then(Target::switcher_row) == Some(i);
                 let pointed = of_row(model.hover);
-                let shows_buttons = pointed || of_row(cx.keyboard_focus);
+                // The icon buttons are always there, brighter on the row in use.
+                let icon_ink = if pointed || of_row(cx.keyboard_focus) {
+                    cx.pal.text
+                } else {
+                    cx.pal.text2
+                };
 
                 if is_live {
                     let [r, g, b, _] = cx.accent;
@@ -3477,13 +2927,8 @@ fn paint_switcher_list(
                     );
                 }
 
-                // The badge takes the place of the row's icon buttons until they show.
-                let icons_x = if record_tab {
-                    parts.hide_x
-                } else {
-                    parts.hide_x + 2.0
-                };
-                let mut text_right = cx.px(icons_x) - cx.px(8.0);
+                let icons_x = cx.px(parts.hide_x + 2.0);
+                let mut text_right = icons_x - cx.px(8.0);
                 let badge = if is_live {
                     Some((
                         strings::SWITCHER_BADGE_LIVE.get(),
@@ -3501,22 +2946,15 @@ fn paint_switcher_list(
                         text_width(FontFace::SemiBold, cfs, text) + cx.px(14.0),
                         cx.px(22.0),
                     );
-                    let right = if record_tab {
-                        cx.px(parts.action_x)
-                    } else {
-                        line.x + line.width
-                    };
                     let r = RectF {
-                        x: (right - cx.px(8.0) - bw).round(),
+                        x: (icons_x - cx.px(6.0) - bw).round(),
                         y: (mid_y - bh * 0.5).round(),
                         width: bw,
                         height: bh,
                     };
                     text_right = text_right.min(r.x - cx.px(8.0));
-                    if !shows_buttons {
-                        fill_rounded_rect(pm, r, rad, bg);
-                        draw_text_centered(pm, FontFace::SemiBold, cfs, text, r, fg);
-                    }
+                    fill_rounded_rect(pm, r, rad, bg);
+                    draw_text_centered(pm, FontFace::SemiBold, cfs, text, r, fg);
                 }
                 draw_row_text(
                     pm,
@@ -3529,24 +2967,22 @@ fn paint_switcher_list(
                 );
 
                 let btn_y = (h - btn) * 0.5;
-                if shows_buttons {
-                    let hide = Target::SwitcherQuickHide(i);
-                    let hide_r = at(parts.hide_x + 2.0, btn_y, btn, btn);
-                    draw_row_icon(pm, cx, hide_r, GLYPH_HIDE, hide);
-                    ring(hide, hide_r);
-                    let pin = Target::SwitcherTogglePin(i);
-                    let pin_r = at(parts.pin_x + 2.0, btn_y, btn, btn);
-                    draw_pin_toggle(pm, cx, pin_r, model.is_pinned(entry.info.id), pin);
-                    ring(pin, pin_r);
-                }
+                let hide = Target::SwitcherQuickHide(i);
+                let hide_r = at(parts.hide_x + 2.0, btn_y, btn, btn);
+                draw_row_icon(pm, cx, hide_r, GLYPH_HIDE, icon_ink, hide);
+                ring(hide, hide_r);
+                let pin = Target::SwitcherTogglePin(i);
+                let pin_r = at(parts.pin_x + 2.0, btn_y, btn, btn);
+                draw_pin_toggle(pm, cx, pin_r, model.is_pinned(entry.info.id), icon_ink, pin);
+                ring(pin, pin_r);
                 let action_r = at(parts.action_x + 2.0, btn_y, parts.action_w, btn);
                 if record_tab {
                     let target = Target::SwitcherRecordSafe(i);
                     draw_record_row_button(pm, cx, action_r, model, is_rec_row, target);
                     ring(target, action_r);
-                } else if shows_buttons {
+                } else {
                     let split = Target::SwitcherSplitSafe(i);
-                    draw_row_icon(pm, cx, action_r, GLYPH_SPLIT, split);
+                    draw_row_icon(pm, cx, action_r, GLYPH_SPLIT, icon_ink, split);
                     ring(split, action_r);
                 }
             }
@@ -3582,6 +3018,7 @@ fn draw_row_icon(
     cx: &PaintCtx<'_>,
     rect: RectF,
     glyph: char,
+    ink: Rgba,
     target: Target,
 ) {
     let rad = RADIUS_CONTROL * cx.scale;
@@ -3596,7 +3033,7 @@ fn draw_row_icon(
         glyph,
         rect.x + rect.width * 0.5,
         rect.y + rect.height * 0.5,
-        cx.pal.text,
+        ink,
     );
 }
 
@@ -4023,10 +3460,7 @@ fn paint_quick_switcher_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{
-        compute_control_center_layout, compute_pill_layout, compute_pip_layout,
-        compute_switcher_layout,
-    };
+    use crate::layout::{compute_control_center_layout, compute_switcher_layout};
     use crate::model::{ControlCenterTab, DialogState, Target};
     use crate::preview::PreviewState;
     use core_domain::{LiveLayout, RuleId, SlotFeed, SlotId, SlotState, StageState, WindowId};
@@ -4043,18 +3477,6 @@ mod tests {
         let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
         paint_quick_switcher(&mut pm.as_mut(), &m, &rects, theme, false, 1.0, None);
         (pm, rects)
-    }
-
-    fn make_mock_pip() -> Vec<u8> {
-        let mut rgba = Vec::with_capacity(240 * 135 * 4);
-        for y in 0..135u32 {
-            for x in 0..240u32 {
-                let r = ((x * 255) / 239) as u8;
-                let g = ((y * 255) / 134) as u8;
-                rgba.extend_from_slice(&[r, g, 200, 255]);
-            }
-        }
-        rgba
     }
 
     #[test]
@@ -4217,36 +3639,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual: prints whether the compact bar's labels and hints fit"]
-    fn compact_bar_labels_fit_in_every_language() {
-        use crate::strings::{set_language, Lang};
-        use crate::text::text_width;
-        // The chip's label room at 1x: chip minus dot, gaps and chevron.
-        let avail = crate::layout::PILL_COMPACT_SOURCE_W - 12.0 - 4.0 - 7.0 - 22.0;
-        for lang in [Lang::Vi, Lang::En, Lang::Zh, Lang::Ja, Lang::Ko] {
-            set_language(lang);
-            for s in [
-                strings::PILL_PICK_WINDOW.get(),
-                strings::PILL_FROZEN.get(),
-                strings::PILL_CURTAIN.get(),
-                strings::PILL_SHORT_SOFT_MINIMIZED.get(),
-                strings::PILL_SHORT_AUTO_SHIELDED.get(),
-            ] {
-                let w = text_width(FontFace::Regular, FS_CAPTION, s);
-                println!("{lang:?} chip fits={} {w:.0}/{avail:.0} {s}", w <= avail);
-            }
-            for s in [
-                strings::ACTION_RESTORE_WINDOW.get(),
-                strings::PILL_BTN_RESUME.get(),
-            ] {
-                let w = text_width(FontFace::Regular, FS_BODY, s);
-                println!("{lang:?} button fits={} {w:.0}/62 {s}", w <= 62.0);
-            }
-        }
-        set_language(Lang::Vi);
-    }
-
-    #[test]
     #[ignore = "manual: prints whether each language's switcher hints fit on one line"]
     fn switcher_hints_fit_in_every_language() {
         use crate::strings::{set_language, Lang};
@@ -4373,12 +3765,6 @@ mod tests {
 
     #[test]
     fn paint_all_screens_both_themes_no_panic_and_close_hover_is_red() {
-        let pip_bytes = make_mock_pip();
-        let pip = PipFrameRef {
-            width: 240,
-            height: 135,
-            rgba: &pip_bytes,
-        };
         let themes = [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)];
 
         for theme in themes {
@@ -4433,11 +3819,6 @@ mod tests {
                 paint_settings(&md, &theme);
             }
 
-            let (pw, ph, pill_rects) = compute_pill_layout(&m, 1.0);
-            let mut pill_pm = Pixmap::new(pw as u32, ph as u32).unwrap();
-            paint_floating_pill(&mut pill_pm.as_mut(), &m, &pill_rects, &theme, false, 1.0);
-            assert!(pill_pm.pixels().iter().all(|p| p.alpha() == 255));
-
             let mut m_shield = m.clone();
             m_shield.stage_state = StageState::AutoShielded {
                 previous: LiveLayout::Single(SlotState {
@@ -4450,29 +3831,7 @@ mod tests {
                 rule_id: RuleId::TitleRegex(0),
                 rule_label: "Gmail".to_string(),
             };
-            let (pw2, ph2, pill_rects2) = compute_pill_layout(&m_shield, 1.0);
-            let mut pill_pm2 = Pixmap::new(pw2 as u32, ph2 as u32).unwrap();
-            paint_floating_pill(
-                &mut pill_pm2.as_mut(),
-                &m_shield,
-                &pill_rects2,
-                &theme,
-                false,
-                1.0,
-            );
-
-            let (pip_w, pip_h, _) = compute_pip_layout(1.0);
-            let mut pip_pm = Pixmap::new(pip_w as u32, pip_h as u32).unwrap();
-            paint_pip_flyout(
-                &mut pip_pm.as_mut(),
-                strings::PIP_OUTPUT_BOTH.get(),
-                Some(pip),
-                &theme,
-                false,
-                1.0,
-                None,
-            );
-            assert!(pip_pm.pixels().iter().all(|p| p.alpha() == 255));
+            paint_settings(&m_shield, &theme);
 
             let mut m_sw = m.clone();
             m_sw.config.privacy.switcher_show_blocked = true;
@@ -4556,20 +3915,18 @@ mod tests {
     }
 
     #[test]
-    fn acrylic_tint_focus_ring_and_pip_clip_behave_per_spec() {
+    fn acrylic_tint_and_focus_ring_behave_per_spec() {
         let dark = Theme::dark(DARK_ACCENT);
         let light = Theme::light(LIGHT_ACCENT);
         let mut m = UiModel::new_for_test();
         m.teams_enabled = true;
 
-        let (pw, ph, pill_rects) = compute_pill_layout(&m, 1.0);
-        let mut pill_dark = Pixmap::new(pw as u32, ph as u32).unwrap();
-        paint_floating_pill(&mut pill_dark.as_mut(), &m, &pill_rects, &dark, true, 1.0);
-        assert_eq!(pill_dark.pixel(4, 22).unwrap().alpha(), 217);
-
-        let mut pill_light = Pixmap::new(pw as u32, ph as u32).unwrap();
-        paint_floating_pill(&mut pill_light.as_mut(), &m, &pill_rects, &light, true, 1.0);
-        assert_eq!(pill_light.pixel(4, 22).unwrap().alpha(), 224);
+        for (theme, alpha) in [(&dark, 217), (&light, 224)] {
+            let (w, h, rects) = compute_switcher_layout(&m, 1.0);
+            let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+            paint_quick_switcher(&mut pm.as_mut(), &m, &rects, theme, true, 1.0, None);
+            assert_eq!(pm.pixel(3, 6).unwrap().alpha(), alpha);
+        }
 
         let mut m_focus = m.clone();
         m_focus.keyboard_focus = Some(Target::PillFreeze);
@@ -4587,26 +3944,6 @@ mod tests {
             (ring_px.red(), ring_px.green(), ring_px.blue()),
             (255, 255, 255)
         );
-
-        let pip_bytes = make_mock_pip();
-        let pip = PipFrameRef {
-            width: 240,
-            height: 135,
-            rgba: &pip_bytes,
-        };
-        let (pip_w, pip_h, prev_r) = compute_pip_layout(1.0);
-        let mut pip_pm = Pixmap::new(pip_w as u32, pip_h as u32).unwrap();
-        paint_pip_flyout(
-            &mut pip_pm.as_mut(),
-            "Live",
-            Some(pip),
-            &dark,
-            false,
-            1.0,
-            None,
-        );
-        let corner_px = pip_pm.pixel(prev_r.x as u32, prev_r.y as u32).unwrap();
-        assert!(corner_px.blue() < 120);
     }
 
     #[test]
@@ -4645,10 +3982,6 @@ mod tests {
                     let mut spm = Pixmap::new(sw as u32, sh as u32).unwrap();
                     paint_quick_switcher(&mut spm.as_mut(), &m, &srects, &theme, false, 1.0, None);
                 }
-
-                let (pw, ph, prects) = compute_pill_layout(&m, 1.0);
-                let mut ppm = Pixmap::new(pw as u32, ph as u32).unwrap();
-                paint_floating_pill(&mut ppm.as_mut(), &m, &prects, &theme, false, 1.0);
 
                 m.tab = ControlCenterTab::Settings;
                 m.config.recording.output_dir =
@@ -4812,16 +4145,10 @@ mod tests {
                 m.record_status = recording(101);
                 m.config.recording.capture_mic = on;
                 m.config.recording.chain_mode = on;
-                // The bar's mic button.
-                let (pw, ph, prects) = compute_pill_layout(&m, 1.0);
-                let mut ppm = Pixmap::new(pw as u32, ph as u32).unwrap();
-                paint_floating_pill(&mut ppm.as_mut(), &m, &prects, &theme, false, 1.0);
-                let r = find_rect(&prects, Target::PillRecordMic).unwrap();
                 let edge = |pm: &Pixmap, r: RectF| {
                     pm.pixel((r.x + 4.0) as u32, (r.y + r.height * 0.5) as u32)
                         .unwrap()
                 };
-                assert_eq!(near(edge(&ppm, r), theme.accent), on, "bar mic on={on}");
                 // The Record tab's mic and chain toggles.
                 m.switcher_mode = SwitcherMode::Record;
                 let (sw, sh, srects) = compute_switcher_layout(&m, 1.0);
@@ -4965,80 +4292,6 @@ mod tests {
     }
 
     #[test]
-    fn bar_label_names_the_recorded_window_even_while_presenting() {
-        let theme = Theme::dark(DARK_ACCENT);
-        let slide = |title: &str| SlotState {
-            hwnd: WindowId(7),
-            process_name: "p.exe".to_string(),
-            title: title.to_string(),
-            feed: SlotFeed::Live,
-        };
-        let rec = |title: &str| RecordUiStatus::Recording {
-            hwnd: WindowId(1),
-            title: title.to_string(),
-            elapsed_ms: 1000,
-        };
-        let mut m = UiModel::new_for_test();
-        // Standby while recording.
-        m.record_status = rec("Deck");
-        let (label, col) = pill_status_label(&m, &theme.palette);
-        assert!(label.contains("Deck"), "{label}");
-        assert_eq!(col, theme.palette.text);
-        // Presenting another window while recording: still the recorded window.
-        m.stage_state = StageState::Live(LiveLayout::Single(slide("Slides")));
-        let (label, _) = pill_status_label(&m, &theme.palette);
-        assert!(
-            label.contains("Deck") && !label.contains("Slides"),
-            "{label}"
-        );
-        // Auto-paused for privacy: still named.
-        m.record_status = RecordUiStatus::AutoPausedPrivacy {
-            hwnd: WindowId(1),
-            title: "Deck".to_string(),
-            elapsed_ms: 1000,
-            rule_label: "x".to_string(),
-        };
-        let (label, _) = pill_status_label(&m, &theme.palette);
-        assert!(label.contains("Deck"), "{label}");
-        // Not recording: unchanged stage label.
-        m.record_status = RecordUiStatus::Idle;
-        m.stage_state = StageState::Standby;
-        let (label, col) = pill_status_label(&m, &theme.palette);
-        assert!(!label.contains("Deck"));
-        assert!(!label.is_empty());
-        assert_eq!(col, theme.palette.text2);
-        m.stage_state = StageState::Live(LiveLayout::Single(slide("Slides")));
-        assert_eq!(pill_status_label(&m, &theme.palette).0, "Slides");
-    }
-
-    #[test]
-    fn bar_dot_is_red_while_recording() {
-        let light = Theme::light(LIGHT_ACCENT);
-        let dark = Theme::dark(DARK_ACCENT);
-        let mut m = UiModel::new_for_test();
-        let cx = PaintCtx::new(&light, &m, 1.0);
-        assert_eq!(
-            pill_status_dot_color(&m, &cx),
-            stage_dot_color(&light.palette, &m.stage_state)
-        );
-        m.record_status = recording(1);
-        let cx = PaintCtx::new(&light, &m, 1.0);
-        assert_eq!(pill_status_dot_color(&m, &cx), RECORD_RED);
-        let cx = PaintCtx::new(&dark, &m, 1.0);
-        assert_eq!(pill_status_dot_color(&m, &cx), RECORD_RED_DARK_DOT);
-        m.record_status = RecordUiStatus::AutoPausedPrivacy {
-            hwnd: WindowId(1),
-            title: "Deck".to_string(),
-            elapsed_ms: 1,
-            rule_label: "x".to_string(),
-        };
-        let cx = PaintCtx::new(&light, &m, 1.0);
-        assert_eq!(pill_status_dot_color(&m, &cx), CAUTION_AMBER_LIGHT);
-        let cx = PaintCtx::new(&dark, &m, 1.0);
-        assert_eq!(pill_status_dot_color(&m, &cx), STATUS_FROZEN);
-    }
-
-    #[test]
     fn preview_flyout_paints_black_image_box_when_live_and_text_when_minimized() {
         let theme = Theme::dark(DARK_ACCENT);
         let (w, h, image, caption) = crate::layout::compute_preview_flyout_layout(1.0);
@@ -5071,77 +4324,6 @@ mod tests {
         );
         let p = pm.pixel(cxp, cyp).unwrap();
         assert_ne!((p.red(), p.green(), p.blue()), (0, 0, 0));
-    }
-
-    #[test]
-    fn pip_flyout_overlay_live_is_black_and_placeholder_is_not() {
-        let theme = Theme::dark(DARK_ACCENT);
-        let (pw, ph, prev) = compute_pip_layout(1.0);
-        let (x, y) = ((prev.x + 12.0) as u32, (prev.y + 12.0) as u32);
-        let mut pm = Pixmap::new(pw as u32, ph as u32).unwrap();
-        let rgba = make_mock_pip();
-        let pip = PipFrameRef {
-            rgba: &rgba,
-            width: 240,
-            height: 135,
-        };
-        paint_pip_flyout(
-            &mut pm.as_mut(),
-            "s",
-            Some(pip),
-            &theme,
-            false,
-            1.0,
-            Some(PreviewState::Live),
-        );
-        let p = pm.pixel(x, y).unwrap();
-        assert_eq!((p.red(), p.green(), p.blue()), (0, 0, 0));
-        paint_pip_flyout(
-            &mut pm.as_mut(),
-            "s",
-            None,
-            &theme,
-            false,
-            1.0,
-            Some(PreviewState::PrivacyPaused),
-        );
-        let p = pm.pixel(x, y).unwrap();
-        assert_ne!((p.red(), p.green(), p.blue()), (0, 0, 0));
-    }
-
-    #[test]
-    fn pip_status_dot_is_record_red_while_showing_the_recorded_window() {
-        let (pw, ph, prev) = compute_pip_layout(1.0);
-        let bar_top = prev.y + prev.height;
-        let bar_mid = bar_top + (ph - bar_top).max(16.0) * 0.5;
-        let (x, y) = ((prev.x + 6.0).round() as u32, bar_mid.round() as u32);
-        let rgba = make_mock_pip();
-        let dot = |theme: &Theme, overlay: Option<PreviewState>| {
-            let mut pm = Pixmap::new(pw as u32, ph as u32).unwrap();
-            let pip = PipFrameRef {
-                rgba: &rgba,
-                width: 240,
-                height: 135,
-            };
-            paint_pip_flyout(&mut pm.as_mut(), "s", Some(pip), theme, false, 1.0, overlay);
-            let p = pm.pixel(x, y).unwrap();
-            [p.red(), p.green(), p.blue(), 255]
-        };
-        let (dark, light) = (Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT));
-        for overlay in [
-            PreviewState::Live,
-            PreviewState::Unavailable,
-            PreviewState::PrivacyPaused,
-        ] {
-            assert_eq!(
-                dot(&dark, Some(overlay)),
-                RECORD_RED_DARK_DOT,
-                "{overlay:?}"
-            );
-            assert_eq!(dot(&light, Some(overlay)), RECORD_RED, "{overlay:?}");
-        }
-        // Not recording: unchanged, live green with an output frame.
-        assert_eq!(dot(&dark, None), STATUS_LIVE);
     }
 
     #[test]
@@ -5193,62 +4375,6 @@ mod tests {
         m
     }
 
-    #[test]
-    fn bar_label_and_dot_show_the_user_pause() {
-        use crate::strings::Lang;
-        for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
-            let mut m = paused_deck();
-            let cx = PaintCtx::new(&theme, &m, 1.0);
-            // One read, compared against some language's copy (the language is global).
-            let (label, _) = pill_status_label(&m, &theme.palette);
-            assert!(
-                Lang::ALL.iter().any(|&l| label
-                    == strings::PILL_RECORD_PAUSED_TEMPLATE
-                        .in_lang(l)
-                        .replace("{title}", "Deck")),
-                "paused label: {label}"
-            );
-            let amber = if theme.is_dark {
-                STATUS_FROZEN
-            } else {
-                CAUTION_AMBER_LIGHT
-            };
-            assert_eq!(pill_status_dot_color(&m, &cx), amber);
-            // Without the pause the dot is record red.
-            m.record_user_paused = false;
-            let cx = PaintCtx::new(&theme, &m, 1.0);
-            assert_ne!(pill_status_dot_color(&m, &cx), amber);
-            // Privacy wins: the label and dot are the privacy ones, pause or not.
-            let privacy = |paused: bool| {
-                let mut p = UiModel::new_for_test();
-                p.record_status = RecordUiStatus::AutoPausedPrivacy {
-                    hwnd: WindowId(7),
-                    title: "Deck".to_string(),
-                    elapsed_ms: 1,
-                    rule_label: "r".to_string(),
-                };
-                p.record_user_paused = paused;
-                p
-            };
-            let (a, b) = (privacy(false), privacy(true));
-            assert_eq!(
-                pill_status_label(&a, &theme.palette),
-                pill_status_label(&b, &theme.palette)
-            );
-            assert_eq!(
-                pill_status_dot_color(&a, &PaintCtx::new(&theme, &a, 1.0)),
-                pill_status_dot_color(&b, &PaintCtx::new(&theme, &b, 1.0))
-            );
-        }
-    }
-
-    fn paint_bar(m: &UiModel, theme: &Theme) -> (Pixmap, Vec<LayoutRect>) {
-        let (pw, ph, rects) = compute_pill_layout(m, 1.0);
-        let mut pm = Pixmap::new(pw as u32, ph as u32).unwrap();
-        paint_floating_pill(&mut pm.as_mut(), m, &rects, theme, false, 1.0);
-        (pm, rects)
-    }
-
     fn region(pm: &Pixmap, r: RectF) -> Vec<u8> {
         let mut out = Vec::new();
         for y in (r.y as u32)..((r.y + r.height) as u32) {
@@ -5264,19 +4390,15 @@ mod tests {
     fn paused_timer_blinks_off_on_the_off_phase() {
         for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
             let mut m = paused_deck();
-            m.record_blink_on = true;
-            let (on, rects) = paint_bar(&m, &theme);
-            let chip = find_rect(&rects, Target::PillRecordChip).unwrap();
-            m.record_blink_on = false;
-            let (off, _) = paint_bar(&m, &theme);
-            assert_ne!(region(&on, chip), region(&off, chip), "text blinks off");
+            m.switcher_mode = SwitcherMode::Record;
+            let mut paint = |paused: bool, blink_on: bool| {
+                m.record_user_paused = paused;
+                m.record_blink_on = blink_on;
+                paint_window(&m, &theme).0.data().to_vec()
+            };
+            assert_ne!(paint(true, true), paint(true, false), "text blinks off");
             // Not paused: the blink phase changes nothing.
-            m.record_user_paused = false;
-            m.record_blink_on = true;
-            let (a, _) = paint_bar(&m, &theme);
-            m.record_blink_on = false;
-            let (b, _) = paint_bar(&m, &theme);
-            assert_eq!(region(&a, chip), region(&b, chip));
+            assert_eq!(paint(false, true), paint(false, false));
         }
     }
 
@@ -5311,26 +4433,72 @@ mod tests {
     fn pause_button_glyph_switches_to_play_while_paused() {
         for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
             let mut m = paused_deck();
-            m.record_user_paused = false;
-            let (running, rects) = paint_bar(&m, &theme);
-            let r = find_rect(&rects, Target::PillRecordPause).unwrap();
-            m.record_user_paused = true;
-            let (paused, _) = paint_bar(&m, &theme);
-            assert_ne!(region(&running, r), region(&paused, r));
-            // The Record tab header button changes the same way, and its status line too.
             m.switcher_mode = SwitcherMode::Record;
-            let (sw, sh, srects) = compute_switcher_layout(&m, 1.0);
-            let sr = find_rect(&srects, Target::SwitcherHeaderPauseRecord).unwrap();
-            let paint = |m: &UiModel| {
-                let mut pm = Pixmap::new(sw as u32, sh as u32).unwrap();
-                paint_quick_switcher(&mut pm.as_mut(), m, &srects, &theme, false, 1.0, None);
-                pm
-            };
-            let p_paused = paint(&m);
+            let (paused, rects) = paint_window(&m, &theme);
             m.record_user_paused = false;
-            let p_running = paint(&m);
-            assert_ne!(region(&p_paused, sr), region(&p_running, sr));
+            let (running, _) = paint_window(&m, &theme);
+            let r = find_rect(&rects, Target::SwitcherHeaderPauseRecord).unwrap();
+            assert_ne!(region(&paused, r), region(&running, r));
         }
+    }
+
+    /// The main window on the tab `m` has open.
+    fn paint_window(m: &UiModel, theme: &Theme) -> (Pixmap, Vec<LayoutRect>) {
+        let (w, h, rects) = compute_switcher_layout(m, 1.0);
+        let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+        paint_quick_switcher(&mut pm.as_mut(), m, &rects, theme, false, 1.0, None);
+        (pm, rects)
+    }
+
+    #[test]
+    fn row_buttons_show_without_the_pointer_and_leave_the_badge_visible() {
+        for theme in [Theme::dark(DARK_ACCENT), Theme::light(LIGHT_ACCENT)] {
+            for mode in [SwitcherMode::Present, SwitcherMode::Record] {
+                let mut m = UiModel::new_for_test();
+                m.switcher_mode = mode;
+                m.hover = None;
+                m.keyboard_focus = None;
+                let (pm, rects) = paint_window(&m, &theme);
+                let mut targets = vec![Target::SwitcherQuickHide(0), Target::SwitcherTogglePin(0)];
+                if mode == SwitcherMode::Present {
+                    targets.push(Target::SwitcherSplitSafe(0));
+                }
+                for t in targets {
+                    let r = find_rect(&rects, t).unwrap();
+                    let px = region(&pm, r);
+                    assert!(
+                        px.chunks(4).any(|p| p != &px[..4]),
+                        "{mode:?} {t:?} is drawn"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn freeze_and_cover_are_icons_that_follow_the_stage() {
+        let theme = Theme::dark(DARK_ACCENT);
+        let mut m = UiModel::new_for_test();
+        let slide = SlotState {
+            hwnd: WindowId(7),
+            process_name: "p.exe".to_string(),
+            title: "Slides".to_string(),
+            feed: SlotFeed::Live,
+        };
+        let live = LiveLayout::Single(slide);
+        m.stage_state = StageState::Live(live.clone());
+        let (running, rects) = paint_window(&m, &theme);
+        for t in [Target::PillFreeze, Target::PillCurtain] {
+            let r = find_rect(&rects, t).unwrap();
+            assert_eq!((r.width, r.height), (BUTTON_HEIGHT, BUTTON_HEIGHT), "{t:?}");
+        }
+        let r = find_rect(&rects, Target::PillFreeze).unwrap();
+        m.stage_state = StageState::Frozen {
+            previous: live,
+            soft_minimize: false,
+        };
+        let (frozen, _) = paint_window(&m, &theme);
+        assert_ne!(region(&running, r), region(&frozen, r));
     }
 
     #[test]

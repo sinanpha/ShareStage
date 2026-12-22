@@ -21,17 +21,15 @@ pub use gfx::{
 };
 pub use hotkeys::{parse_hotkey_chord, HotkeyAction, HotkeyConflict, HotkeyManager};
 pub use layout::{
-    compute_control_center_layout, compute_control_center_max_scroll, compute_pill_layout,
-    compute_pip_layout, compute_switcher_layout, hit_test, nav_logical_width, LayoutRect,
+    compute_control_center_layout, compute_control_center_max_scroll, compute_switcher_layout,
+    hit_test, nav_logical_width, LayoutRect,
 };
 pub use menu::{clamp_popup_origin, AcrylicMenu, MenuAction, MenuItem};
 pub use model::{
     ControlCenterTab, DialogState, HotkeyRecorderState, PickerWindowEntry, RecordUiStatus,
     SwitcherMode, Target, UiCommand, UiEvent, UiModel, HOTKEY_ACTION_IDS,
 };
-pub use paint::{
-    paint_dialog_alone, paint_floating_pill, paint_pip_flyout, paint_quick_switcher, PipFrameRef,
-};
+pub use paint::{paint_dialog_alone, paint_quick_switcher};
 pub use text::{
     draw_glyph_centered, draw_text, draw_text_baseline, draw_text_centered, fit_text,
     release_text_scratch, shutdown_text_engine, text_width, wrap_text, FontFace,
@@ -39,4 +37,4 @@ pub use text::{
 pub use text_input::TextInputState;
 pub use theme::{Palette, Rgba, Theme};
 pub use tray::{TrayController, WM_APP_TRAY, WM_APP_TRAY_REQUEUED};
-pub use window::{HudWindowSet, CONTROL_CENTER_CLASS, PILL_CLASS};
+pub use window::{HudWindowSet, CONTROL_CENTER_CLASS, MAIN_WINDOW_CLASS};

@@ -6,9 +6,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowDisplayAffinity, PostMessageW, RegisterWindowMessageW,
-    SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, SW_RESTORE, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE, WINDOW_DISPLAY_AFFINITY,
+    AllowSetForegroundWindow, FindWindowW, GetWindowDisplayAffinity, GetWindowThreadProcessId,
+    PostMessageW, RegisterWindowMessageW, SetForegroundWindow, SetWindowDisplayAffinity,
+    ShowWindow, SW_RESTORE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY,
 };
 
 /// Named Win32 mutex guard enforcing single-instance execution.
@@ -19,8 +19,8 @@ pub struct SingleInstanceGuard {
 impl SingleInstanceGuard {
     /// Attempts to acquire the named mutex.
     ///
-    /// If the mutex already exists, wakes any matching window for `existing_class_name`
-    /// (`ShowWindow(SW_RESTORE)` + `SetForegroundWindow` + [`wake_message`]) and returns `None`.
+    /// If the mutex already exists, sends any matching window for `existing_class_name` the
+    /// [`wake_message`] and lets its process come to the front, then returns `None`.
     pub fn acquire(mutex_name: &str, existing_class_name: &str) -> Option<Self> {
         let wide_name = to_wide_nul(mutex_name)?;
         unsafe {
@@ -80,14 +80,18 @@ fn wake_existing_window(existing_class_name: &str) {
     if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(wide_class.as_ptr()), PCWSTR::null()) } {
         if !hwnd.is_invalid() {
             unsafe {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
-                let _ = PostMessageW(
-                    Some(hwnd),
-                    wake_message(),
-                    Default::default(),
-                    Default::default(),
-                );
+                // The app brings its own window forward. Activating it from here would
+                // fold a main window that is already open, only to open it again.
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let _ = AllowSetForegroundWindow(pid);
+                let id = wake_message();
+                if id == 0
+                    || PostMessageW(Some(hwnd), id, Default::default(), Default::default()).is_err()
+                {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
             }
         }
     }

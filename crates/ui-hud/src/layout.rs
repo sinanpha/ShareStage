@@ -11,12 +11,6 @@ pub const TITLE_GRIP_X: f32 = 4.0;
 pub const TITLE_GRIP_W: f32 = 16.0;
 /// Width of each tab in the title row.
 pub const MAIN_TAB_W: f32 = 112.0;
-/// The floating bar shown on screen while presenting: the window's name, icon-only Freeze
-/// and Cover, small settings / minimize / close.
-pub const PILL_COMPACT_HEIGHT: f32 = 36.0;
-pub const PILL_COMPACT_GRIP_X: f32 = 4.0;
-pub const PILL_COMPACT_GRIP_W: f32 = 12.0;
-pub const PILL_COMPACT_SOURCE_W: f32 = 150.0;
 /// The pick-list button of a settings card whose top is at `y`.
 pub fn choice_rect(content_x: f32, content_w: f32, y: f32) -> RectF {
     RectF {
@@ -571,13 +565,6 @@ pub fn compute_control_center_layout(
             y += CARD_HEIGHT_DESC + SIBLING_GAP;
 
             ctx.push(
-                Target::DisplayPillOpacitySlider,
-                pill_opacity_slider_rect(content_x, content_w, y),
-                true,
-            );
-            y += CARD_HEIGHT_DESC + SIBLING_GAP;
-
-            ctx.push(
                 Target::DisplayChooseCurtainStyle,
                 choice_rect(content_x, content_w, y),
                 true,
@@ -698,18 +685,6 @@ pub fn compute_control_center_layout(
     out
 }
 
-/// Computes `(width_px, height_px, rects)` for the compact Floating Control Pill at DPI `scale`.
-pub fn compute_pill_layout(model: &UiModel, scale: f32) -> (f32, f32, Vec<LayoutRect>) {
-    let scale = normalize_scale(scale);
-    let (row_end, rects) = pill_row(model, scale);
-    let logical_w = row_end + 2.0;
-    (
-        (logical_w * scale).round(),
-        (PILL_COMPACT_HEIGHT * scale).round(),
-        rects,
-    )
-}
-
 /// The main window's title row, `logical_w` wide: the tabs on the left, then Freeze, Cover and
 /// the window buttons against the right edge. The space between is empty and drags the window.
 fn title_row(model: &UiModel, scale: f32, logical_w: f32) -> Vec<LayoutRect> {
@@ -738,105 +713,26 @@ fn title_row(model: &UiModel, scale: f32, logical_w: f32) -> Vec<LayoutRect> {
     let close_x = logical_w - 6.0 - BUTTON_HEIGHT;
     let fold_x = close_x - GAP - BUTTON_HEIGHT;
     // Room for the divider before the window buttons.
-    let curtain_x = fold_x - 13.0 - 50.0;
-    let freeze_x = curtain_x - GAP - 84.0;
-    if let Some(target) = pill_extra_button(model) {
+    let curtain_x = fold_x - 13.0 - BUTTON_HEIGHT;
+    let freeze_x = curtain_x - GAP - BUTTON_HEIGHT;
+    if let Some(target) = title_extra_button(model) {
         push(target, freeze_x - GAP - 74.0, 74.0);
     }
-    push(Target::PillFreeze, freeze_x, 84.0);
-    push(Target::PillCurtain, curtain_x, 50.0);
+    push(Target::PillFreeze, freeze_x, BUTTON_HEIGHT);
+    push(Target::PillCurtain, curtain_x, BUTTON_HEIGHT);
     push(Target::PillCollapse, fold_x, BUTTON_HEIGHT);
     push(Target::Close, close_x, BUTTON_HEIGHT);
     rects
 }
 
 /// The button that appears beside Freeze and Cover when the stage needs a decision.
-fn pill_extra_button(model: &UiModel) -> Option<Target> {
+fn title_extra_button(model: &UiModel) -> Option<Target> {
     if matches!(model.stage_state, StageState::AutoShielded { .. }) {
         Some(Target::PillResumeShield)
     } else if is_soft_minimized(&model.stage_state) {
         Some(Target::PillRestoreMinimized)
     } else {
         None
-    }
-}
-
-/// The floating bar's row. Returns the logical x where a next button would start, and the
-/// rects.
-fn pill_row(model: &UiModel, scale: f32) -> (f32, Vec<LayoutRect>) {
-    const BTN_Y: f32 = 4.0;
-    const BTN: f32 = 28.0;
-    const GAP: f32 = 3.0;
-    const ICON: f32 = 26.0;
-    let mut rects = Vec::with_capacity(10);
-    // The drag grip comes first: no button there, so pressing it moves the window.
-    let mut x = PILL_COMPACT_GRIP_X + PILL_COMPACT_GRIP_W + 2.0;
-    let mut push = |target, x, w, focusable| {
-        rects.push(LayoutRect {
-            target,
-            rect: snap_rect(x, BTN_Y, w, BTN, scale),
-            focusable,
-        });
-    };
-
-    // What is on stage: a click opens the main window, a drag moves the bar, hovering shows
-    // the live picture.
-    push(Target::PillStatusDot, x, PILL_COMPACT_SOURCE_W, true);
-    x += PILL_COMPACT_SOURCE_W + GAP + 2.0;
-    for target in [Target::PillFreeze, Target::PillCurtain] {
-        push(target, x, BTN, true);
-        x += BTN + GAP;
-    }
-    if let Some(target) = pill_extra_button(model) {
-        push(target, x, 74.0, true);
-        x += 74.0 + GAP;
-    }
-
-    match &model.record_status {
-        // "Saved" lives in the Record tab of the main window: the bar looks like Idle.
-        RecordUiStatus::Idle | RecordUiStatus::Saved { .. } => {}
-        RecordUiStatus::Recording { .. }
-        | RecordUiStatus::AutoPausedPrivacy { .. }
-        | RecordUiStatus::Finalizing => {
-            push(Target::PillRecordChip, x, 74.0, true);
-            x += 74.0 + GAP;
-            let saving = matches!(model.record_status, RecordUiStatus::Finalizing);
-            for target in [
-                Target::PillRecordPause,
-                Target::PillRecordMic,
-                Target::PillRecordStop,
-            ] {
-                push(target, x, BTN, !saving);
-                x += BTN + GAP;
-            }
-        }
-    }
-
-    x += 6.0; // Room for the divider before the window buttons.
-
-    for target in [Target::PillSettings, Target::PillCollapse, Target::Close] {
-        rects.push(LayoutRect {
-            target,
-            rect: snap_rect(x, 5.0, ICON, ICON, scale),
-            focusable: target != Target::Close,
-        });
-        x += ICON + 2.0;
-    }
-
-    (x, rects)
-}
-
-/// Width of the bar-opacity slider's track area and of the percentage beside it.
-pub const OPACITY_SLIDER_W: f32 = 150.0;
-pub const OPACITY_VALUE_W: f32 = 48.0;
-
-/// The bar-opacity slider (its hit area) in a settings card at `y`, logical units.
-pub fn pill_opacity_slider_rect(content_x: f32, content_w: f32, y: f32) -> RectF {
-    RectF {
-        x: content_x + content_w - CARD_PADDING - OPACITY_VALUE_W - OPACITY_SLIDER_W,
-        y: y + (CARD_HEIGHT_DESC - BUTTON_HEIGHT) * 0.5,
-        width: OPACITY_SLIDER_W,
-        height: BUTTON_HEIGHT,
     }
 }
 
@@ -1350,15 +1246,6 @@ pub fn record_confirm_card_rect(logical_w: f32, logical_h: f32) -> RectF {
     }
 }
 
-/// Computes `(width_px, height_px, preview_rect_px)` for the Live PiP Flyout at DPI `scale`.
-pub fn compute_pip_layout(scale: f32) -> (f32, f32, RectF) {
-    let scale = normalize_scale(scale);
-    let w = (256.0 * scale).round();
-    let h = (175.0 * scale).round();
-    let preview = snap_rect(8.0, 8.0, 240.0, 135.0, scale);
-    (w, h, preview)
-}
-
 /// Computes `(width_px, height_px, image_rect_px, caption_rect_px)` for the switcher's preview
 /// flyout at DPI `scale`, at its full 320×180 image size.
 pub fn compute_preview_flyout_layout(scale: f32) -> (f32, f32, RectF, RectF) {
@@ -1516,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn control_center_pill_and_switcher_have_no_overlapping_targets_across_dpis() {
+    fn settings_and_switcher_have_no_overlapping_targets_across_dpis() {
         let mut m = UiModel::new_for_test();
         m.teams_enabled = true;
 
@@ -1564,11 +1451,6 @@ mod tests {
                 &format!("dialog scale={scale}"),
             );
 
-            // Floating Pill (normal and AutoShielded).
-            let (pw, ph, pill_rects) = compute_pill_layout(&m, scale);
-            assert_no_overlaps(&pill_rects, pw, ph, &format!("pill scale={scale}"));
-            assert!(pill_rects.iter().any(|r| r.target == Target::PillStatusDot));
-
             let mut m_shield = m.clone();
             m_shield.stage_state = StageState::AutoShielded {
                 previous: LiveLayout::Single(SlotState {
@@ -1581,13 +1463,11 @@ mod tests {
                 rule_id: core_domain::RuleId::TitleRegex(0),
                 rule_label: "Gmail".into(),
             };
-            let (pw2, ph2, pill_shield) = compute_pill_layout(&m_shield, scale);
-            assert_no_overlaps(
-                &pill_shield,
-                pw2,
-                ph2,
-                &format!("pill-shield scale={scale}"),
-            );
+            let (w, h, shield_rects) = compute_switcher_layout(&m_shield, scale);
+            assert_no_overlaps(&shield_rects, w, h, &format!("shield scale={scale}"));
+            assert!(shield_rects
+                .iter()
+                .any(|r| r.target == Target::PillResumeShield));
 
             // Quick Switcher (collapsed & expanded blocked section).
             let (sw, sh, sw_rects) = compute_switcher_layout(&m, scale);
@@ -1602,40 +1482,7 @@ mod tests {
                 sh2,
                 &format!("switcher-blk scale={scale}"),
             );
-
-            // PiP flyout.
-            let (pip_w, pip_h, pip_preview) = compute_pip_layout(scale);
-            assert!(pip_preview.x >= 0.0 && pip_preview.y >= 0.0);
-            assert!(pip_preview.x + pip_preview.width <= pip_w);
-            assert!(pip_preview.y + pip_preview.height <= pip_h);
         }
-    }
-
-    fn left_to_right(rects: &[LayoutRect]) -> Vec<Target> {
-        let mut v: Vec<_> = rects.iter().map(|r| (r.rect.x, r.target)).collect();
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
-        v.into_iter().map(|(_, t)| t).collect()
-    }
-
-    #[test]
-    fn the_bar_has_the_name_the_stage_buttons_and_the_window_buttons() {
-        let m = UiModel::new_for_test();
-        let scale = 1.25;
-        let (w, h, bar) = compute_pill_layout(&m, scale);
-        assert_eq!(
-            left_to_right(&bar),
-            [
-                Target::PillStatusDot,
-                Target::PillFreeze,
-                Target::PillCurtain,
-                Target::PillSettings,
-                Target::PillCollapse,
-                Target::Close,
-            ]
-        );
-        assert_no_overlaps(&bar, w, h, "bar");
-        // The grip at the start is empty space: it drags the bar.
-        assert_eq!(hit_test(&bar, 8.0 * scale, h / 2.0), None);
     }
 
     #[test]
@@ -2032,131 +1879,6 @@ mod tests {
             assert!(frects
                 .iter()
                 .any(|r| r.target == Target::SwitcherToggleMic && !r.focusable));
-        }
-    }
-
-    #[test]
-    fn the_bar_shows_the_recording_buttons_only_while_recording() {
-        use crate::model::RecordUiStatus;
-        use std::path::PathBuf;
-
-        let idle_model = UiModel::new_for_test();
-        let (idle_pw, _, _) = compute_pill_layout(&idle_model, 1.0);
-        assert_eq!(idle_pw, 327.0, "the idle bar's width");
-        let statuses = [
-            RecordUiStatus::Idle,
-            RecordUiStatus::Recording {
-                hwnd: WindowId(101),
-                title: "Bao_cao_Q4.xlsx - Excel".to_string(),
-                elapsed_ms: 83_000,
-            },
-            RecordUiStatus::AutoPausedPrivacy {
-                hwnd: WindowId(101),
-                title: "Zalo".to_string(),
-                elapsed_ms: 3_665_000,
-                rule_label: "zalo.exe".to_string(),
-            },
-            RecordUiStatus::Finalizing,
-            RecordUiStatus::Saved {
-                path: PathBuf::from(r"C:\Users\Demo\Videos\ShareStage\demo.mp4"),
-            },
-        ];
-
-        for scale in [1.0f32, 1.25, 1.5, 2.0] {
-            for shield in [false, true] {
-                for status in &statuses {
-                    let mut m = UiModel::new_for_test();
-                    if shield {
-                        m.stage_state = StageState::AutoShielded {
-                            previous: LiveLayout::Single(SlotState {
-                                hwnd: WindowId(102),
-                                process_name: "chrome.exe".to_string(),
-                                title: "Gmail".to_string(),
-                                feed: SlotFeed::Live,
-                            }),
-                            slot: SlotId::A,
-                            rule_id: core_domain::RuleId::TitleRegex(0),
-                            rule_label: "Gmail".to_string(),
-                        };
-                    }
-                    m.record_status = status.clone();
-
-                    let (bar_w, bar_h, bar_rects) = compute_pill_layout(&m, scale);
-                    assert_no_overlaps(
-                        &bar_rects,
-                        bar_w,
-                        bar_h,
-                        &format!("pill shield={shield} status={status:?} scale={scale}"),
-                    );
-
-                    let bar_order = left_to_right(&bar_rects);
-
-                    match status {
-                        RecordUiStatus::Idle => {
-                            assert!(!bar_order.contains(&Target::PillRecordChip));
-                            assert!(!bar_order.contains(&Target::PillRecordPause));
-                            assert!(!bar_order.contains(&Target::PillRecordMic));
-                            assert!(!bar_order.contains(&Target::PillRecordStop));
-                        }
-                        RecordUiStatus::Recording { .. }
-                        | RecordUiStatus::AutoPausedPrivacy { .. }
-                        | RecordUiStatus::Finalizing => {
-                            let chip_idx = bar_order
-                                .iter()
-                                .position(|t| *t == Target::PillRecordChip)
-                                .expect("PillRecordChip");
-                            let pause_idx = bar_order
-                                .iter()
-                                .position(|t| *t == Target::PillRecordPause)
-                                .expect("PillRecordPause");
-                            let mic_idx = bar_order
-                                .iter()
-                                .position(|t| *t == Target::PillRecordMic)
-                                .expect("PillRecordMic");
-                            let stop_idx = bar_order
-                                .iter()
-                                .position(|t| *t == Target::PillRecordStop)
-                                .expect("PillRecordStop");
-                            let settings_idx = bar_order
-                                .iter()
-                                .position(|t| *t == Target::PillSettings)
-                                .expect("PillSettings");
-                            // [● 03:25] [⏸] [mic] [■], then the window buttons.
-                            assert_eq!(pause_idx, chip_idx + 1);
-                            assert_eq!(mic_idx, pause_idx + 1);
-                            assert_eq!(stop_idx, mic_idx + 1);
-                            assert_eq!(settings_idx, stop_idx + 1);
-                            // The mic button is a stop-sized square, inert while saving.
-                            let finalizing = matches!(status, RecordUiStatus::Finalizing);
-                            {
-                                let rs = &bar_rects;
-                                let mic = rs
-                                    .iter()
-                                    .find(|r| r.target == Target::PillRecordMic)
-                                    .expect("PillRecordMic rect");
-                                let stop = rect_of(rs, Target::PillRecordStop);
-                                let pause = rs
-                                    .iter()
-                                    .find(|r| r.target == Target::PillRecordPause)
-                                    .expect("PillRecordPause rect");
-                                assert_eq!(pause.focusable, !finalizing, "{status:?} x{scale}");
-                                assert!((pause.rect.width - mic.rect.width).abs() < 0.01);
-                                assert_eq!(mic.focusable, !finalizing, "{status:?} x{scale}");
-                                assert!((mic.rect.width - stop.width).abs() < 0.01);
-                                assert!((mic.rect.height - stop.height).abs() < 0.01);
-                            }
-                        }
-                        RecordUiStatus::Saved { .. } => {
-                            // "Saved" lives in the Record tab now: the bar looks like Idle.
-                            let mut idle = m.clone();
-                            idle.record_status = RecordUiStatus::Idle;
-                            let (idle_w, idle_h, idle_rects) = compute_pill_layout(&idle, scale);
-                            assert_eq!((bar_w, bar_h), (idle_w, idle_h), "x{scale}");
-                            assert_eq!(bar_rects, idle_rects, "x{scale}");
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -2583,52 +2305,6 @@ mod tests {
         let (_, _, r_confirm) = compute_switcher_layout(&confirm, 1.0);
         assert!(find(&r_confirm).is_some());
         assert_eq!(search_y(&r_confirm), search_y(&r_rec));
-    }
-
-    #[test]
-    fn bar_record_cluster_has_pause_between_timer_and_mic() {
-        for scale in [1.0f32, 1.5] {
-            let mut m = UiModel::new_for_test();
-            m.record_status = RecordUiStatus::Recording {
-                hwnd: WindowId(1),
-                title: "Excel".into(),
-                elapsed_ms: 1_000,
-            };
-            let (_, _, rects) = compute_pill_layout(&m, scale);
-            let cluster: Vec<Target> = rects
-                .iter()
-                .map(|r| r.target)
-                .filter(|t| {
-                    matches!(
-                        t,
-                        Target::PillRecordChip
-                            | Target::PillRecordPause
-                            | Target::PillRecordMic
-                            | Target::PillRecordStop
-                    )
-                })
-                .collect();
-            assert_eq!(
-                cluster,
-                [
-                    Target::PillRecordChip,
-                    Target::PillRecordPause,
-                    Target::PillRecordMic,
-                    Target::PillRecordStop
-                ]
-            );
-            let pause = rect_of(&rects, Target::PillRecordPause);
-            let mic = rect_of(&rects, Target::PillRecordMic);
-            assert!((pause.width - mic.width).abs() < 0.01);
-            assert!(rects
-                .iter()
-                .any(|r| r.target == Target::PillRecordPause && r.focusable));
-            m.record_status = RecordUiStatus::Finalizing;
-            let (_, _, rects) = compute_pill_layout(&m, scale);
-            assert!(rects
-                .iter()
-                .any(|r| r.target == Target::PillRecordPause && !r.focusable));
-        }
     }
 
     #[test]

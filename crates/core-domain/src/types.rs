@@ -33,7 +33,6 @@ pub struct MonitorInfo {
 pub enum SinkTarget {
     Hdmi,
     TeamsStage,
-    PipPreview,
 }
 
 /// Computes the first 8 lowercase hex characters of the SHA-256 digest of `title`.

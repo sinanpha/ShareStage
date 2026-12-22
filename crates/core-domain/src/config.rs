@@ -19,13 +19,6 @@ pub struct UnlockedApp {
     pub rule: String,
 }
 
-/// Sentinel for `GeneralConfig::pill_position`: "not placed yet", the bar starts in the
-/// bottom-right corner of the work area.
-pub const PILL_POSITION_AUTO: [i32; 2] = [i32::MIN, i32::MIN];
-
-/// The position older versions saved as their default; treated as "not placed yet".
-const OLD_DEFAULT_PILL_POSITION: [i32; 2] = [760, 12];
-
 /// General application behavior and output defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,19 +27,8 @@ pub struct GeneralConfig {
     pub auto_attach_hdmi: bool,
     pub preferred_hdmi_device: String,
     pub teams_stage_resolution: String,
-    pub pill_position: [i32; 2],
-    pub pill_pinned: bool,
-    /// Opacity of the floating bar in percent (the expanded window stays opaque).
-    pub pill_opacity: u8,
     /// UI language: `"auto"` (the Windows display language), `"vi"` or `"en"`.
     pub language: String,
-}
-
-impl GeneralConfig {
-    /// True when the user never placed the bar (new default or the old default position).
-    pub fn pill_position_is_auto(&self) -> bool {
-        self.pill_position == PILL_POSITION_AUTO || self.pill_position == OLD_DEFAULT_PILL_POSITION
-    }
 }
 
 impl Default for GeneralConfig {
@@ -56,9 +38,6 @@ impl Default for GeneralConfig {
             auto_attach_hdmi: true,
             preferred_hdmi_device: String::new(),
             teams_stage_resolution: "native".to_string(),
-            pill_position: PILL_POSITION_AUTO,
-            pill_pinned: true,
-            pill_opacity: 85,
             language: "auto".to_string(),
         }
     }
@@ -368,18 +347,6 @@ pub fn save_config_atomic(path: &Path, cfg: &AppConfig) -> Result<(), ConfigErro
 mod tests {
     use super::*;
 
-    #[test]
-    fn bar_position_defaults_to_auto_and_old_default_counts_as_auto() {
-        let cfg = AppConfig::default();
-        assert_eq!(cfg.general.pill_position, PILL_POSITION_AUTO);
-        assert!(cfg.general.pill_position_is_auto());
-        let mut old = AppConfig::default();
-        old.general.pill_position = [760, 12];
-        assert!(old.general.pill_position_is_auto());
-        old.general.pill_position = [120, 24];
-        assert!(!old.general.pill_position_is_auto());
-    }
-
     struct TempDirGuard(PathBuf);
 
     impl TempDirGuard {
@@ -442,7 +409,6 @@ mod tests {
         assert_eq!(missing_cfg.schema_version, 3);
         assert_eq!(missing_cfg.privacy.blocked_processes.len(), 12);
         assert_eq!(missing_cfg.general.teams_stage_resolution, "native");
-        assert!(missing_cfg.general.pill_pinned);
 
         std::fs::create_dir_all(cfg_path.parent().expect("parent")).expect("create parent");
         std::fs::write(&cfg_path, "this is = [not valid toml").expect("write corrupt toml");
@@ -452,11 +418,9 @@ mod tests {
         assert_eq!(corrupt_cfg.schema_version, 3);
         assert_eq!(corrupt_cfg.privacy.blocked_processes.len(), 12);
         assert_eq!(corrupt_cfg.general.teams_stage_resolution, "native");
-        assert!(corrupt_cfg.general.pill_pinned);
 
         let mut custom = AppConfig::default();
         custom.general.teams_stage_resolution = "1920x1080".to_string();
-        custom.general.pill_pinned = false;
         custom.privacy.blocked_title_regexes.push(NamedRegexRule {
             label: "Internal".to_string(),
             pattern: r"(?i)\bconfidential\b".to_string(),
@@ -464,7 +428,7 @@ mod tests {
 
         save_config_atomic(&cfg_path, &custom).expect("first atomic save");
         // Second save verifies clean atomic overwrite on Windows when destination exists.
-        custom.general.pill_position = [120, 24];
+        custom.general.auto_attach_hdmi = false;
         save_config_atomic(&cfg_path, &custom).expect("overwrite atomic save");
 
         let (loaded, loaded_warn) = load_config_or_default(&cfg_path);
@@ -557,12 +521,25 @@ mod tests {
         assert!(warn.is_none());
         assert_eq!(cfg.schema_version, 3);
         assert_eq!(cfg.general.teams_stage_resolution, "1920x1080");
-        assert_eq!(cfg.general.pill_position, PILL_POSITION_AUTO);
-        assert!(cfg.general.pill_pinned);
         assert_eq!(cfg.privacy.blocked_processes.len(), 12);
         assert!(cfg.privacy.hide_hud_from_capture);
         assert_eq!(cfg.hotkeys.quick_switcher, "Ctrl+Alt+Space");
         assert_eq!(cfg.general.language, "auto", "older files follow Windows");
+    }
+
+    #[test]
+    fn a_file_with_the_old_floating_bar_settings_keeps_its_other_settings() {
+        let dir = TempDirGuard::new("old_bar_config");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "schema_version = 3\n[general]\npill_position = [120, 24]\npill_pinned = true\n\
+             pill_opacity = 70\nlanguage = \"en\"\n",
+        )
+        .expect("write old toml");
+        let (cfg, warn) = load_config_or_default(&cfg_path);
+        assert!(warn.is_none());
+        assert_eq!(cfg.general.language, "en");
     }
 
     #[test]
@@ -579,7 +556,6 @@ mod tests {
         assert!(warn1.is_none());
         assert_eq!(migrated.schema_version, 3);
         assert_eq!(migrated.general.teams_stage_resolution, "native");
-        assert!(migrated.general.pill_pinned);
 
         std::fs::write(
             &cfg_path,

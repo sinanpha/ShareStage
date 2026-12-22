@@ -21,7 +21,7 @@
 [How it works](#how-it-works) ·
 [FAQ](#faq)
 
-<img src="docs/images/hero.png" alt="ShareStage floating control bar and quick window switcher on Windows 11, presenting an Excel report to HDMI and Google Meet" width="100%" />
+<img src="docs/images/hero.png" alt="ShareStage window on Windows 11 with its list of open windows, presenting an Excel report to HDMI and Google Meet" width="100%" />
 
 </div>
 
@@ -35,7 +35,7 @@ If you present in hybrid meetings, you have probably had to pick one of these:
 - **Share your entire screen** in Google Meet or Microsoft Teams, with the same risk.
 - **Share a single window**, then stop and re-share every time you switch to another app.
 
-**ShareStage** fixes all three. It gives you one **presentation stage**. You pick which window goes on it from a small floating bar, and it shows **only that window**:
+**ShareStage** fixes all three. It gives you one **presentation stage**. You pick which window goes on it from one simple window, and it shows **only that window**:
 
 - full screen on your **HDMI projector or second display**, and
 - in one **"ShareStage · Presenting"** window that you share **once** in Google Meet, Microsoft Teams, Zoom or any other meeting app.
@@ -60,34 +60,29 @@ Switch the presented window as often as you like. The meeting never needs re-sha
 - **Auto-cover:** add your own title rules (for example *Gmail*, *OTP*, *Payroll*). If the presented window switches to a matching tab, the stage covers itself before the next frame.
 - **Freeze** (`Ctrl+Alt+F`) holds the current picture while you look something up.
 - **Cover** (`Ctrl+Alt+B`) shows a calm "be right back" curtain in one keystroke.
-- **The controls are invisible to captures**, so viewers never see the ShareStage bar. The mouse pointer can be hidden over private windows too.
+- **The controls are invisible to captures**, so viewers never see the ShareStage window. The mouse pointer can be hidden over private windows too.
 - **100% offline:** no account, no telemetry, no network connections, and no screenshots saved to disk.
 
-<p align="center">
-  <img src="docs/images/floating-bar.png" alt="ShareStage compact floating control bar in dark and light mode with freeze, cover, pin and settings buttons" width="70%" />
-</p>
-
 ### ⚡ Fast, keyboard-first switching
-- **Quick Switcher** (`Ctrl+Alt+Space`): search windows as you type, or press **1–9** to put one on stage.
+- **Open it from anywhere** (`Ctrl+Alt+Space`): search windows as you type, or press **1–9** to put one on stage.
 - **Pin** your go-to windows to the top, sorted by app.
-- **Hover the bar** for a live thumbnail of what the audience sees right now.
 
 <p align="center">
-  <img src="docs/images/quick-switcher.png" alt="ShareStage quick switcher listing windows to present, pinned windows and private apps kept off stage" width="85%" />
+  <img src="docs/images/quick-switcher.png" alt="ShareStage window listing windows to present, pinned windows and private apps kept off stage" width="85%" />
 </p>
 
 ### 🪟 Feels native on Windows 11
-- A compact floating bar that stays out of your way, and expands into a full settings window when you need it.
+- One window with everything in it: windows to present, recording and settings. Click anywhere outside and it is out of your way; the taskbar button, tray icon or shortcut brings it back.
 - Mica and Acrylic materials, rounded corners, light and dark mode, and your Windows **accent color**, all updated live.
 - Tray icon, optional **start with Windows**, and sharp at every DPI scale from 100% to 200% and above.
 - Available in **English, Tiếng Việt, 简体中文, 日本語 and 한국어**.
 
 <p align="center">
-  <img src="docs/images/control-center.png" alt="ShareStage settings window: live preview, split layouts, HDMI projector and Meet window toggles, and privacy options" width="100%" />
+  <img src="docs/images/control-center.png" alt="ShareStage settings: privacy options, HDMI target display, Meet window resolution and privacy curtain" width="100%" />
 </p>
 
 ### 🪶 Tiny and light
-- **One 3.5 MB executable**, written in **Rust**. No Electron, no WebView, no .NET runtime, no driver, and **no administrator rights**.
+- **One 4 MB executable**, written in **Rust**. No Electron, no WebView, no .NET runtime, no driver, and **no administrator rights**.
 - Measured while presenting a moving window to Google Meet: about **7% of one CPU core, 2% GPU and 43 MB of memory**. Frozen or covered, it uses about **1–2% CPU and 0% GPU**.
 
 ## Download and install
@@ -109,11 +104,11 @@ flowchart LR
     P["Private apps<br/>(chat, mail, passwords)"] -. blocked .-x S
     S -->|full screen| H["HDMI projector /<br/>second display"]
     S -->|share once| M["“ShareStage · Presenting” window<br/>→ Google Meet · Microsoft Teams · Zoom"]
-    B["Floating bar &amp; switcher<br/>(hidden from capture)"] -->|switch · freeze · cover| S
+    B["ShareStage window<br/>(hidden from capture)"] -->|switch · freeze · cover| S
 ```
 
-1. **Start ShareStage.** A small bar appears and the tray icon is ready. Nothing is shown yet.
-2. **Pick a window** from the bar, or press `Ctrl+Alt+Space`.
+1. **Start ShareStage.** Its window opens in the middle of the screen. Nothing is shown yet.
+2. **Pick a window** from the list. `Ctrl+Alt+Space` opens the list again at any time.
 3. **Turn on an output:**
    - **HDMI** fills your second display or projector.
    - **Meet** opens the *ShareStage · Presenting* window. In Google Meet or Microsoft Teams, click **Share screen → Window** and pick it once.
@@ -123,14 +118,14 @@ flowchart LR
 
 | Action | Default shortcut |
 | --- | --- |
-| Open the window switcher | `Ctrl+Alt+Space` |
+| Open or close the ShareStage window | `Ctrl+Alt+Space` |
 | Freeze / resume the picture | `Ctrl+Alt+F` |
 | Privacy curtain on / off | `Ctrl+Alt+B` |
 | HDMI projector on / off | `Ctrl+Alt+P` |
 | Meet window open / hide | `Ctrl+Alt+T` |
 | Single window ↔ split view | `Ctrl+Alt+S` |
 | Resume after an automatic cover | `Ctrl+Alt+R` |
-| Present window 1–9 (in the switcher) | `1` – `9` |
+| Present window 1–9 (in the ShareStage window) | `1` – `9` |
 
 You can change any shortcut in **Settings → Shortcuts**. ShareStage tells you when another app already uses a key.
 
@@ -153,12 +148,7 @@ Logs (with personal data redacted) are kept in `%LOCALAPPDATA%\ShareStage\logs`.
 <summary><b>More screenshots</b></summary>
 
 <p align="center">
-  <img src="docs/images/live-preview.png" alt="Live preview thumbnail shown when hovering the ShareStage bar" width="60%" /><br/>
-  <em>Hover the bar to see exactly what the audience sees.</em>
-</p>
-
-<p align="center">
-  <img src="docs/images/light-and-dark.png" alt="ShareStage settings window in light and dark mode" width="100%" /><br/>
+  <img src="docs/images/light-and-dark.png" alt="ShareStage window in light and dark mode" width="100%" /><br/>
   <em>Follows the Windows light or dark theme and your accent color.</em>
 </p>
 
@@ -174,7 +164,7 @@ Logs (with personal data redacted) are kept in `%LOCALAPPDATA%\ShareStage\logs`.
 <details>
 <summary><b>How do I share only one window in Google Meet or Microsoft Teams without re-sharing every time?</b></summary>
 
-Turn on **Meet** in ShareStage and share the *ShareStage · Presenting* window in your meeting **once**. From then on, change what is presented from the ShareStage bar or with `Ctrl+Alt+Space`. The meeting keeps sharing the same window, so you never stop and re-share.
+Turn on **Meet** in ShareStage and share the *ShareStage · Presenting* window in your meeting **once**. From then on, change what is presented in the ShareStage window (`Ctrl+Alt+Space`). The meeting keeps sharing the same window, so you never stop and re-share.
 </details>
 
 <details>
@@ -192,7 +182,7 @@ Yes. The presenting window is a normal window, so any app that can share or capt
 <details>
 <summary><b>Will the audience see the ShareStage controls?</b></summary>
 
-No. The bar, switcher, previews and menus are excluded from screen capture by Windows itself, so they do not appear in Meet, Teams, recordings, screenshots or on the projector.
+No. The ShareStage window, its previews and menus are excluded from screen capture by Windows itself, so they do not appear in Meet, Teams, recordings, screenshots or on the projector.
 </details>
 
 <details>
@@ -231,7 +221,7 @@ The workspace is split into small crates:
 | `core-domain` | Stage state machine, privacy rules, configuration |
 | `capture-wgc` | Window capture with Windows Graphics Capture |
 | `render-d3d11` | GPU compositing for the HDMI and Meet outputs |
-| `ui-hud` | Floating bar, switcher and settings, drawn with tiny-skia and DirectWrite |
+| `ui-hud` | The main window, dialogs and previews, drawn with tiny-skia and DirectWrite |
 | `win-platform` | Hotkeys, monitors, tray, window watching |
 | `app` | Wires everything together into `sharestage.exe` |
 

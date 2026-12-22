@@ -21,7 +21,7 @@
 [작동 방식](#how-it-works) ·
 [자주 묻는 질문](#faq)
 
-<img src="docs/images/hero.ko.png" alt="Windows 11에서 ShareStage 플로팅 바와 빠른 창 전환기로 Excel 보고서를 HDMI와 Google Meet에 발표하는 모습" width="100%" />
+<img src="docs/images/hero.ko.png" alt="Windows 11에서 열린 창 목록이 있는 ShareStage 창으로 Excel 보고서를 HDMI와 Google Meet에 발표하는 모습" width="100%" />
 
 </div>
 
@@ -35,7 +35,7 @@
 - Google Meet나 Microsoft Teams에서 **전체 화면을 공유**해서, 같은 위험을 안는다.
 - **창 하나만 공유**하지만, 다른 앱으로 넘어갈 때마다 공유를 멈추고 다시 선택한다.
 
-**ShareStage**는 이 세 가지를 한 번에 해결합니다. 나만의 **발표 무대**를 만들어 주고, 작은 플로팅 바에서 고른 **그 창만** 보여 줍니다.
+**ShareStage**는 이 세 가지를 한 번에 해결합니다. 나만의 **발표 무대**를 만들어 주고, 간단한 창 하나에서 고른 **그 창만** 보여 줍니다.
 
 - **HDMI 프로젝터나 보조 모니터**에는 전체 화면으로,
 - **"ShareStage · 발표"** 창에도 표시합니다. Google Meet, Microsoft Teams, Zoom 등 어떤 회의 앱에서든 이 창을 **한 번만 공유**하면 됩니다.
@@ -62,34 +62,29 @@
 - **자동 가림**: 직접 제목 규칙(예: *Gmail*, *인증번호*, *급여*)을 추가하면, 발표 중인 창이 해당 탭으로 바뀌는 순간 다음 프레임 전에 무대를 가립니다.
 - **고정**(`Ctrl+Alt+F`): 다른 것을 찾아보는 동안 지금 화면을 그대로 유지합니다.
 - **가림**(`Ctrl+Alt+B`): 키 하나로 차분한 "잠시만 기다려 주세요" 화면을 띄웁니다.
-- **조작 화면은 캡처되지 않으므로** 시청자는 ShareStage 바를 볼 수 없습니다. 개인 창 위에서는 마우스 포인터도 숨길 수 있습니다.
+- **조작 화면은 캡처되지 않으므로** 시청자는 ShareStage 창을 볼 수 없습니다. 개인 창 위에서는 마우스 포인터도 숨길 수 있습니다.
 - **100% 오프라인**: 계정도, 원격 분석도, 네트워크 연결도 없고, 스크린샷을 디스크에 저장하지도 않습니다.
 
-<p align="center">
-  <img src="docs/images/floating-bar.ko.png" alt="고정, 가림, 핀, 설정 버튼이 있는 ShareStage 컴팩트 플로팅 바의 다크·라이트 모드" width="70%" />
-</p>
-
 ### ⚡ 키보드 중심의 빠른 전환
-- **빠른 전환기**(`Ctrl+Alt+Space`): 입력하는 즉시 창을 검색하거나, **1–9** 키로 바로 무대에 올립니다.
+- **어디서나 열기**(`Ctrl+Alt+Space`): 입력하는 즉시 창을 검색하거나, **1–9** 키로 바로 무대에 올립니다.
 - 자주 쓰는 창을 맨 위에 **고정**하고 앱별로 정렬합니다.
-- **바 위에 마우스를 올리면** 지금 시청자가 보는 화면을 실시간 미리보기로 확인할 수 있습니다.
 
 <p align="center">
-  <img src="docs/images/quick-switcher.ko.png" alt="발표할 창, 고정한 창, 차단된 개인 앱을 보여 주는 ShareStage 빠른 전환기" width="85%" />
+  <img src="docs/images/quick-switcher.ko.png" alt="발표할 창, 고정한 창, 차단된 개인 앱을 보여 주는 ShareStage 창" width="85%" />
 </p>
 
 ### 🪟 Windows 11에 자연스럽게 어울리는 디자인
-- 작업 공간을 가리지 않는 컴팩트한 바. ⚙을 누르면 전체 설정 창으로 펼쳐집니다.
+- 발표할 창 선택, 녹화, 설정까지 모두 창 하나에 있습니다. 바깥을 클릭하면 사라지고, 작업 표시줄 버튼, 트레이 아이콘, 단축키로 다시 엽니다.
 - Mica와 Acrylic 재질, 둥근 모서리, 라이트·다크 모드, Windows **강조 색**을 실시간으로 따릅니다.
 - 트레이 아이콘, 선택형 **Windows 시작 시 실행**, 100%부터 200% 이상 배율까지 선명한 표시.
 - 지원 언어: **한국어, English, Tiếng Việt, 简体中文, 日本語**.
 
 <p align="center">
-  <img src="docs/images/control-center.ko.png" alt="실시간 미리보기, 분할 레이아웃, HDMI 프로젝터와 Meet 창 스위치, 개인정보 옵션이 있는 ShareStage 설정 창" width="100%" />
+  <img src="docs/images/control-center.ko.png" alt="개인정보 옵션, HDMI 대상 디스플레이, Meet 창 해상도, 가림 화면이 있는 ShareStage 설정" width="100%" />
 </p>
 
 ### 🪶 작고 가벼움
-- **3.5 MB 실행 파일 하나**, **Rust**로 작성했습니다. Electron, WebView, .NET 런타임, 드라이버가 필요 없고 **관리자 권한도 필요 없습니다**.
+- **4 MB 실행 파일 하나**, **Rust**로 작성했습니다. Electron, WebView, .NET 런타임, 드라이버가 필요 없고 **관리자 권한도 필요 없습니다**.
 - 움직이는 창을 Google Meet에 발표할 때 실측값은 **CPU 코어 하나의 약 7%, GPU 2%, 메모리 43 MB**입니다. 고정하거나 가렸을 때는 **CPU 1–2%, GPU 0%** 수준입니다.
 
 ## 다운로드 및 설치
@@ -113,11 +108,11 @@ flowchart LR
     P["개인 앱<br/>(채팅, 메일, 비밀번호)"] -. 차단 .-x S
     S -->|전체 화면| H["HDMI 프로젝터 /<br/>보조 모니터"]
     S -->|한 번만 공유| M["“ShareStage · 발표” 창<br/>→ Google Meet · Microsoft Teams · Zoom"]
-    B["플로팅 바와 전환기<br/>(캡처에서 숨김)"] -->|전환 · 고정 · 가림| S
+    B["ShareStage 창<br/>(캡처에서 숨김)"] -->|전환 · 고정 · 가림| S
 ```
 
-1. **ShareStage를 실행합니다.** 작은 바가 나타나고 트레이 아이콘이 준비됩니다. 아직 아무것도 표시되지 않습니다.
-2. 바에서 **창을 고르거나** `Ctrl+Alt+Space`를 누릅니다.
+1. **ShareStage를 실행합니다.** 화면 가운데에 창이 열립니다. 아직 아무것도 표시되지 않습니다.
+2. 목록에서 **창을 고릅니다**. `Ctrl+Alt+Space`를 누르면 언제든 목록을 다시 열 수 있습니다.
 3. **출력을 켭니다.**
    - **HDMI**는 보조 모니터나 프로젝터를 가득 채웁니다.
    - **Meet**은 *ShareStage · 발표* 창을 엽니다. Google Meet나 Microsoft Teams에서 **화면 공유 → 창**을 누르고 이 창을 한 번만 고르세요.
@@ -127,14 +122,14 @@ flowchart LR
 
 | 동작 | 기본 단축키 |
 | --- | --- |
-| 창 전환기 열기 | `Ctrl+Alt+Space` |
+| ShareStage 창 열기/닫기 | `Ctrl+Alt+Space` |
 | 화면 고정 / 재개 | `Ctrl+Alt+F` |
 | 가림막 켜기 / 끄기 | `Ctrl+Alt+B` |
 | HDMI 프로젝터 켜기 / 끄기 | `Ctrl+Alt+P` |
 | Meet 창 열기 / 숨기기 | `Ctrl+Alt+T` |
 | 창 하나 ↔ 분할 보기 | `Ctrl+Alt+S` |
 | 자동 가림 후 재개 | `Ctrl+Alt+R` |
-| 1–9번째 창 발표(전환기에서) | `1` – `9` |
+| 1–9번째 창 발표(ShareStage 창에서) | `1` – `9` |
 
 모든 단축키는 **설정 → 단축키**에서 바꿀 수 있습니다. 다른 앱이 이미 쓰는 키라면 ShareStage가 알려 줍니다.
 
@@ -157,12 +152,7 @@ pattern = "(?i)(gmail|인증번호|급여|대외비)"
 <summary><b>스크린샷 더 보기</b></summary>
 
 <p align="center">
-  <img src="docs/images/live-preview.ko.png" alt="ShareStage 바에 마우스를 올리면 나타나는 실시간 미리보기" width="60%" /><br/>
-  <em>바에 마우스를 올리면 시청자가 지금 보는 화면을 확인할 수 있습니다.</em>
-</p>
-
-<p align="center">
-  <img src="docs/images/light-and-dark.ko.png" alt="라이트 모드와 다크 모드의 ShareStage 설정 창" width="100%" />
+  <img src="docs/images/light-and-dark.ko.png" alt="라이트 모드와 다크 모드의 ShareStage 창" width="100%" />
 </p>
 
 <p align="center">
@@ -179,7 +169,7 @@ pattern = "(?i)(gmail|인증번호|급여|대외비)"
 <details>
 <summary><b>Google Meet나 Microsoft Teams에서 창을 바꿀 때마다 다시 공유하지 않고 창 하나만 공유하려면?</b></summary>
 
-ShareStage에서 **Meet**을 켜고, 회의에서 *ShareStage · 발표* 창을 **한 번만** 공유하세요. 그다음부터는 ShareStage 바나 `Ctrl+Alt+Space`로 발표 내용을 바꾸면 됩니다. 회의는 계속 같은 창을 공유하므로 공유를 멈췄다가 다시 할 필요가 없습니다.
+ShareStage에서 **Meet**을 켜고, 회의에서 *ShareStage · 발표* 창을 **한 번만** 공유하세요. 그다음부터는 ShareStage 창(`Ctrl+Alt+Space`)에서 발표 내용을 바꾸면 됩니다. 회의는 계속 같은 창을 공유하므로 공유를 멈췄다가 다시 할 필요가 없습니다.
 </details>
 
 <details>
@@ -197,7 +187,7 @@ ShareStage에서 **HDMI**를 켜세요. 케이블은 먼저 꽂아도, 나중에
 <details>
 <summary><b>시청자에게 ShareStage 조작 화면이 보이나요?</b></summary>
 
-아니요. 바, 전환기, 미리보기, 메뉴는 Windows 자체 기능으로 화면 캡처에서 제외되므로 Meet, Teams, 녹화, 스크린샷, 프로젝터 어디에도 나타나지 않습니다.
+아니요. ShareStage 창, 미리보기, 메뉴는 Windows 자체 기능으로 화면 캡처에서 제외되므로 Meet, Teams, 녹화, 스크린샷, 프로젝터 어디에도 나타나지 않습니다.
 </details>
 
 <details>

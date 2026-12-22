@@ -21,7 +21,7 @@
 [Cách hoạt động](#cach-hoat-dong) ·
 [Hỏi đáp](#hoi-dap)
 
-<img src="docs/images/hero.vi.png" alt="Thanh điều khiển nổi và bộ chuyển cửa sổ của ShareStage trên Windows 11, đang chiếu một file Excel lên HDMI và Google Meet" width="100%" />
+<img src="docs/images/hero.vi.png" alt="Cửa sổ ShareStage trên Windows 11 với danh sách cửa sổ đang mở, đang chiếu một file Excel lên HDMI và Google Meet" width="100%" />
 
 </div>
 
@@ -35,7 +35,7 @@ Nếu bạn hay thuyết trình trong các buổi họp vừa trực tiếp vừ
 - **Chia sẻ toàn màn hình** trên Google Meet hoặc Microsoft Teams, với cùng rủi ro đó.
 - **Chia sẻ từng cửa sổ**, rồi mỗi lần đổi sang app khác lại phải dừng và chia sẻ lại.
 
-**ShareStage** giải quyết cả ba. Nó tạo cho bạn một **sân khấu trình chiếu**. Bạn chọn cửa sổ nào lên sân khấu ngay trên một thanh nổi nhỏ, và nó chỉ hiện **đúng cửa sổ đó**:
+**ShareStage** giải quyết cả ba. Nó tạo cho bạn một **sân khấu trình chiếu**. Bạn chọn cửa sổ nào lên sân khấu ngay trong một cửa sổ gọn, và nó chỉ hiện **đúng cửa sổ đó**:
 
 - toàn màn hình trên **máy chiếu HDMI hoặc màn hình phụ**, và
 - trong một cửa sổ **"ShareStage · Trình chiếu"** mà bạn chỉ cần chia sẻ **một lần** trên Google Meet, Microsoft Teams, Zoom hay bất kỳ app họp nào.
@@ -62,34 +62,29 @@ Bạn đổi cửa sổ trình chiếu bao nhiêu lần cũng được. Cuộc h
 - **Tự che:** thêm quy tắc tiêu đề của riêng bạn (ví dụ *Gmail*, *OTP*, *Bảng lương*). Nếu cửa sổ đang chiếu chuyển sang tab khớp quy tắc, sân khấu tự che trước khung hình kế tiếp.
 - **Đóng băng** (`Ctrl+Alt+F`) giữ nguyên hình đang chiếu trong lúc bạn tra cứu việc khác.
 - **Che màn hình** (`Ctrl+Alt+B`) hiện màn chờ dịu mắt chỉ bằng một phím.
-- **Thanh điều khiển không lọt vào hình chia sẻ**, nên người xem không bao giờ thấy thanh của ShareStage. Con trỏ chuột cũng có thể được ẩn khi nằm trên cửa sổ riêng tư.
+- **Phần điều khiển không lọt vào hình chia sẻ**, nên người xem không bao giờ thấy cửa sổ ShareStage. Con trỏ chuột cũng có thể được ẩn khi nằm trên cửa sổ riêng tư.
 - **Hoàn toàn offline:** không tài khoản, không gửi dữ liệu thống kê, không kết nối mạng, không lưu ảnh màn hình ra ổ đĩa.
 
-<p align="center">
-  <img src="docs/images/floating-bar.vi.png" alt="Thanh nổi gọn của ShareStage ở chế độ tối và sáng, với các nút đóng băng, che, ghim và cài đặt" width="70%" />
-</p>
-
 ### ⚡ Đổi cửa sổ nhanh, ưu tiên bàn phím
-- **Bộ chuyển nhanh** (`Ctrl+Alt+Space`): gõ để tìm cửa sổ, hoặc bấm **1–9** để đưa cửa sổ lên sân khấu.
+- **Mở từ bất cứ đâu** (`Ctrl+Alt+Space`): gõ để tìm cửa sổ, hoặc bấm **1–9** để đưa cửa sổ lên sân khấu.
 - **Ghim** các cửa sổ hay dùng lên đầu, sắp xếp theo ứng dụng.
-- **Rê chuột lên thanh** để xem ảnh thu nhỏ trực tiếp của đúng những gì người xem đang thấy.
 
 <p align="center">
-  <img src="docs/images/quick-switcher.vi.png" alt="Bộ chuyển cửa sổ của ShareStage liệt kê cửa sổ để chiếu, cửa sổ đã ghim và các app riêng tư bị chặn" width="85%" />
+  <img src="docs/images/quick-switcher.vi.png" alt="Cửa sổ ShareStage liệt kê cửa sổ để chiếu, cửa sổ đã ghim và các app riêng tư bị chặn" width="85%" />
 </p>
 
 ### 🪟 Giao diện chuẩn Windows 11
-- Thanh nổi gọn, không chiếm chỗ làm việc, bấm ⚙ là mở rộng thành cửa sổ Cài đặt đầy đủ.
+- Một cửa sổ có đủ mọi thứ: chọn cửa sổ để chiếu, quay video và cài đặt. Bấm ra ngoài là cửa sổ ẩn đi; bấm nút trên taskbar, biểu tượng ở khay hoặc phím tắt để mở lại.
 - Hiệu ứng Mica và Acrylic, bo góc, chế độ sáng và tối, theo **màu nhấn** của Windows, cập nhật ngay không cần mở lại app.
 - Biểu tượng ở khay hệ thống, tùy chọn **khởi động cùng Windows**, hiển thị sắc nét ở mọi mức thu phóng từ 100% đến 200% trở lên.
 - Giao diện có **Tiếng Việt, English, 简体中文, 日本語 và 한국어**.
 
 <p align="center">
-  <img src="docs/images/control-center.vi.png" alt="Cửa sổ Cài đặt của ShareStage: xem trước trực tiếp, kiểu chia đôi, bật tắt máy chiếu HDMI và cửa sổ Meet, cùng các tùy chọn riêng tư" width="100%" />
+  <img src="docs/images/control-center.vi.png" alt="Phần Cài đặt của ShareStage: tùy chọn riêng tư, màn hình HDMI đích, độ phân giải cửa sổ Meet và màn che riêng tư" width="100%" />
 </p>
 
 ### 🪶 Nhỏ gọn và nhẹ
-- **Một file chạy 3,5 MB**, viết bằng **Rust**. Không Electron, không WebView, không cần .NET, không driver, và **không cần quyền quản trị (admin)**.
+- **Một file chạy 4 MB**, viết bằng **Rust**. Không Electron, không WebView, không cần .NET, không driver, và **không cần quyền quản trị (admin)**.
 - Đo thực tế khi chiếu một cửa sổ có chuyển động lên Google Meet: khoảng **7% của một nhân CPU, 2% GPU và 43 MB RAM**. Khi đóng băng hoặc che, chỉ còn khoảng **1–2% CPU và 0% GPU**.
 
 ## Tải về và cài đặt
@@ -113,11 +108,11 @@ flowchart LR
     P["App riêng tư<br/>(chat, mail, mật khẩu)"] -. bị chặn .-x S
     S -->|toàn màn hình| H["Máy chiếu HDMI /<br/>màn hình phụ"]
     S -->|chia sẻ một lần| M["Cửa sổ “ShareStage · Trình chiếu”<br/>→ Google Meet · Microsoft Teams · Zoom"]
-    B["Thanh nổi &amp; bộ chuyển<br/>(ẩn khỏi hình chia sẻ)"] -->|đổi · đóng băng · che| S
+    B["Cửa sổ ShareStage<br/>(ẩn khỏi hình chia sẻ)"] -->|đổi · đóng băng · che| S
 ```
 
-1. **Mở ShareStage.** Thanh nổi nhỏ hiện ra và biểu tượng ở khay hệ thống sẵn sàng. Chưa có gì được chiếu.
-2. **Chọn cửa sổ** trên thanh, hoặc bấm `Ctrl+Alt+Space`.
+1. **Mở ShareStage.** Cửa sổ của app mở ra giữa màn hình. Chưa có gì được chiếu.
+2. **Chọn cửa sổ** trong danh sách. Bấm `Ctrl+Alt+Space` để mở lại danh sách bất cứ lúc nào.
 3. **Bật đầu ra:**
    - **HDMI** phủ kín màn hình phụ hoặc máy chiếu.
    - **Meet** mở cửa sổ *ShareStage · Trình chiếu*. Trên Google Meet hoặc Microsoft Teams, bấm **Chia sẻ màn hình → Cửa sổ** và chọn nó một lần.
@@ -127,14 +122,14 @@ flowchart LR
 
 | Thao tác | Phím mặc định |
 | --- | --- |
-| Mở bộ chuyển cửa sổ | `Ctrl+Alt+Space` |
+| Mở hoặc đóng cửa sổ ShareStage | `Ctrl+Alt+Space` |
 | Đóng băng / tiếp tục hình | `Ctrl+Alt+F` |
 | Bật / tắt màn che | `Ctrl+Alt+B` |
 | Bật / tắt máy chiếu HDMI | `Ctrl+Alt+P` |
 | Mở / ẩn cửa sổ Meet | `Ctrl+Alt+T` |
 | Một cửa sổ ↔ chia đôi | `Ctrl+Alt+S` |
 | Tiếp tục sau khi tự che | `Ctrl+Alt+R` |
-| Chiếu cửa sổ số 1–9 (trong bộ chuyển) | `1` – `9` |
+| Chiếu cửa sổ số 1–9 (trong cửa sổ ShareStage) | `1` – `9` |
 
 Bạn đổi được mọi phím trong **Cài đặt → Phím tắt**. ShareStage sẽ báo nếu phím đó đã bị app khác dùng.
 
@@ -157,12 +152,7 @@ Nhật ký (đã lọc bỏ thông tin cá nhân) nằm ở `%LOCALAPPDATA%\Shar
 <summary><b>Thêm ảnh chụp màn hình</b></summary>
 
 <p align="center">
-  <img src="docs/images/live-preview.vi.png" alt="Ảnh xem trước trực tiếp hiện ra khi rê chuột lên thanh ShareStage" width="60%" /><br/>
-  <em>Rê chuột lên thanh để thấy đúng những gì người xem đang thấy.</em>
-</p>
-
-<p align="center">
-  <img src="docs/images/light-and-dark.vi.png" alt="Cửa sổ Cài đặt của ShareStage ở chế độ sáng và tối" width="100%" />
+  <img src="docs/images/light-and-dark.vi.png" alt="Cửa sổ ShareStage ở chế độ sáng và tối" width="100%" />
 </p>
 
 <p align="center">
@@ -179,7 +169,7 @@ Nhật ký (đã lọc bỏ thông tin cá nhân) nằm ở `%LOCALAPPDATA%\Shar
 <details>
 <summary><b>Làm sao chia sẻ đúng một cửa sổ trên Google Meet hoặc Microsoft Teams mà không phải chia sẻ lại mỗi lần đổi?</b></summary>
 
-Bật **Meet** trong ShareStage rồi chia sẻ cửa sổ *ShareStage · Trình chiếu* trong cuộc họp **một lần**. Từ đó trở đi, bạn đổi nội dung trên thanh ShareStage hoặc bằng `Ctrl+Alt+Space`. Cuộc họp vẫn chia sẻ đúng cửa sổ đó nên không bao giờ phải dừng và chia sẻ lại.
+Bật **Meet** trong ShareStage rồi chia sẻ cửa sổ *ShareStage · Trình chiếu* trong cuộc họp **một lần**. Từ đó trở đi, bạn đổi nội dung trong cửa sổ ShareStage (`Ctrl+Alt+Space`). Cuộc họp vẫn chia sẻ đúng cửa sổ đó nên không bao giờ phải dừng và chia sẻ lại.
 </details>
 
 <details>
@@ -195,9 +185,9 @@ Bật **HDMI** trong ShareStage, trước hay sau khi cắm dây đều được
 </details>
 
 <details>
-<summary><b>Người xem có thấy thanh điều khiển của ShareStage không?</b></summary>
+<summary><b>Người xem có thấy cửa sổ ShareStage không?</b></summary>
 
-Không. Thanh nổi, bộ chuyển, ảnh xem trước và menu đều được chính Windows loại khỏi mọi bản chụp màn hình, nên không xuất hiện trên Meet, Teams, bản ghi hình, ảnh chụp hay máy chiếu.
+Không. Cửa sổ ShareStage, ảnh xem trước và menu đều được chính Windows loại khỏi mọi bản chụp màn hình, nên không xuất hiện trên Meet, Teams, bản ghi hình, ảnh chụp hay máy chiếu.
 </details>
 
 <details>

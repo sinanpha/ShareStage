@@ -21,7 +21,7 @@
 [工作原理](#how-it-works) ·
 [常见问题](#faq)
 
-<img src="docs/images/hero.zh.png" alt="Windows 11 上的 ShareStage 悬浮控制条和快速窗口切换器，正在把 Excel 报表演示到 HDMI 和 Google Meet" width="100%" />
+<img src="docs/images/hero.zh.png" alt="Windows 11 上的 ShareStage 窗口，列出已打开的窗口，正在把 Excel 报表演示到 HDMI 和 Google Meet" width="100%" />
 
 </div>
 
@@ -35,7 +35,7 @@
 - 在 Google Meet 或 Microsoft Teams 里**共享整个屏幕**，风险一样。
 - **只共享一个窗口**，但每次切换到别的应用都要停止共享、重新选择。
 
-**ShareStage** 一次解决这三个问题。它为你提供一个**演示舞台**。你在一个小巧的悬浮条上选择要上台的窗口，它**只显示这个窗口**：
+**ShareStage** 一次解决这三个问题。它为你提供一个**演示舞台**。你在一个简洁的窗口中选择要上台的窗口，它**只显示这个窗口**：
 
 - 全屏显示在 **HDMI 投影仪或第二块屏幕**上；
 - 同时显示在一个 **"ShareStage · 演示"** 窗口中，你只需在 Google Meet、Microsoft Teams、Zoom 或任何会议软件里**共享一次**。
@@ -62,34 +62,29 @@
 - **自动遮挡**：添加你自己的标题规则（例如 *Gmail*、*验证码*、*工资*）。一旦正在演示的窗口切换到匹配的标签页，舞台会在下一帧之前自动遮挡。
 - **冻结**（`Ctrl+Alt+F`）：在你查资料时保持当前画面不变。
 - **遮挡**（`Ctrl+Alt+B`）：一键显示柔和的"稍候"幕布。
-- **控制界面不会被捕获**，观众永远看不到 ShareStage 的控制条；鼠标指针在私密窗口上方时也可以隐藏。
+- **控制界面不会被捕获**，观众永远看不到 ShareStage 的窗口；鼠标指针在私密窗口上方时也可以隐藏。
 - **100% 离线**：无需账号、无遥测、无任何网络连接，也不会把截图保存到磁盘。
 
-<p align="center">
-  <img src="docs/images/floating-bar.zh.png" alt="ShareStage 紧凑悬浮控制条的深色和浅色模式，带冻结、遮挡、固定和设置按钮" width="70%" />
-</p>
-
 ### ⚡ 快速切换，键盘优先
-- **快速切换器**（`Ctrl+Alt+Space`）：输入即可搜索窗口，或按 **1–9** 直接上台。
+- **随时打开**（`Ctrl+Alt+Space`）：输入即可搜索窗口，或按 **1–9** 直接上台。
 - 把常用窗口**固定**在顶部，并按应用排序。
-- **鼠标悬停在悬浮条上**，即可看到观众此刻所见画面的实时缩略图。
 
 <p align="center">
-  <img src="docs/images/quick-switcher.zh.png" alt="ShareStage 快速切换器，列出可演示的窗口、已固定的窗口和被屏蔽的私密应用" width="85%" />
+  <img src="docs/images/quick-switcher.zh.png" alt="ShareStage 窗口，列出可演示的窗口、已固定的窗口和被屏蔽的私密应用" width="85%" />
 </p>
 
 ### 🪟 原生 Windows 11 体验
-- 紧凑的悬浮条不占工作空间，点击 ⚙ 即可展开为完整的设置窗口。
+- 一个窗口包含全部功能：选择演示窗口、录制和设置。点击窗口外部即可收起；通过任务栏按钮、托盘图标或快捷键重新打开。
 - Mica 与 Acrylic 材质、圆角、浅色和深色模式，以及 Windows **强调色**，全部实时同步。
 - 托盘图标、可选**开机自启**，在 100% 到 200% 及更高缩放下都清晰锐利。
 - 界面语言：**简体中文、English、Tiếng Việt、日本語、한국어**。
 
 <p align="center">
-  <img src="docs/images/control-center.zh.png" alt="ShareStage 设置窗口：实时预览、分屏布局、HDMI 投影仪与 Meet 窗口开关以及隐私选项" width="100%" />
+  <img src="docs/images/control-center.zh.png" alt="ShareStage 设置：隐私选项、HDMI 目标显示器、Meet 窗口分辨率和隐私遮挡画面" width="100%" />
 </p>
 
 ### 🪶 小巧轻量
-- **单个 3.5 MB 可执行文件**，使用 **Rust** 编写。无 Electron、无 WebView、无需 .NET 运行时、无驱动，**也无需管理员权限**。
+- **单个 4 MB 可执行文件**，使用 **Rust** 编写。无 Electron、无 WebView、无需 .NET 运行时、无驱动，**也无需管理员权限**。
 - 实测在向 Google Meet 演示一个动态窗口时：约占**单核 CPU 的 7%、GPU 2%、内存 43 MB**；冻结或遮挡时约 **1–2% CPU、0% GPU**。
 
 ## 下载与安装
@@ -113,11 +108,11 @@ flowchart LR
     P["私密应用<br/>（聊天、邮件、密码）"] -. 已屏蔽 .-x S
     S -->|全屏| H["HDMI 投影仪 /<br/>第二屏幕"]
     S -->|共享一次| M["“ShareStage · 演示”窗口<br/>→ Google Meet · Microsoft Teams · Zoom"]
-    B["悬浮条和切换器<br/>（不被捕获）"] -->|切换 · 冻结 · 遮挡| S
+    B["ShareStage 窗口<br/>（不被捕获）"] -->|切换 · 冻结 · 遮挡| S
 ```
 
-1. **启动 ShareStage。** 小巧的悬浮条出现，托盘图标就绪，此时还没有任何内容被显示。
-2. 在悬浮条上**选择窗口**，或按 `Ctrl+Alt+Space`。
+1. **启动 ShareStage。** 窗口会在屏幕中央打开，此时还没有任何内容被显示。
+2. 从列表中**选择窗口**。随时按 `Ctrl+Alt+Space` 可再次打开列表。
 3. **打开输出：**
    - **HDMI** 铺满第二屏或投影仪。
    - **Meet** 打开 *ShareStage · 演示* 窗口。在 Google Meet 或 Microsoft Teams 中点击 **共享屏幕 → 窗口**，选择它一次即可。
@@ -127,14 +122,14 @@ flowchart LR
 
 | 操作 | 默认快捷键 |
 | --- | --- |
-| 打开窗口切换器 | `Ctrl+Alt+Space` |
+| 打开或关闭 ShareStage 窗口 | `Ctrl+Alt+Space` |
 | 冻结 / 恢复画面 | `Ctrl+Alt+F` |
 | 打开 / 关闭隐私幕布 | `Ctrl+Alt+B` |
 | 打开 / 关闭 HDMI 投影 | `Ctrl+Alt+P` |
 | 打开 / 隐藏 Meet 窗口 | `Ctrl+Alt+T` |
 | 单窗口 ↔ 分屏 | `Ctrl+Alt+S` |
 | 自动遮挡后恢复 | `Ctrl+Alt+R` |
-| 演示第 1–9 个窗口（在切换器中） | `1` – `9` |
+| 演示第 1–9 个窗口（在 ShareStage 窗口中） | `1` – `9` |
 
 所有快捷键都可以在 **设置 → 快捷键** 中修改；如果按键已被其他应用占用，ShareStage 会提示你。
 
@@ -157,12 +152,7 @@ pattern = "(?i)(gmail|验证码|工资|机密)"
 <summary><b>更多截图</b></summary>
 
 <p align="center">
-  <img src="docs/images/live-preview.zh.png" alt="鼠标悬停在 ShareStage 悬浮条上时显示的实时预览" width="60%" /><br/>
-  <em>悬停在悬浮条上，就能看到观众此刻看到的画面。</em>
-</p>
-
-<p align="center">
-  <img src="docs/images/light-and-dark.zh.png" alt="ShareStage 设置窗口的浅色和深色模式" width="100%" />
+  <img src="docs/images/light-and-dark.zh.png" alt="ShareStage 窗口的浅色和深色模式" width="100%" />
 </p>
 
 <p align="center">
@@ -179,7 +169,7 @@ pattern = "(?i)(gmail|验证码|工资|机密)"
 <details>
 <summary><b>如何在 Google Meet 或 Microsoft Teams 中只共享一个窗口，而且切换时不用重新共享？</b></summary>
 
-在 ShareStage 中打开 **Meet**，然后在会议中**共享一次** *ShareStage · 演示* 窗口。之后通过 ShareStage 悬浮条或 `Ctrl+Alt+Space` 切换演示内容即可，会议始终共享同一个窗口，无需停止再重新共享。
+在 ShareStage 中打开 **Meet**，然后在会议中**共享一次** *ShareStage · 演示* 窗口。之后在 ShareStage 窗口（`Ctrl+Alt+Space`）中切换演示内容即可，会议始终共享同一个窗口，无需停止再重新共享。
 </details>
 
 <details>
@@ -197,7 +187,7 @@ pattern = "(?i)(gmail|验证码|工资|机密)"
 <details>
 <summary><b>观众会看到 ShareStage 的控制界面吗？</b></summary>
 
-不会。悬浮条、切换器、预览和菜单都由 Windows 本身排除在屏幕捕获之外，因此不会出现在 Meet、Teams、录屏、截图或投影仪上。
+不会。ShareStage 窗口、预览和菜单都由 Windows 本身排除在屏幕捕获之外，因此不会出现在 Meet、Teams、录屏、截图或投影仪上。
 </details>
 
 <details>

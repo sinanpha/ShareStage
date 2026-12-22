@@ -16,9 +16,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowLongW, GetWindowPlacement,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-    GWL_STYLE, GW_OWNER, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_RESTORE, SW_SHOW, SW_SHOWNA, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WS_CAPTION,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GWL_STYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SW_SHOWNOACTIVATE, WINDOWPLACEMENT,
+    WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 struct OwnedHandle(HANDLE);
@@ -336,15 +336,19 @@ pub fn raise_window_no_activate(id: WindowId) {
             let _ = ShowWindow(hwnd, SW_SHOWNA);
         }
         if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOP),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            );
+            // `HWND_TOP` without activation leaves it under the window used just before the
+            // caller. Out of the always-on-top group, a window lands above all the others.
+            for after in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(after),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+            }
         }
     }
 }

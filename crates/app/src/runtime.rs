@@ -1401,10 +1401,13 @@ impl ShareStageRuntime {
             StageEvent::WindowMinimized(hwnd) => Some(hwnd),
             _ => None,
         };
-        let is_select = matches!(
-            event,
-            StageEvent::SelectPrimary { .. } | StageEvent::SelectSecondary { .. }
-        );
+        let picked = match event {
+            StageEvent::SelectPrimary { hwnd, .. } | StageEvent::SelectSecondary { hwnd, .. } => {
+                Some(hwnd)
+            }
+            _ => None,
+        };
+        let is_select = picked.is_some();
         let may_show_on_projector = is_select || matches!(event, StageEvent::WindowRestored(_));
 
         // Detect Slot A closing (or being hidden) in Split BEFORE mutating StageMachine so
@@ -1448,6 +1451,7 @@ impl ShareStageRuntime {
         let mut device_removed = false;
         let mut failed_slot_a: Option<(WindowId, bool)> = None;
         let mut failed_slot_b = false;
+        let mut brought_forward = false;
 
         for effect in effects {
             match effect {
@@ -1462,6 +1466,7 @@ impl ShareStageRuntime {
                     // minimized) so they can work in it right away.
                     if is_select {
                         self.bring_forward(hwnd);
+                        brought_forward = true;
                         // The Meet window goes back behind it (still captured by Meet).
                         if let Some(teams) = self.gpu.as_ref().and_then(|g| g.teams_sink.as_ref()) {
                             teams.tuck_behind();
@@ -1595,6 +1600,12 @@ impl ShareStageRuntime {
             self.auto_resume_safe_since = None;
         }
 
+        // Picked again while it is presented: nothing starts, but it comes to the front too.
+        if let Some(hwnd) = picked.filter(|_| !brought_forward) {
+            if self.tracked_stage_hwnds().contains(&hwnd) {
+                self.bring_forward(hwnd);
+            }
+        }
         if may_show_on_projector {
             self.keep_sources_off_projector();
         }

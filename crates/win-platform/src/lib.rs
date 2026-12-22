@@ -6,6 +6,7 @@ pub mod monitors;
 pub mod single_instance;
 pub mod theme_reg;
 pub mod watchdog;
+pub mod window_move;
 pub mod windows_enum;
 
 pub use cursor_guard::{evaluate_cursor_visibility, window_under_cursor_root, SmartCursorGuard};
@@ -18,6 +19,7 @@ pub use single_instance::{
 };
 pub use theme_reg::{parse_accent_palette, read_windows_theme, WindowsThemeInfo};
 pub use watchdog::{TitleWatchdog, WatchdogTrigger, WatchedWindow};
+pub use window_move::move_window_between_monitors;
 pub use windows_enum::{
     enumerate_shareable_windows, get_window_pid, get_window_title, is_window_alive,
     is_window_minimized, restore_window, restore_window_no_activate,

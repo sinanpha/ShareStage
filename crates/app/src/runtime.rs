@@ -33,9 +33,9 @@ use ui_hud::{
 };
 use win_platform::{
     apply_exclude_from_capture, enumerate_monitors, get_window_pid, get_window_title,
-    is_window_minimized, pick_folder_dialog, pick_hdmi_monitor, restore_window,
-    restore_window_no_activate, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter, WatchedWindow,
-    WinEventHooks, WinHookEvent,
+    is_window_minimized, move_window_between_monitors, pick_folder_dialog, pick_hdmi_monitor,
+    restore_window, restore_window_no_activate, SmartCursorGuard, TitleWatchdog, TrackedHwndFilter,
+    WatchedWindow, WinEventHooks, WinHookEvent,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -1357,6 +1357,7 @@ impl ShareStageRuntime {
             event,
             StageEvent::SelectPrimary { .. } | StageEvent::SelectSecondary { .. }
         );
+        let may_show_on_projector = is_select || matches!(event, StageEvent::WindowRestored(_));
 
         // Detect Slot A closing (or being hidden) in Split BEFORE mutating StageMachine so
         // freeze/frame promotion stays exact.
@@ -1554,6 +1555,10 @@ impl ShareStageRuntime {
             }
         }
 
+        if may_show_on_projector {
+            self.keep_sources_off_projector();
+        }
+
         self.sync_hook_filter();
         self.sync_ui_stage_state();
         self.force_update_cursor_guard();
@@ -1646,7 +1651,32 @@ impl ShareStageRuntime {
         if !self.try_present_active_sinks(true) {
             return Err(RenderError::DeviceRemoved);
         }
+        // Only now, so the audience sees the stage instead of the window leaving.
+        self.keep_sources_off_projector();
         Ok(())
+    }
+
+    /// While HDMI is on, moves a presented window that sits on the projector to the main display:
+    /// the stage covers it there, out of the user's reach.
+    fn keep_sources_off_projector(&mut self) {
+        let Some(projector) = self.gpu.as_ref().and_then(|g| g.hdmi_monitor.clone()) else {
+            return;
+        };
+        let Some(main) = self.monitors.iter().find(|m| m.is_primary).cloned() else {
+            return;
+        };
+        let (primary, secondary) = active_primary_secondary_hwnds(self.stage.state());
+        let mut moved = false;
+        for hwnd in [primary, secondary].into_iter().flatten() {
+            moved |= move_window_between_monitors(hwnd, &projector, &main);
+        }
+        if moved {
+            tracing::info!("presented_window_moved_off_projector");
+            let notice = strings::NOTICE_SOURCE_MOVED.get().to_string();
+            let model = self.hud.model_mut();
+            model.output_notice = Some(notice.clone());
+            model.status_banner = Some(notice);
+        }
     }
 
     fn detach_hdmi(&mut self) {
@@ -1657,7 +1687,9 @@ impl ShareStageRuntime {
                 drop(sink);
             }
         }
-        self.hud.model_mut().hdmi_enabled = false;
+        let model = self.hud.model_mut();
+        model.hdmi_enabled = false;
+        clear_source_moved_notice(model);
     }
 
     fn set_hdmi_topmost(&mut self, topmost: bool) {
@@ -4384,6 +4416,15 @@ fn set_record_switch_failed_notice(model: &mut UiModel) {
     model.status_banner = Some(notice);
 }
 
+/// Drops the "moved the window to this computer" notice once HDMI is off.
+fn clear_source_moved_notice(model: &mut UiModel) {
+    for notice in [&mut model.output_notice, &mut model.status_banner] {
+        if notice.as_deref() == Some(strings::NOTICE_SOURCE_MOVED.get()) {
+            *notice = None;
+        }
+    }
+}
+
 /// Drops the failed-switch notice from the Record tab (the banner is handled by
 /// `is_recording_status_banner`).
 fn clear_record_switch_failed_notice(model: &mut UiModel) {
@@ -5894,5 +5935,17 @@ mod tests {
         model.output_notice = Some(hdmi.clone());
         clear_record_switch_failed_notice(&mut model);
         assert_eq!(model.output_notice, Some(hdmi));
+    }
+
+    #[test]
+    fn the_moved_window_notice_goes_with_hdmi_and_leaves_others_alone() {
+        let moved = strings::NOTICE_SOURCE_MOVED.get().to_string();
+        let other = strings::NOTICE_CONFIG_INVALID.get().to_string();
+        let mut model = UiModel::new_for_test();
+        model.output_notice = Some(moved);
+        model.status_banner = Some(other.clone());
+        clear_source_moved_notice(&mut model);
+        assert_eq!(model.output_notice, None);
+        assert_eq!(model.status_banner, Some(other));
     }
 }

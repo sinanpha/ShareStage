@@ -6,7 +6,7 @@ use core_domain::{
 use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 use ui_hud::{
     compute_control_center_layout, compute_pill_layout, compute_pip_layout,
-    compute_switcher_layout, model::RecordConfirm, paint_control_center, paint_floating_pill,
+    compute_switcher_layout, model::RecordConfirm, paint_dialog_alone, paint_floating_pill,
     paint_pip_flyout, paint_quick_switcher, ControlCenterTab, DialogState, PipFrameRef,
     RecordUiStatus, SwitcherMode, Theme, UiModel,
 };
@@ -145,14 +145,8 @@ fn dump_png() {
 
     for (theme_name, theme) in themes {
         for (scale_name, scale) in scales {
-            // The expanded window is exactly as wide as the bar.
-            let cc_w = (ui_hud::layout::control_center_logical_width(&populated_model()) * scale)
-                .round() as u32;
-            let cc_h = (640.0 * scale).round() as u32;
-
-            // Control Center tabs.
+            // The Settings tab's pages.
             for (tab_name, tab) in [
-                ("present", ControlCenterTab::Present),
                 ("privacy", ControlCenterTab::Privacy),
                 ("hotkeys", ControlCenterTab::Hotkeys),
                 ("display", ControlCenterTab::Display),
@@ -169,9 +163,10 @@ fn dump_png() {
                         ),
                     )];
                 }
-                let rects = compute_control_center_layout(&m, cc_w as f32, cc_h as f32, scale);
-                let mut fg = Pixmap::new(cc_w, cc_h).unwrap();
-                paint_control_center(&mut fg.as_mut(), &m, &rects, &theme, Some(pip), true, scale);
+                m.settings_open = true;
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("{tab_name}-{theme_name}-{scale_name}.png")),
@@ -179,7 +174,7 @@ fn dump_png() {
                 );
             }
 
-            // ContentDialog (UnlockConfirm) over Control Center.
+            // A question shown on its own.
             {
                 let mut m = populated_model();
                 m.dialog = DialogState::UnlockConfirm {
@@ -190,9 +185,12 @@ fn dump_png() {
                     resume_shield: false,
                     for_recording: false,
                 };
-                let rects = compute_control_center_layout(&m, cc_w as f32, cc_h as f32, scale);
-                let mut fg = Pixmap::new(cc_w, cc_h).unwrap();
-                paint_control_center(&mut fg.as_mut(), &m, &rects, &theme, Some(pip), true, scale);
+                m.dialog_fills_window = true;
+                let (w, h) = ui_hud::layout::DIALOG_ALONE_SIZE;
+                let (w, h) = ((w * scale).round(), (h * scale).round());
+                let rects = compute_control_center_layout(&m, w, h, scale);
+                let mut fg = Pixmap::new(w as u32, h as u32).unwrap();
+                paint_dialog_alone(&mut fg.as_mut(), &m, &rects, &theme, scale);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("dialog_unlock-{theme_name}-{scale_name}.png")),
@@ -200,7 +198,7 @@ fn dump_png() {
                 );
             }
 
-            // Floating Pill (AutoShielded, Live pinned, Standby unpinned).
+            // Floating Pill (AutoShielded, Live, Standby).
             {
                 let mut m = populated_model();
                 m.stage_state = StageState::AutoShielded {
@@ -227,7 +225,6 @@ fn dump_png() {
                 let mut m = populated_model();
                 m.hdmi_enabled = false;
                 m.teams_enabled = true;
-                m.config.general.pill_pinned = true;
                 let (pw, ph, rects) = compute_pill_layout(&m, scale);
                 let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
                 paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
@@ -238,16 +235,13 @@ fn dump_png() {
                 );
             }
             {
-                let mut m = UiModel::new_for_test();
-                m.config.general.pill_pinned = false;
+                let m = UiModel::new_for_test();
                 let (pw, ph, rects) = compute_pill_layout(&m, scale);
                 let mut fg = Pixmap::new(pw as u32, ph as u32).unwrap();
                 paint_floating_pill(&mut fg.as_mut(), &m, &rects, &theme, true, scale);
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
-                    &out_dir.join(format!(
-                        "pill_standby_unpinned-{theme_name}-{scale_name}.png"
-                    )),
+                    &out_dir.join(format!("pill_standby-{theme_name}-{scale_name}.png")),
                     &out,
                 );
             }
@@ -302,27 +296,6 @@ fn dump_png() {
                     &out_dir.join(format!("pill_record_saved-{theme_name}-{scale_name}.png")),
                     &out,
                 );
-
-                // Also dump the Control Center header for Saved (no chip: it looks like Idle).
-                let cc_rec_w =
-                    (ui_hud::layout::control_center_logical_width(&m) * scale).round() as u32;
-                let cc_rects =
-                    compute_control_center_layout(&m, cc_rec_w as f32, cc_h as f32, scale);
-                let mut cc_fg = Pixmap::new(cc_rec_w, cc_h).unwrap();
-                paint_control_center(
-                    &mut cc_fg.as_mut(),
-                    &m,
-                    &cc_rects,
-                    &theme,
-                    Some(pip),
-                    true,
-                    scale,
-                );
-                let cc_out = composite_over_fallback(&cc_fg, theme.palette.fallback_bg);
-                save_png_rgba(
-                    &out_dir.join(format!("cc_record_saved-{theme_name}-{scale_name}.png")),
-                    &cc_out,
-                );
             }
 
             // Live PiP Flyout.
@@ -345,16 +318,14 @@ fn dump_png() {
                 );
             }
 
-            // The unfolded bar with a long list: at the top, scrolled with a row hovered, and
-            // opened upwards.
-            for (name, scroll, hover, up) in [
-                ("switcher_long", 0.0, None, false),
-                ("switcher_long_scrolled", 250.0, Some(9), false),
-                ("switcher_long_locked", 1.0e6, None, true),
+            // A long list: at the top, scrolled with a row hovered, and at the end.
+            for (name, scroll, hover) in [
+                ("switcher_long", 0.0, None),
+                ("switcher_long_scrolled", 250.0, Some(9)),
+                ("switcher_long_locked", 1.0e6, None),
             ] {
                 let mut m = populated_model();
                 m.switcher_open = true;
-                m.switcher_bar_bottom = up;
                 m.config.privacy.switcher_show_blocked = true;
                 let first = m.windows.clone();
                 m.windows[0].is_active_primary = true;
@@ -376,6 +347,30 @@ fn dump_png() {
                 let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
                 save_png_rgba(
                     &out_dir.join(format!("{name}-{theme_name}-{scale_name}.png")),
+                    &out,
+                );
+            }
+
+            // Two windows on stage: the split choices.
+            {
+                let mut m = populated_model();
+                let slot = |id: u64, title: &str| SlotState {
+                    hwnd: WindowId(id),
+                    process_name: "a.exe".to_string(),
+                    title: title.to_string(),
+                    feed: SlotFeed::Live,
+                };
+                m.stage_state = StageState::Live(LiveLayout::Split {
+                    a: slot(101, "Excel"),
+                    b: slot(102, "Google Slides"),
+                    ratio: core_domain::SplitRatio::Left60,
+                });
+                let (sw, sh, rects) = compute_switcher_layout(&m, scale);
+                let mut fg = Pixmap::new(sw as u32, sh as u32).unwrap();
+                paint_quick_switcher(&mut fg.as_mut(), &m, &rects, &theme, true, scale, None);
+                let out = composite_over_fallback(&fg, theme.palette.fallback_bg);
+                save_png_rgba(
+                    &out_dir.join(format!("switcher_split-{theme_name}-{scale_name}.png")),
                     &out,
                 );
             }

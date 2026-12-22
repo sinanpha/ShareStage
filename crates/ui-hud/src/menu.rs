@@ -51,8 +51,6 @@ const RADIUS_OVERLAY: f32 = 8.0;
 /// Actions exposed by the Windows 11 Acrylic tray context menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MenuAction {
-    TogglePill,
-    TogglePinPill,
     OpenControlCenter,
     OpenSwitcher,
     OpenRecordSwitcher,

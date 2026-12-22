@@ -30,7 +30,7 @@ pub use model::{
     SwitcherMode, Target, UiCommand, UiEvent, UiModel, HOTKEY_ACTION_IDS,
 };
 pub use paint::{
-    paint_control_center, paint_floating_pill, paint_pip_flyout, paint_quick_switcher, PipFrameRef,
+    paint_dialog_alone, paint_floating_pill, paint_pip_flyout, paint_quick_switcher, PipFrameRef,
 };
 pub use text::{
     draw_glyph_centered, draw_text, draw_text_baseline, draw_text_centered, fit_text,

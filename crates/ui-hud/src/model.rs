@@ -111,11 +111,11 @@ impl RecordUiStatus {
 /// Navigation tabs in the ShareStage Control Center window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlCenterTab {
-    Present,
+    /// "General".
+    Settings,
     Privacy,
     Hotkeys,
     Display,
-    Settings,
 }
 
 /// Active modal `ContentDialog` state rendered over Control Center or Quick Switcher.
@@ -206,13 +206,12 @@ pub struct UiModel {
     pub scroll_y: f32,
     /// How far the switcher's list is scrolled (logical units).
     pub switcher_scroll: f32,
-    /// The switcher is on screen: the bar is unfolded and its window chooser folds it again.
+    /// The main window is on screen (and the bar out of sight behind it).
     pub switcher_open: bool,
-    /// The switcher opened upwards: the bar's row is its bottom row.
-    pub switcher_bar_bottom: bool,
-    /// Room for the switcher on its screen (logical height); its list shrinks to fit.
+    /// The main window shows its Settings tab, not the one `switcher_mode` names.
+    pub settings_open: bool,
+    /// Room for the main window on its screen (logical height); it shrinks to fit.
     pub switcher_max_h: Option<f32>,
-    pub maximized: bool,
 }
 
 /// How many windows each group of the switcher has, whatever is typed in its search box.
@@ -267,13 +266,11 @@ pub enum UiEvent {
 pub enum UiCommand {
     CloseWindow,
     MinimizeWindow,
-    MaximizeOrRestore,
     OpenSwitcher,
     OpenRecordSwitcher,
     CloseSwitcher,
+    /// Open the main window on its Settings tab.
     OpenControlCenter,
-    /// Switch between the floating bar and the expanded window (the bar plus settings).
-    ToggleExpanded,
     OpenConfigFile,
     OpenLogsDir,
     ExitApp,
@@ -318,8 +315,6 @@ pub enum UiCommand {
 /// Interactive hit-test target across all ShareStage HUD surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
-    Minimize,
-    Maximize,
     Close,
     NavToggle,
     NavItem(ControlCenterTab),
@@ -345,6 +340,8 @@ pub enum Target {
     SwitcherTabPresent,
     /// Switcher mode tab: Record.
     SwitcherTabRecord,
+    /// Main window tab: Settings.
+    SwitcherTabSettings,
     SwitcherToggleMic,
     /// Record tab: chain mode on or off (a running recording moves to the clicked window).
     SwitcherToggleChain,
@@ -360,22 +357,17 @@ pub enum Target {
     SwitcherHeaderStopRecord,
     /// Record tab header: pauses or resumes the recording.
     SwitcherHeaderPauseRecord,
-    PillPin,
     PillSettings,
-    /// "—": minimizes the bar or the expanded window to the taskbar.
+    /// "—": folds the main window into the bar; on the bar, minimizes it to the taskbar.
     PillCollapse,
     PillResumeShield,
     PillRestoreMinimized,
-    PresentOpenSwitcher,
-    PresentFreeze,
-    PresentCurtain,
+    /// Windows tab, with two windows on stage: show only the first.
     PresentSingleLayout,
+    /// Windows tab, with two windows on stage: how they share the picture.
     PresentRatio(SplitRatio),
-    PresentToggleHdmi,
-    PresentToggleTeams,
+    /// Windows tab, with Meet on: send the Meet window behind the others.
     PresentTuckTeams,
-    PresentResumeShield,
-    PresentRestoreMinimized,
     ToggleSmartCursor,
     ToggleShowCursor,
     ToggleHideHudFromCapture,
@@ -452,7 +444,7 @@ impl UiModel {
         let curtain_msg = strings::curtain_message(&config.stage.curtain_message).to_string();
         let curtain_cursor = curtain_msg.len();
         Self {
-            tab: ControlCenterTab::Present,
+            tab: ControlCenterTab::Settings,
             nav_manual_collapsed: false,
             dialog: DialogState::None,
             dialog_fills_window: false,
@@ -495,9 +487,8 @@ impl UiModel {
             scroll_y: 0.0,
             switcher_scroll: 0.0,
             switcher_open: false,
-            switcher_bar_bottom: false,
+            settings_open: false,
             switcher_max_h: None,
-            maximized: false,
         }
     }
 
@@ -617,11 +608,8 @@ impl UiModel {
             }
             Target::PillRecordPause => (strings::TIP_RECORD_PAUSE.get(), ""),
             Target::PillRecordStop => (strings::TIP_RECORD_STOP.get(), keys.toggle_record.as_str()),
-            Target::PillPin if self.config.general.pill_pinned => {
-                (strings::MENU_UNPIN_PILL.get(), "")
-            }
-            Target::PillPin => (strings::MENU_PIN_PILL.get(), ""),
             Target::PillSettings => (strings::PILL_BTN_SETTINGS.get(), ""),
+            Target::PillCollapse if self.switcher_open => (strings::TIP_FOLD.get(), ""),
             Target::PillCollapse => (strings::TIP_MINIMIZE.get(), ""),
             Target::Close => (strings::TIP_HIDE_TO_TRAY.get(), ""),
             // The switcher's icon-only row buttons.
@@ -853,6 +841,7 @@ impl UiModel {
     /// our own painting, so it must go while a confirm card or dialog is open.
     pub fn record_tab_preview_visible(&self) -> bool {
         self.switcher_mode == SwitcherMode::Record
+            && !self.settings_open
             && self.recording_preview().is_some()
             && self.record_confirm.is_none()
             && self.dialog == DialogState::None
@@ -930,6 +919,8 @@ impl UiModel {
     /// recording is running (also while it is being saved).
     fn request_stop_confirm(&mut self) -> Vec<UiCommand> {
         if self.record_status.active_hwnd().is_some() {
+            // The card sits in the Record tab.
+            self.leave_settings();
             self.record_confirm = Some(RecordConfirm::Stop);
         }
         Vec::new()
@@ -1477,6 +1468,7 @@ impl UiModel {
                 }
             }
             let is_switcher = self.switcher_search.focused
+                || self.settings_open
                 || rects
                     .iter()
                     .any(|r| matches!(r.target, Target::SwitcherSearchInput));
@@ -1694,6 +1686,30 @@ impl UiModel {
 
     pub fn on_switcher_hidden(&mut self) {
         self.record_confirm = None;
+        self.leave_settings();
+    }
+
+    /// Turns the main window to its Settings tab, on the page last open there.
+    pub fn enter_settings(&mut self) {
+        if !self.settings_open {
+            self.settings_open = true;
+            self.scroll_y = 0.0;
+        }
+        self.switcher_search.focused = false;
+        self.switcher_search.clear_ime_composition();
+    }
+
+    /// Turns away from the Settings tab: nothing there keeps waiting for the keyboard.
+    pub fn leave_settings(&mut self) {
+        if self.settings_open {
+            self.settings_open = false;
+            self.recorder.action_id = None;
+            self.pill_opacity_drag = None;
+            self.privacy_add_input.focused = false;
+            self.privacy_add_input.clear_ime_composition();
+            self.curtain_msg_input.focused = false;
+            self.curtain_msg_input.clear_ime_composition();
+        }
     }
 
     fn close_switcher(&mut self, cmds: &mut Vec<UiCommand>) {
@@ -1894,12 +1910,6 @@ impl UiModel {
         self.save_config_with(|cfg| cfg.general.language = code.to_string())
     }
 
-    pub fn toggle_pill_pinned(&mut self) -> Vec<UiCommand> {
-        self.save_config_with(|cfg| {
-            cfg.general.pill_pinned = !cfg.general.pill_pinned;
-        })
-    }
-
     /// The bar opacity to show now: the dragged value while the slider is held.
     pub fn pill_opacity(&self) -> u8 {
         // A hand-edited config may hold anything 0–255: show and use the slider's range.
@@ -1931,20 +1941,13 @@ impl UiModel {
         {
             return Vec::new();
         }
-        // On the unfolded bar, a button that shows another form of the window (or hides it)
-        // folds the bar first.
-        let folds_first = matches!(
-            target,
-            Target::PillSettings | Target::PillCollapse | Target::Close
-        );
-        if self.switcher_open && folds_first {
+        // The main window's own buttons: "—" folds it into the bar, "✕" also hides the bar.
+        if self.switcher_open && matches!(target, Target::PillCollapse | Target::Close) {
             let mut cmds = Vec::with_capacity(2);
             self.close_switcher(&mut cmds);
-            cmds.push(match target {
-                Target::PillSettings => UiCommand::OpenControlCenter,
-                Target::PillCollapse => UiCommand::MinimizeWindow,
-                _ => UiCommand::CloseWindow,
-            });
+            if target == Target::Close {
+                cmds.push(UiCommand::CloseWindow);
+            }
             return cmds;
         }
         match target {
@@ -1959,11 +1962,6 @@ impl UiModel {
                 } else {
                     Vec::new()
                 }
-            }
-            Target::Minimize => vec![UiCommand::MinimizeWindow],
-            Target::Maximize => {
-                self.maximized = !self.maximized;
-                vec![UiCommand::MaximizeOrRestore]
             }
             Target::Close => vec![UiCommand::CloseWindow],
             Target::NavToggle => {
@@ -1985,6 +1983,8 @@ impl UiModel {
             }
             Target::NavExit => vec![UiCommand::ExitApp],
             Target::SwitcherChangeShortcut => {
+                self.enter_settings();
+                self.keyboard_focus = None;
                 self.tab = ControlCenterTab::Hotkeys;
                 self.scroll_y = 0.0;
                 let action_id = match self.switcher_mode {
@@ -1992,20 +1992,12 @@ impl UiModel {
                     SwitcherMode::Record => "toggle_record",
                 };
                 self.recorder.action_id = Some(action_id.to_string());
-                let mut cmds = Vec::with_capacity(2);
-                self.close_switcher(&mut cmds);
-                cmds.push(UiCommand::OpenControlCenter);
-                cmds
+                // The page shows the shortcuts and autostart as they are now.
+                vec![UiCommand::ReloadRealState]
             }
             Target::NavLanguage => vec![UiCommand::OpenChoiceMenu(target)],
 
-            // The unfolded bar: its window chooser folds it.
-            Target::PillStatusDot if self.switcher_open => {
-                let mut cmds = Vec::with_capacity(1);
-                self.close_switcher(&mut cmds);
-                cmds
-            }
-            Target::PillStatusDot | Target::PresentOpenSwitcher => {
+            Target::PillStatusDot => {
                 self.switcher_mode = SwitcherMode::Present;
                 vec![UiCommand::OpenSwitcher]
             }
@@ -2022,27 +2014,38 @@ impl UiModel {
                 self.request_stop_confirm();
                 vec![UiCommand::OpenRecordSwitcher]
             }
-            Target::PillSettings => vec![UiCommand::ToggleExpanded],
+            Target::PillSettings => vec![UiCommand::OpenControlCenter],
             Target::PillCollapse => vec![UiCommand::MinimizeWindow],
-            Target::PillPin => self.toggle_pill_pinned(),
-            Target::PillFreeze | Target::PresentFreeze => {
-                vec![UiCommand::Stage(StageEvent::ToggleFreeze)]
-            }
-            Target::PillCurtain | Target::PresentCurtain => {
-                vec![UiCommand::Stage(StageEvent::ToggleCurtain)]
-            }
-            Target::SwitcherHdmi | Target::PresentToggleHdmi => vec![UiCommand::ToggleHdmi],
-            Target::SwitcherTeams | Target::PresentToggleTeams => vec![UiCommand::ToggleTeams],
-            Target::SwitcherTabPresent | Target::SwitcherTabRecord => {
+            Target::PillFreeze => vec![UiCommand::Stage(StageEvent::ToggleFreeze)],
+            Target::PillCurtain => vec![UiCommand::Stage(StageEvent::ToggleCurtain)],
+            Target::SwitcherHdmi => vec![UiCommand::ToggleHdmi],
+            Target::SwitcherTeams => vec![UiCommand::ToggleTeams],
+            Target::SwitcherTabPresent
+            | Target::SwitcherTabRecord
+            | Target::SwitcherTabSettings => {
+                // A keyboard user keeps focus on the activated tab; a click leaves no ring.
+                self.keyboard_focus = match self.keyboard_focus {
+                    Some(
+                        Target::SwitcherTabPresent
+                        | Target::SwitcherTabRecord
+                        | Target::SwitcherTabSettings,
+                    ) => Some(target),
+                    _ => None,
+                };
+                if target == Target::SwitcherTabSettings {
+                    let was_open = self.settings_open;
+                    self.enter_settings();
+                    return if was_open {
+                        Vec::new()
+                    } else {
+                        vec![UiCommand::ReloadRealState]
+                    };
+                }
+                self.leave_settings();
                 self.switcher_mode = if target == Target::SwitcherTabRecord {
                     SwitcherMode::Record
                 } else {
                     SwitcherMode::Present
-                };
-                // A keyboard user keeps focus on the activated tab; a click leaves no ring.
-                self.keyboard_focus = match self.keyboard_focus {
-                    Some(Target::SwitcherTabPresent | Target::SwitcherTabRecord) => Some(target),
-                    _ => None,
                 };
                 Vec::new()
             }
@@ -2052,12 +2055,12 @@ impl UiModel {
                 self.toggle_record_user_pause()
             }
             Target::PresentTuckTeams => vec![UiCommand::TuckTeams],
-            Target::PillResumeShield | Target::PresentResumeShield => {
+            Target::PillResumeShield => {
                 vec![UiCommand::Stage(StageEvent::RequestResume {
                     allow_temporary_grant: false,
                 })]
             }
-            Target::PillRestoreMinimized | Target::PresentRestoreMinimized => self
+            Target::PillRestoreMinimized => self
                 .first_minimized_stage_hwnd()
                 .map(|hwnd| vec![UiCommand::RestoreMinimizedWindow(hwnd)])
                 .unwrap_or_default(),
@@ -2589,10 +2592,7 @@ mod tests {
             );
             assert!(cmds.is_empty());
             let focused = m.keyboard_focus.expect("focus should be set after Tab");
-            assert!(!matches!(
-                focused,
-                Target::Minimize | Target::Maximize | Target::Close
-            ));
+            assert_ne!(focused, Target::Close);
         }
 
         // Shift+Tab cycles backward cleanly.
@@ -2942,9 +2942,9 @@ mod tests {
         use crate::layout::compute_control_center_max_scroll;
 
         let mut m = UiModel::new_for_test();
-        // Present tab fits comfortably in 960x640 -> scrolling down must keep scroll_y == 0.0.
-        m.tab = ControlCenterTab::Present;
-        let max_present = compute_control_center_max_scroll(&m, 960.0, 640.0, 1.0);
+        // The General page fits in 960x900 -> scrolling down must keep scroll_y == 0.0.
+        m.tab = ControlCenterTab::Settings;
+        let max_present = compute_control_center_max_scroll(&m, 960.0, 900.0, 1.0);
         assert_eq!(max_present, 0.0);
         m.handle(
             UiEvent::Scroll {
@@ -3045,9 +3045,8 @@ mod tests {
     }
 
     #[test]
-    fn pill_source_chip_opens_switcher_settings_opens_cc_and_pin_toggles_config() {
+    fn bar_buttons_open_the_window_on_the_right_tab_or_minimize() {
         let mut m = UiModel::new_for_test();
-        assert!(m.config.general.pill_pinned);
         let (_, _, pill_rects) = compute_pill_layout(&m, 1.0);
 
         // Clicking source chip directly opens Quick Switcher (not Control Center).
@@ -3062,7 +3061,7 @@ mod tests {
             vec![UiCommand::OpenSwitcher]
         );
 
-        // Clicking the Settings gear expands the bar into the full window.
+        // Clicking the Settings gear opens the main window on its Settings tab.
         let gear = pill_rects
             .iter()
             .find(|r| r.target == Target::PillSettings)
@@ -3071,7 +3070,7 @@ mod tests {
         m.handle(UiEvent::MouseDown(gear.x + 8.0, gear.y + 8.0), &pill_rects);
         assert_eq!(
             m.handle(UiEvent::MouseUp(gear.x + 8.0, gear.y + 8.0), &pill_rects),
-            vec![UiCommand::ToggleExpanded]
+            vec![UiCommand::OpenControlCenter]
         );
 
         // Clicking "—" minimizes the bar to the taskbar.
@@ -3091,21 +3090,6 @@ mod tests {
             ),
             vec![UiCommand::MinimizeWindow]
         );
-
-        // Clicking Pin toggles pill_pinned via SaveConfig without premature flip.
-        let pin = pill_rects
-            .iter()
-            .find(|r| r.target == Target::PillPin)
-            .expect("pill pin")
-            .rect;
-        m.handle(UiEvent::MouseDown(pin.x + 8.0, pin.y + 8.0), &pill_rects);
-        let pin_cmds = m.handle(UiEvent::MouseUp(pin.x + 8.0, pin.y + 8.0), &pill_rects);
-        assert!(m.is_busy());
-        assert!(m.config.general.pill_pinned);
-        match pin_cmds.as_slice() {
-            [UiCommand::SaveConfig(cfg)] => assert!(!cfg.general.pill_pinned),
-            other => panic!("expected SaveConfig with pill_pinned=false, got {other:?}"),
-        }
     }
 
     #[test]
@@ -3179,10 +3163,8 @@ mod tests {
     fn switcher_shortcut_button_opens_shortcuts_ready_to_record() {
         let mut m = UiModel::new_for_test();
         let cmds = m.activate_target(Target::SwitcherChangeShortcut);
-        assert_eq!(
-            cmds,
-            vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
-        );
+        assert_eq!(cmds, vec![UiCommand::ReloadRealState]);
+        assert!(m.settings_open, "in the same window");
         assert_eq!(m.tab, ControlCenterTab::Hotkeys);
         assert_eq!(m.recorder.action_id.as_deref(), Some("quick_switcher"));
     }
@@ -3210,17 +3192,18 @@ mod tests {
             other => panic!("expected SaveConfig, got {other:?}"),
         }
 
-        // The quick item is a navigation item like the others, just above Settings.
+        // The quick item is a navigation item like the others, just above Exit.
         let m = UiModel::new_for_test();
         let rects = compute_control_center_layout(&m, 627.0, 640.0, 1.0);
         let find = |t: Target| rects.iter().find(|r| r.target == t).map(|r| r.rect);
         let lang = find(Target::NavLanguage).expect("language item");
-        let settings = find(Target::NavItem(ControlCenterTab::Settings)).unwrap();
+        let exit = find(Target::NavExit).unwrap();
+        let page = find(Target::NavItem(ControlCenterTab::Settings)).unwrap();
         assert_eq!(
             (lang.x, lang.width, lang.height),
-            (settings.x, settings.width, settings.height)
+            (page.x, page.width, page.height)
         );
-        assert!(lang.y + lang.height < settings.y);
+        assert!(lang.y + lang.height < exit.y);
     }
 
     #[test]
@@ -3936,29 +3919,61 @@ mod tests {
     }
 
     #[test]
-    fn buttons_of_the_unfolded_bar_fold_it_first() {
-        for (target, then) in [
-            (Target::PillStatusDot, None),
-            (Target::PillSettings, Some(UiCommand::OpenControlCenter)),
-            (Target::PillCollapse, Some(UiCommand::MinimizeWindow)),
-            (Target::Close, Some(UiCommand::CloseWindow)),
-        ] {
-            let mut m = UiModel::new_for_test();
-            m.switcher_open = true;
-            let mut want = vec![UiCommand::CloseSwitcher];
-            want.extend(then);
-            assert_eq!(m.activate_target(target), want, "{target:?}");
-        }
-        let mut folded = UiModel::new_for_test();
+    fn the_window_buttons_fold_the_window_into_the_bar_or_hide_it() {
+        let mut m = UiModel::new_for_test();
+        m.switcher_open = true;
         assert_eq!(
-            folded.activate_target(Target::PillStatusDot),
-            vec![UiCommand::OpenSwitcher]
+            m.activate_target(Target::PillCollapse),
+            vec![UiCommand::CloseSwitcher]
         );
-        // Freeze and the others leave it open.
-        folded.switcher_open = true;
-        assert!(!folded
+        assert_eq!(
+            m.activate_target(Target::Close),
+            vec![UiCommand::CloseSwitcher, UiCommand::CloseWindow]
+        );
+        // Freeze and Cover leave it open.
+        assert!(!m
             .activate_target(Target::PillCurtain)
             .contains(&UiCommand::CloseSwitcher));
+        // On the bar, the same button minimizes.
+        m.switcher_open = false;
+        assert_eq!(
+            m.activate_target(Target::PillCollapse),
+            vec![UiCommand::MinimizeWindow]
+        );
+    }
+
+    #[test]
+    fn the_three_tabs_switch_in_place_and_esc_folds_from_each() {
+        let esc = UiEvent::KeyDown {
+            vk: VK_ESCAPE,
+            shift: false,
+            ctrl: false,
+            is_repeat: false,
+        };
+        let mut m = UiModel::new_for_test();
+        m.switcher_open = true;
+        m.switcher_search.focused = true;
+        assert_eq!(
+            m.activate_target(Target::SwitcherTabSettings),
+            vec![UiCommand::ReloadRealState]
+        );
+        assert!(m.settings_open && !m.switcher_search.focused);
+        // A shortcut being recorded takes Esc first, then Esc folds the window.
+        m.tab = ControlCenterTab::Hotkeys;
+        m.activate_target(Target::HotkeyRow(0));
+        assert!(m.recorder.action_id.is_some());
+        let rects = compute_switcher_layout(&m, 1.0).2;
+        assert!(m.handle(esc.clone(), &rects).is_empty());
+        assert_eq!(m.handle(esc, &rects), vec![UiCommand::CloseSwitcher]);
+        assert!(!m.settings_open, "it opens on a list tab next time");
+
+        // Leaving Settings drops whatever was waiting for a key there.
+        m.activate_target(Target::SwitcherTabSettings);
+        m.activate_target(Target::HotkeyRow(0));
+        assert!(m.activate_target(Target::SwitcherTabRecord).is_empty());
+        assert!(!m.settings_open);
+        assert_eq!(m.switcher_mode, SwitcherMode::Record);
+        assert_eq!(m.recorder.action_id, None);
     }
 
     #[test]
@@ -4321,11 +4336,8 @@ mod tests {
 
         let mut m = UiModel::new_for_test();
         m.switcher_mode = SwitcherMode::Record;
-        let cmds = m.activate_target(Target::SwitcherChangeShortcut);
-        assert_eq!(
-            cmds,
-            vec![UiCommand::CloseSwitcher, UiCommand::OpenControlCenter]
-        );
+        m.activate_target(Target::SwitcherChangeShortcut);
+        assert!(m.settings_open);
         assert_eq!(m.tab, ControlCenterTab::Hotkeys);
         assert_eq!(m.recorder.action_id.as_deref(), Some("toggle_record"));
     }
@@ -4358,12 +4370,6 @@ mod tests {
             m.activate_target(Target::PillRecordChip),
             vec![UiCommand::OpenRecordSwitcher]
         );
-        assert_eq!(m.switcher_mode, SwitcherMode::Record);
-        assert_eq!(
-            m.activate_target(Target::PresentOpenSwitcher),
-            vec![UiCommand::OpenSwitcher]
-        );
-        assert_eq!(m.switcher_mode, SwitcherMode::Present);
         m.record_status = RecordUiStatus::Recording {
             hwnd: WindowId(101),
             title: "Excel".to_string(),

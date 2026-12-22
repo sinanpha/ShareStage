@@ -8,8 +8,7 @@ use core_domain::{
 };
 use tiny_skia::Pixmap;
 use ui_hud::{
-    compute_control_center_layout, compute_pill_layout, compute_switcher_layout,
-    layout::control_center_logical_width, model::RecordConfirm, paint_control_center,
+    compute_pill_layout, compute_switcher_layout, layout::SETTINGS_PAGES, model::RecordConfirm,
     paint_floating_pill, paint_quick_switcher, strings, ControlCenterTab, LayoutRect,
     PickerWindowEntry, RecordUiStatus, SwitcherMode, Theme, UiModel,
 };
@@ -128,20 +127,15 @@ fn many_odd_windows_at_every_dpi_lay_out_inside_and_paint() {
             let mut pm = Pixmap::new(pw.ceil() as u32, ph.ceil() as u32).expect("pill pixmap");
             paint_floating_pill(&mut pm.as_mut(), &m, &prects, &theme, true, scale);
 
-            for tab in [
-                ControlCenterTab::Present,
-                ControlCenterTab::Privacy,
-                ControlCenterTab::Hotkeys,
-                ControlCenterTab::Display,
-                ControlCenterTab::Settings,
-            ] {
+            m.settings_open = true;
+            for tab in SETTINGS_PAGES {
                 m.tab = tab;
-                let (w, h) = ((627.0 * scale).round(), (640.0 * scale).round());
-                let rects = compute_control_center_layout(&m, w, h, scale);
-                check_rects(&format!("cc {tab:?} n={n} x{scale}"), &rects, w, h);
-                let mut pm = Pixmap::new(w as u32, h as u32).expect("cc pixmap");
-                paint_control_center(&mut pm.as_mut(), &m, &rects, &theme, None, true, scale);
+                let (w, h, rects) = compute_switcher_layout(&m, scale);
+                check_rects(&format!("settings {tab:?} n={n} x{scale}"), &rects, w, h);
+                let mut pm = Pixmap::new(w as u32, h as u32).expect("settings pixmap");
+                paint_quick_switcher(&mut pm.as_mut(), &m, &rects, &theme, true, scale, None);
             }
+            m.settings_open = false;
         }
     }
     let mut o = overlaps().clone();
@@ -309,7 +303,7 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                 }
 
                 // Combined StageState::AutoShielded + RecordUiStatus::{Recording, AutoPausedPrivacy, Saved}
-                // on both compact Floating Pill and expanded Control Center.
+                // on both the bar and the Settings tab.
                 for (status_name, status) in [
                     (
                         "recording",
@@ -374,40 +368,30 @@ fn recording_switcher_and_combined_autoshielded_recording_bar_have_no_overlaps_a
                         }
                     }
 
-                    for tab in [
-                        ControlCenterTab::Present,
-                        ControlCenterTab::Privacy,
-                        ControlCenterTab::Hotkeys,
-                        ControlCenterTab::Display,
-                        ControlCenterTab::Settings,
-                    ] {
+                    m.settings_open = true;
+                    for tab in SETTINGS_PAGES {
                         m.tab = tab;
-                        let w = (control_center_logical_width(&m) * scale).round();
-                        let h = (640.0 * scale).round();
-                        let rects = compute_control_center_layout(&m, w, h, scale);
+                        let (w, h, rects) = compute_switcher_layout(&m, scale);
                         check_rects_into(
-                            &format!("cc-shield {lang:?} {tab:?} {status_name} n={n} x{scale}"),
+                            &format!("set-shield {lang:?} {tab:?} {status_name} n={n} x{scale}"),
                             &rects,
                             w,
                             h,
                             &mut local_overlaps,
                         );
-                        let paint_this_cc = n == 80
+                        let paint_this = n == 80
                             && ((status_name == "recording" && (scale == 1.0 || scale == 3.0))
-                                || (matches!(
-                                    tab,
-                                    ControlCenterTab::Present | ControlCenterTab::Settings
-                                ) && scale == 1.75));
-                        if paint_this_cc {
-                            let mut cpm = Pixmap::new(w as u32, h as u32).expect("cc pixmap");
-                            paint_control_center(
+                                || (tab == ControlCenterTab::Settings && scale == 1.75));
+                        if paint_this {
+                            let mut cpm = Pixmap::new(w as u32, h as u32).expect("settings pixmap");
+                            paint_quick_switcher(
                                 &mut cpm.as_mut(),
                                 &m,
                                 &rects,
                                 &theme,
-                                None,
                                 true,
                                 scale,
+                                None,
                             );
                         }
                     }

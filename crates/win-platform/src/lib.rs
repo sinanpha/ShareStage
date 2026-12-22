@@ -20,7 +20,7 @@ pub use monitors::{
     connected_display_count, enumerate_monitors, extend_displays, pick_hdmi_monitor,
 };
 pub use single_instance::{
-    apply_exclude_from_capture, set_exclude_from_capture, SingleInstanceGuard,
+    apply_exclude_from_capture, set_exclude_from_capture, wake_message, SingleInstanceGuard,
 };
 pub use theme_reg::{parse_accent_palette, read_windows_theme, WindowsThemeInfo};
 pub use watchdog::{TitleWatchdog, WatchdogTrigger, WatchedWindow};

@@ -572,8 +572,11 @@ impl ShareStageRuntime {
             }
         }
 
-        if !start_minimized || runtime.config.general.pill_pinned {
+        // Started with Windows: only the bar, nobody asked for the window yet.
+        if start_minimized {
             runtime.hud.show_pill();
+        } else {
+            runtime.hud.open_switcher();
         }
         runtime.request_window_list_refresh();
         runtime.present_active_sinks(false);
@@ -713,8 +716,8 @@ impl ShareStageRuntime {
                 UiCommand::MinimizeWindow => {
                     self.persist_pill_position_if_changed();
                 }
-                // The window layer shows these lists itself.
-                UiCommand::MaximizeOrRestore | UiCommand::OpenChoiceMenu(_) => {}
+                // The window layer shows the list itself.
+                UiCommand::OpenChoiceMenu(_) => {}
                 UiCommand::OpenSwitcher => {
                     self.hud.open_switcher();
                     self.request_window_list_refresh();
@@ -817,7 +820,7 @@ impl ShareStageRuntime {
                 UiCommand::PickRecordOutputDir => {
                     let initial = resolve_output_dir(&self.config.recording.output_dir);
                     if let Some(dir) =
-                        pick_folder_dialog(self.hud.main_hwnd().0 as isize, Some(&initial))
+                        pick_folder_dialog(self.hud.dialog_owner().0 as isize, Some(&initial))
                     {
                         let mut next_cfg = self.config.clone();
                         next_cfg.recording.output_dir = dir.to_string_lossy().into_owned();
@@ -844,13 +847,6 @@ impl ShareStageRuntime {
                 }
                 UiCommand::ToggleTeams => {
                     self.toggle_teams();
-                }
-                UiCommand::ToggleExpanded => {
-                    if self.hud.is_expanded() {
-                        self.reconcile_real_state(true);
-                    } else {
-                        self.persist_pill_position_if_changed();
-                    }
                 }
                 UiCommand::TuckTeams => {
                     if let Some(gpu) = &self.gpu {
@@ -1582,7 +1578,7 @@ impl ShareStageRuntime {
                         resume_shield,
                         for_recording: false,
                     };
-                    self.hud.show_control_center();
+                    self.hud.show_dialog(0);
                 }
                 StageEffect::RenderNow => {
                     need_render = true;
@@ -2568,7 +2564,6 @@ impl ShareStageRuntime {
 
         let hide_hud_changed =
             next_cfg.privacy.hide_hud_from_capture != prev_cfg.privacy.hide_hud_from_capture;
-        let pill_pinned_changed = next_cfg.general.pill_pinned != prev_cfg.general.pill_pinned;
         let language_changed = next_cfg.general.language != prev_cfg.general.language;
         let privacy_rules_changed = next_cfg.privacy.blocked_processes
             != prev_cfg.privacy.blocked_processes
@@ -2621,10 +2616,6 @@ impl ShareStageRuntime {
             self.hud
                 .set_exclude_from_capture(self.config.privacy.hide_hud_from_capture);
         }
-        if pill_pinned_changed {
-            self.hud.set_pill_pinned(self.config.general.pill_pinned);
-        }
-
         if language_changed {
             self.apply_language();
         }
@@ -3152,7 +3143,7 @@ impl ShareStageRuntime {
                         resume_shield: false,
                         for_recording: true,
                     };
-                    self.hud.show_control_center();
+                    self.hud.show_dialog(0);
                     self.hud.invalidate_all();
                 }
                 RecordEffect::StartRecorder { hwnd, .. } => {

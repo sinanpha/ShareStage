@@ -167,7 +167,7 @@ define_strings! {
     // Application & Chrome
     APP_NAME = "ShareStage" | "ShareStage" | "ShareStage" | "ShareStage" | "ShareStage";
     TEAMS_STAGE_WINDOW_TITLE = "ShareStage · Trình chiếu" | "ShareStage · Presenting" | "ShareStage · 演示" | "ShareStage · プレゼン" | "ShareStage · 발표";
-    NAV_PRESENT = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
+    NAV_GENERAL = "Chung" | "General" | "常规" | "全般" | "일반";
     NAV_PRIVACY = "Riêng tư" | "Privacy" | "隐私" | "プライバシー" | "개인정보";
     NAV_HOTKEYS = "Phím tắt" | "Shortcuts" | "快捷键" | "ショートカット" | "단축키";
     NAV_DISPLAY = "Hiển thị" | "Display" | "显示" | "表示" | "디스플레이";
@@ -192,10 +192,7 @@ define_strings! {
     RESTORE_DEFAULTS = "Khôi phục mặc định" | "Restore defaults" | "恢复默认" | "既定に戻す" | "기본값 복원";
     VERSION_TEMPLATE = "Phiên bản {v}" | "Version {v}" | "版本 {v}" | "バージョン {v}" | "버전 {v}";
 
-    // Control Center Tab 1: Trình chiếu (Present)
-    PRESENT_TITLE = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
-    PRESENT_PREVIEW_HEADING = "Xem trước trực tiếp" | "Live preview" | "实时预览" | "ライブプレビュー" | "실시간 미리 보기";
-    PRESENT_NO_SOURCE = "Chưa chọn cửa sổ nào" | "No window selected" | "未选择窗口" | "ウィンドウが選択されていません" | "선택한 창 없음";
+    // The Windows tab: Trình chiếu (Present)
     PRESENT_STATUS_STANDBY = "Sẵn sàng trình chiếu" | "Ready to present" | "准备演示" | "発表の準備完了" | "발표 준비됨";
     PRESENT_STATUS_LIVE_SINGLE = "Đang chiếu 1 cửa sổ" | "Presenting 1 window" | "正在演示 1 个窗口" | "1 つのウィンドウを表示中" | "창 1개 발표 중";
     PRESENT_STATUS_LIVE_SPLIT = "Đang chiếu chia đôi 2 cửa sổ" | "Presenting 2 windows side by side" | "正在并排演示 2 个窗口" | "2 つのウィンドウを並べて表示中" | "창 2개를 나란히 발표 중";
@@ -203,28 +200,14 @@ define_strings! {
     PRESENT_STATUS_SOFT_MINIMIZED = "Cửa sổ đang thu nhỏ — đang giữ khung hình cuối" | "Window minimized — holding the last frame" | "窗口已最小化 — 保留最后一帧" | "ウィンドウ最小化中 — 最後のフレームを保持" | "창 최소화됨 — 마지막 화면 유지";
     PRESENT_STATUS_CURTAIN = "Đang bật màn che" | "Privacy curtain on" | "隐私幕布已开启" | "プライバシーカーテン表示中" | "가림 화면 켜짐";
     PRESENT_STATUS_AUTO_SHIELDED = "Đã tự che vì phát hiện tab nhạy cảm" | "Covered automatically: a sensitive window was detected" | "检测到敏感窗口，已自动遮挡" | "機密ウィンドウを検出したため自動で隠しました" | "민감한 창이 감지되어 자동으로 가렸습니다";
-    ACTION_SWITCH_WINDOW = "Đổi cửa sổ" | "Switch window" | "切换窗口" | "ウィンドウ切替" | "창 전환";
-    ACTION_FREEZE = "Đóng băng" | "Freeze" | "冻结" | "一時停止" | "고정";
-    ACTION_UNFREEZE = "Tiếp tục chiếu" | "Resume presenting" | "继续演示" | "表示を再開" | "발표 재개";
-    ACTION_CURTAIN_ON = "Che màn" | "Cover screen" | "遮挡屏幕" | "画面を隠す" | "화면 가리기";
-    ACTION_CURTAIN_OFF = "Mở màn che" | "Remove cover" | "取消遮挡" | "隠すのをやめる" | "가림 해제";
-    ACTION_RESUME_SHIELD = "Tiếp tục" | "Resume" | "继续" | "再開" | "재개";
     ACTION_RESTORE_WINDOW = "Mở lại" | "Reopen" | "重新打开" | "再表示" | "다시 열기";
     LAYOUT_SINGLE = "1 cửa sổ" | "Single" | "1 个窗口" | "1 画面" | "창 1개";
-    LAYOUT_SPLIT = "Chia đôi" | "Split" | "分屏" | "分割" | "분할";
     LAYOUT_SPLIT_50_50 = "50 / 50" | "50 / 50" | "50 / 50" | "50 / 50" | "50 / 50";
     LAYOUT_SPLIT_60_40 = "60 / 40" | "60 / 40" | "60 / 40" | "60 / 40" | "60 / 40";
     LAYOUT_SPLIT_40_60 = "40 / 60" | "40 / 60" | "40 / 60" | "40 / 60" | "40 / 60";
-    HDMI_CARD_TITLE = "Máy chiếu HDMI" | "HDMI projector" | "HDMI 投影" | "HDMI プロジェクター" | "HDMI 프로젝터";
-    HDMI_CARD_DESC_CONNECTED = "Đang phát lên màn hình mở rộng" | "Presenting on the extended display" | "正在扩展屏幕上演示" | "拡張ディスプレイに表示中" | "확장 디스플레이에 발표 중";
-    HDMI_CARD_DESC_DISCONNECTED = "Chưa có màn hình phụ, vẫn bật trước được" | "No second display yet, but you can turn this on" | "尚未连接第二块屏幕，可以先开启" | "サブディスプレイは未接続ですが、先にオンにできます" | "보조 디스플레이가 없어도 먼저 켤 수 있습니다";
-    HDMI_CARD_DESC_WAITING = "Đang chờ: cắm dây HDMI là chiếu ngay" | "Waiting: plug in HDMI and it starts" | "等待中：接上 HDMI 即开始投屏" | "待機中：HDMI を接続すると表示を開始" | "대기 중: HDMI를 연결하면 바로 표시됩니다";
-    TEAMS_CARD_TITLE = "Cửa sổ Meet" | "Meet window" | "Meet 窗口" | "Meet ウィンドウ" | "Meet 창";
-    TEAMS_CARD_DESC_ON = "Sẵn sàng share trong Meet" | "Ready to share in Meet" | "可在 Meet 中共享" | "Meet で共有できます" | "Meet에서 공유 가능";
-    TEAMS_CARD_DESC_OFF = "Bật để tạo cửa sổ chia sẻ riêng cho họp trực tuyến" | "Turn on to create a dedicated window to share in online meetings" | "开启后为在线会议创建专用共享窗口" | "オンにするとオンライン会議用の共有ウィンドウを作成します" | "켜면 온라인 회의용 공유 창을 만듭니다";
     TEAMS_TUCK_BUTTON = "Ẩn xuống nền" | "Send to back" | "移到后面" | "背面へ" | "뒤로 보내기";
 
-    // Control Center Tab 2: Riêng tư (Privacy)
+    // Settings page: Riêng tư (Privacy)
     PRIVACY_TITLE = "Riêng tư" | "Privacy" | "隐私" | "プライバシー" | "개인정보";
     PRIVACY_SMART_CURSOR_TITLE = "Ẩn con trỏ trên cửa sổ riêng tư" | "Hide the pointer over private windows" | "在私密窗口上隐藏指针" | "非公開ウィンドウ上でポインターを隠す" | "비공개 창 위에서 포인터 숨기기";
     PRIVACY_SMART_CURSOR_DESC = "Khán giả không thấy chuột trên ứng dụng riêng tư" | "Viewers don't see the mouse over private apps" | "在私密应用上方时观众看不到鼠标" | "非公開アプリ上のマウスは視聴者に見えません" | "비공개 앱 위의 마우스는 시청자에게 보이지 않음";
@@ -240,7 +223,7 @@ define_strings! {
     PRIVACY_PROCESSES_SECTION = "Tiến trình luôn bị chặn" | "Processes always blocked" | "始终屏蔽的进程" | "常にブロックするプロセス" | "항상 차단할 프로세스";
     PRIVACY_REGEX_NOTE = "Các quy tắc regex nâng cao được quản lý trong config.toml" | "Advanced regex rules are managed in config.toml" | "高级正则规则在 config.toml 中管理" | "高度な正規表現ルールは config.toml で管理します" | "고급 정규식 규칙은 config.toml에서 관리합니다";
 
-    // Control Center Tab 3: Phím tắt (Hotkeys)
+    // Settings page: Phím tắt (Hotkeys)
     HOTKEYS_TITLE = "Phím tắt" | "Shortcuts" | "快捷键" | "ショートカット" | "단축키";
     HOTKEYS_CHANGE_BUTTON = "Đổi phím" | "Change" | "更改" | "変更" | "변경";
     HOTKEYS_RECORDING_PROMPT = "Nhấn tổ hợp phím mới, hoặc Esc để huỷ" | "Press a new key combination, or Esc to cancel" | "按下新的组合键，或按 Esc 取消" | "新しいキーの組み合わせを押すか、Esc でキャンセル" | "새 키 조합을 누르거나 Esc로 취소";
@@ -254,7 +237,7 @@ define_strings! {
     HK_RESUME_SHIELD = "Tiếp tục chiếu sau khi tự che" | "Resume after an automatic cover" | "自动遮挡后继续演示" | "自動で隠した後に再開" | "자동 가림 후 재개";
     HK_TOGGLE_RECORD = "Bật hoặc dừng quay video" | "Start or stop recording" | "开始或停止录制" | "録画の開始・停止" | "녹화 시작 또는 중지";
 
-    // Control Center Tab 4: Hiển thị (Display)
+    // Settings page: Hiển thị (Display)
     DISPLAY_TITLE = "Hiển thị" | "Display" | "显示" | "表示" | "디스플레이";
     DISPLAY_HDMI_TARGET_TITLE = "Màn hình HDMI đích" | "HDMI target display" | "HDMI 目标屏幕" | "HDMI 出力先ディスプレイ" | "HDMI 대상 디스플레이";
     DISPLAY_HDMI_TARGET_AUTO = "Tự động" | "Automatic" | "自动" | "自動" | "자동";
@@ -274,8 +257,7 @@ define_strings! {
     DISPLAY_CURTAIN_MSG_HINT = "Nhập thông điệp hiển thị khi bật màn che" | "Type the message shown while the curtain is on" | "输入幕布开启时显示的文字" | "カーテン表示中に出すメッセージを入力" | "가림 화면에 표시할 메시지 입력";
     DISPLAY_CURTAIN_DEFAULT_MSG = "Đang chuẩn bị nội dung trình chiếu" | "Preparing the presentation" | "正在准备演示内容" | "発表の準備中です" | "발표를 준비하고 있습니다";
 
-    // Control Center Tab 5: Cài đặt (Settings)
-    SETTINGS_TITLE = "Cài đặt" | "Settings" | "设置" | "設定" | "설정";
+    // Settings page: Cài đặt (Settings)
     SETTINGS_AUTOSTART_TITLE = "Khởi động cùng Windows" | "Start with Windows" | "随 Windows 启动" | "Windows と同時に起動" | "Windows 시작 시 실행";
     SETTINGS_AUTOSTART_DESC = "Tự mở ShareStage ở khay hệ thống khi đăng nhập" | "Open ShareStage in the system tray when you sign in" | "登录时在系统托盘中打开 ShareStage" | "サインイン時に ShareStage をシステムトレイで起動" | "로그인할 때 시스템 트레이에서 ShareStage 열기";
     SETTINGS_AUTO_HDMI_TITLE = "Tự gắn máy chiếu khi cắm cáp HDMI" | "Auto-start HDMI on plug-in" | "插入 HDMI 时自动投影" | "HDMI ケーブル接続時にプロジェクターへ自動出力" | "HDMI 연결 시 자동 출력";
@@ -299,11 +281,9 @@ define_strings! {
     PREVIEW_UNAVAILABLE = "Không xem trước được" | "Preview unavailable" | "无法预览" | "プレビューできません" | "미리 볼 수 없음";
     PREVIEW_PRIVACY_PAUSED = "Đã tạm dừng vì riêng tư" | "Paused for privacy" | "因隐私已暂停" | "プライバシーのため一時停止" | "개인정보 보호로 일시 중지됨";
     PILL_FROZEN = "Đang đóng băng" | "Frozen" | "已冻结" | "一時停止中" | "고정됨";
-    PILL_SOFT_MINIMIZED = "Đang thu nhỏ — giữ khung hình" | "Minimized — holding the frame" | "已最小化 — 保留画面" | "最小化中 — 画面を保持" | "최소화됨 — 화면 유지";
     PILL_CURTAIN = "Đang che màn" | "Screen covered" | "屏幕已遮挡" | "画面を隠しています" | "화면 가림";
     PILL_SHORT_SOFT_MINIMIZED = "Đang giữ hình" | "Holding frame" | "保留画面" | "画面を保持" | "화면 유지";
     PILL_SHORT_AUTO_SHIELDED = "Đã tự che" | "Auto-covered" | "已自动遮挡" | "自動で非表示" | "자동 가림";
-    PILL_AUTO_SHIELDED = "Đã tự che tab nhạy cảm" | "Sensitive window covered" | "已遮挡敏感窗口" | "機密ウィンドウを隠しました" | "민감한 창 가림";
     PILL_SHIELD_HINT = "Đã tự che vì phát hiện tab nhạy cảm — chuyển tab khác rồi chọn Tiếp tục" | "Covered automatically: a sensitive window was detected — switch away, then choose Resume" | "检测到敏感窗口，已自动遮挡 — 切换到其他窗口后选择“继续”" | "機密ウィンドウを検出したため自動で隠しました — 別のウィンドウに切り替えてから「再開」を選択" | "민감한 창이 감지되어 자동으로 가렸습니다 — 다른 창으로 전환한 뒤 재개를 선택하세요";
     PILL_BTN_SWITCH = "Đổi" | "Switch" | "切换" | "切替" | "전환";
     PILL_BTN_FREEZE = "Đóng băng" | "Freeze" | "冻结" | "一時停止" | "고정";
@@ -316,6 +296,7 @@ define_strings! {
     TIP_COVER = "Che màn hình đang chiếu" | "Cover the presented screen" | "遮挡演示画面" | "表示中の画面を隠す" | "발표 화면 가리기";
     TIP_UNCOVER = "Mở màn che" | "Remove the cover" | "取消遮挡" | "カーテンを開ける" | "가림 해제";
     TIP_MINIMIZE = "Thu nhỏ" | "Minimize" | "最小化" | "最小化" | "최소화";
+    TIP_FOLD = "Thu về thanh nhỏ" | "Fold into the small bar" | "收起为小工具栏" | "小さいバーにたたむ" | "작은 바로 접기";
     TIP_PIN_WINDOW = "Ghim lên đầu danh sách" | "Pin to the top of the list" | "置顶到列表顶部" | "リストの先頭にピン留め" | "목록 맨 위에 고정";
     TIP_UNPIN_WINDOW = "Bỏ ghim" | "Unpin" | "取消置顶" | "ピン留めを外す" | "고정 해제";
     TIP_HIDE_APP = "Ẩn ứng dụng này xuống mục riêng tư" | "Move this app to the private list" | "将此应用移到私密列表" | "このアプリを非公開リストへ移動" | "이 앱을 비공개 목록으로 이동";
@@ -359,7 +340,7 @@ define_strings! {
     SWITCHER_EMPTY = "Không tìm thấy cửa sổ phù hợp" | "No matching windows" | "没有匹配的窗口" | "一致するウィンドウはありません" | "일치하는 창 없음";
     SWITCHER_SHORTCUT_TEMPLATE = "Phím mở: {chord}" | "Shortcut: {chord}" | "快捷键：{chord}" | "ショートカット: {chord}" | "단축키: {chord}";
     SWITCHER_FOOTER_HINT = "Enter: Chiếu ngay   |   Shift+Enter: Chia đôi   |   Esc: Đóng" | "Enter: Present   |   Shift+Enter: Split   |   Esc: Close" | "Enter：演示   |   Shift+Enter：分屏   |   Esc：关闭" | "Enter: 表示   |   Shift+Enter: 分割   |   Esc: 閉じる" | "Enter: 발표   |   Shift+Enter: 분할   |   Esc: 닫기";
-    SWITCHER_TAB_PRESENT = "Trình chiếu" | "Present" | "演示" | "プレゼン" | "발표";
+    SWITCHER_TAB_PRESENT = "Cửa sổ" | "Windows" | "窗口" | "ウィンドウ" | "창";
     SWITCHER_TAB_RECORD = "Quay video" | "Record" | "录制" | "録画" | "녹화";
     SWITCHER_OUTPUTS_LABEL = "Chiếu ra:" | "Show on:" | "投放到：" | "出力先:" | "출력:";
     SWITCHER_HINT_IDLE = "Bật HDMI hoặc Meet để người xem thấy cửa sổ bạn chọn" | "Turn on HDMI or Meet so viewers see the window you pick" | "打开 HDMI 或 Meet，观众才能看到你选的窗口" | "HDMI か Meet をオンにすると、選んだウィンドウが相手に表示されます" | "HDMI나 Meet를 켜면 선택한 창이 시청자에게 보입니다";
@@ -406,11 +387,7 @@ define_strings! {
 
     // System Tray & Acrylic Context Menu
     TRAY_TOOLTIP = "ShareStage — Trình chiếu riêng tư" | "ShareStage — Private presenting" | "ShareStage — 私密演示" | "ShareStage — プライベートな画面共有" | "ShareStage — 비공개 발표";
-    MENU_SHOW_PILL = "Hiện thanh nổi" | "Show the floating bar" | "显示浮动栏" | "フローティングバーを表示" | "플로팅 바 표시";
-    MENU_HIDE_PILL = "Ẩn thanh nổi" | "Hide the floating bar" | "隐藏浮动栏" | "フローティングバーを隠す" | "플로팅 바 숨기기";
-    MENU_PIN_PILL = "Ghim thanh nổi trên cùng" | "Keep the floating bar on top" | "浮动栏置顶" | "フローティングバーを最前面に固定" | "플로팅 바 항상 위";
-    MENU_UNPIN_PILL = "Bỏ ghim thanh nổi" | "Unpin the floating bar" | "取消浮动栏置顶" | "フローティングバーの固定を解除" | "플로팅 바 고정 해제";
-    MENU_OPEN_CONTROL_CENTER = "Mở bảng điều khiển" | "Open Control Center" | "打开控制中心" | "コントロールセンターを開く" | "제어 센터 열기";
+    MENU_OPEN_CONTROL_CENTER = "Mở cài đặt" | "Open Settings" | "打开设置" | "設定を開く" | "설정 열기";
     MENU_OPEN_SWITCHER = "Đổi cửa sổ nhanh" | "Quick switch window" | "快速切换窗口" | "ウィンドウをすばやく切り替え" | "빠른 창 전환";
     MENU_RECORD_WINDOW = "Quay video cửa sổ…" | "Record a window…" | "录制窗口…" | "ウィンドウを録画…" | "창 녹화…";
     MENU_STOP_RECORD_TEMPLATE = "Dừng quay video ({elapsed})" | "Stop recording ({elapsed})" | "停止录制 ({elapsed})" | "録画を停止 ({elapsed})" | "녹화 중지 ({elapsed})";

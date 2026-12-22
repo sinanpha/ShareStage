@@ -6,8 +6,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowDisplayAffinity, SetForegroundWindow, SetWindowDisplayAffinity,
-    ShowWindow, SW_RESTORE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY,
+    FindWindowW, GetWindowDisplayAffinity, PostMessageW, RegisterWindowMessageW,
+    SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, SW_RESTORE, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE, WINDOW_DISPLAY_AFFINITY,
 };
 
 /// Named Win32 mutex guard enforcing single-instance execution.
@@ -19,7 +20,7 @@ impl SingleInstanceGuard {
     /// Attempts to acquire the named mutex.
     ///
     /// If the mutex already exists, wakes any matching window for `existing_class_name`
-    /// (`ShowWindow(SW_RESTORE)` + `SetForegroundWindow`) and returns `None`.
+    /// (`ShowWindow(SW_RESTORE)` + `SetForegroundWindow` + [`wake_message`]) and returns `None`.
     pub fn acquire(mutex_name: &str, existing_class_name: &str) -> Option<Self> {
         let wide_name = to_wide_nul(mutex_name)?;
         unsafe {
@@ -65,6 +66,13 @@ fn to_wide_nul(s: &str) -> Option<Vec<u16>> {
     Some(s.encode_utf16().chain(std::iter::once(0)).collect())
 }
 
+/// The message a second start sends the running app's window: open as on a first start.
+/// The same number in every process; 0 when Windows cannot register it.
+pub fn wake_message() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(windows::core::w!("ShareStage.Wake")) })
+}
+
 fn wake_existing_window(existing_class_name: &str) {
     let Some(wide_class) = to_wide_nul(existing_class_name) else {
         return;
@@ -74,6 +82,12 @@ fn wake_existing_window(existing_class_name: &str) {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
                 let _ = SetForegroundWindow(hwnd);
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    wake_message(),
+                    Default::default(),
+                    Default::default(),
+                );
             }
         }
     }

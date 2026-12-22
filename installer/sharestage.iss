@@ -1,9 +1,9 @@
 ; ShareStage installer (Inno Setup 6).
-; Build: iscc /DAppVersion=0.1.0 installer\sharestage.iss
+; Build: iscc /DAppVersion=0.2.0 installer\sharestage.iss
 ; Installs per user (no admin prompt) into %LOCALAPPDATA%\Programs\ShareStage.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\target\release\sharestage.exe"
